@@ -479,6 +479,12 @@ export function createTextures() {
       dots(g, w, h, r, 160, ['rgba(140,150,80,0.9)', 'rgba(70,58,40,0.8)']);
     }, { seed: 41 }),
 
+    urmanlySoil: paint(128, 128, (g, w, h, r) => {
+      noiseFill(g, w, h, 147, [181, 161, 136], 16, 13, 1.3);
+      dots(g, w, h, r, 900, ['rgba(222,205,177,0.55)', 'rgba(142,123,103,0.46)', 'rgba(159,146,125,0.55)']);
+      dots(g, w, h, r, 100, ['rgba(126,111,96,0.55)', 'rgba(210,198,174,0.65)'], 2, 1);
+    }, { seed: 147 }),
+
     mud: paint(64, 64, (g, w, h, r) => {
       noiseFill(g, w, h, 51, [84, 66, 48], 16, 8, 0.8);
       for (const cx of [0.35, 0.65]) {

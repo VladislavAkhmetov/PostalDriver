@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { clamp, fbm, lerp, mulberry32, noise2, smoothstep } from '../core/math';
+import { forestJoin, streetRuts, UrmanlyStreet } from './UrmanlyStreet';
 
 export type Surface = 'asphalt' | 'gravel' | 'dirt' | 'mud' | 'wood' | 'grass' | 'water';
 
@@ -209,14 +210,7 @@ export class Road {
         h += this.whoops(s, 0.05);
         break;
       case 'dirt': {
-        // Urmanly's street is a worn lane, not a forest cutting: ruts stay shallow enough
-        // that the yards, graded to the same surface, are not hidden under the mesh.
-        if (this.id === 'home-road' && z.tag === 'fields') {
-          h = this.ruts(a, 0.045, 0.22);
-          h += (noise2(s * 0.33, lat * 0.4, 7) - 0.5) * 0.04;
-          h -= 0.03 * u * u;
-          break;
-        }
+        if (this.id === 'home-road' && z.tag === 'fields') return streetRuts(s - z.from, lat).cut;
         h = this.dirtRelief(s, lat, u, a, z.tag === 'forest' ? 1 : 0);
         const bog = this.bogAt(s);
         if (bog > 0) h = lerp(h, this.mudRelief(s, lat, a, bog), smoothstep(0, 0.6, bog));
@@ -295,6 +289,7 @@ export class Ground {
   homeRoad!: Road;
   /** Along the home road: the hollow's centre, and where the village street starts. */
   homeMarks = { hollow: 0, village: 0 };
+  readonly urmanlyStreet = new UrmanlyStreet(this);
   /** Dead-end tracks off the branch road (quarry, pioneer camp), and where on the branch each starts. */
   branchSpurs: Road[] = [];
   private branchAttach = new Map<Road, number>();
@@ -995,6 +990,11 @@ export class Ground {
     out.lat = 0;
     out.half = 0;
     let surf: Surface = tH < this.waterAt(x, z) - 0.05 ? 'water' : 'grass';
+    const streetCell = this.urmanlyStreet.cellAt(x, z);
+    if (streetCell && this.urmanlyStreet.sample(streetCell, x, z, out, tH) > 0.53) {
+      surf = 'dirt';
+      out.onRoad = true;
+    }
     const hit = this.nearestRoad(x, z, 12);
     if (hit) {
       const road = hit.sample.road;
@@ -1002,24 +1002,23 @@ export class Ground {
       const half = zone.width / 2;
       const a = Math.abs(hit.lat);
       out.road = road; out.s = hit.s; out.lat = hit.lat; out.half = half; out.tag = zone.tag;
-      const cy = this.centerY(hit.sample, hit.along);
-      if (a <= half) {
-        out.height = cy + road.detail(hit.s, hit.lat, zone) + (road !== this.main ? -0.015 : 0);
-        if (this.isVillageStreet(road, zone)) out.height = Math.max(out.height, tH + 0.02);
-        surf = road.surfaceAt(hit.s, zone);
-        out.onRoad = true;
-        const cut = road.puddleCut(hit.s, hit.lat);
-        out.puddle = cut < -0.01;
-        out.water = Math.max(0, -cut * 0.75 - 0.03);
-      } else if (a <= half + 2.6 && zone.surface !== 'wood') {
-        const t = smoothstep(0, 1, (a - half) / 2.6);
-        let edge = cy + road.detail(hit.s, Math.sign(hit.lat) * half, zone);
-        if (this.isVillageStreet(road, zone)) {
-          const edgeOffset = Math.sign(hit.lat) * half - hit.lat;
-          edge = Math.max(edge, this.terrainAt(x - hit.sample.tz * edgeOffset, z + hit.sample.tx * edgeOffset) + 0.02);
+      if (!this.isVillageStreet(road, zone) || this.urmanlyStreet.cells.size === 0) {
+        const cy = this.centerY(hit.sample, hit.along);
+        const join = road === this.homeRoad ? forestJoin(hit.s, this.homeMarks.village) : 0;
+        if (a <= half) {
+          const roadY = cy + road.detail(hit.s, hit.lat, zone) + (road !== this.main ? -0.015 : 0);
+          out.height = lerp(roadY, out.height, join);
+          surf = road.surfaceAt(hit.s, zone);
+          out.onRoad = true;
+          const cut = road.puddleCut(hit.s, hit.lat);
+          out.puddle = cut < -0.01;
+          out.water = Math.max(0, -cut * 0.75 - 0.03);
+        } else if (a <= half + 2.6 && zone.surface !== 'wood') {
+          const t = smoothstep(0, 1, (a - half) / 2.6);
+          const edge = cy + road.detail(hit.s, Math.sign(hit.lat) * half, zone);
+          out.height = lerp(edge, out.height, t + (1 - t) * join);
+          if (!out.onRoad) surf = 'grass';
         }
-        out.height = lerp(edge, tH, t);
-        surf = 'grass';
       }
     }
     let onPad = false;

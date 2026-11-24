@@ -5,6 +5,7 @@ import {
   BLUE, blueSign, directionSign, FOLK_SCHEMES, folkGableTex, folkGateTex, folkWindowGlow, folkWindowTex, gasServiceSign, kmPost, paint, prioritySign, settlementSign, Textures, warningSign, yieldSign,
 } from '../core/textures';
 import { Ground, Poi, Road, Surface } from './Ground';
+import { type ApproachKind, forestJoin, STREET_DIVISIONS } from './UrmanlyStreet';
 import {
   boardFence, busStop, church, Collider, farm, fence, garages, yardGate, haystack, izba, khrushchyovka, makeCow, Place,
   pole, postOffice, shed, shop, signPost, streetLamp, waterTower, well, woodpile, bench, T, boxCollider,
@@ -235,8 +236,6 @@ export class World {
     this.planStation();
     this.planHome();
     this.planTown();
-    this.buildRoads();
-    this.buildTerrain();
     this.buildRiver(b);
     this.buildTown(b, mulberry32(1997));
     // Original world generator state after building Klyuchevsk. Village addresses in saved games
@@ -245,6 +244,9 @@ export class World {
     for (const [from, to, stop, sides] of villages) this.buildVillage(b, r, from, to, stop, sides);
     this.buildStops(b);
     this.buildHome(b, r);
+    ground.urmanlyStreet.bake();
+    this.buildRoads();
+    this.buildTerrain();
     const railCols: Collider[] = [];
     this.rail.buildStatic(b, railCols, (t) => this.signMat(t));
     railCols.forEach((c) => this.colliders.add(c));
@@ -309,6 +311,7 @@ export class World {
       lamp: lit(T.plaster, null, 2.2),
       asphalt: wet(L(T.asphalt)), gravel: wet(L(T.gravel)), dirt: wet(L(T.dirt)), mud: wet(L(T.mud)), wood: wet(L(T.planks)),
       shoulder: wet(L(T.grass)), terrain: wet(L(T.grass)),
+      urmanlyTerrain: wet(L(T.grass)),
     };
     const glow = folkWindowGlow();
     this.folk = FOLK_SCHEMES.map((sc, i) => {
@@ -322,6 +325,34 @@ export class World {
     // winter: whatever faces the sky can take the snow; the roads take it packed and grey
     const roads = new Set(['asphalt', 'gravel', 'dirt', 'mud', 'wood']);
     for (const [k, m] of Object.entries(this.mats)) snowy(m, roads.has(k) ? 'road' : 'ground');
+    const street = this.mats.urmanlyTerrain;
+    const snow = street.onBeforeCompile;
+    street.onBeforeCompile = (shader, renderer) => {
+      snow.call(street, shader, renderer);
+      shader.uniforms.urmanlySoil = { value: T.urmanlySoil };
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>
+          attribute vec2 streetWear;
+          varying vec2 vStreetWear;
+          varying vec2 vStreetUv;`)
+        .replace('#include <uv_vertex>', `#include <uv_vertex>
+          vStreetWear = streetWear;
+          vStreetUv = position.xz / 4.6;`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>
+          uniform sampler2D urmanlySoil;
+          varying vec2 vStreetWear;
+          varying vec2 vStreetUv;`)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          vec3 soil = texture2D(urmanlySoil, vStreetUv).rgb;
+          float wear = vStreetWear.x;
+          float grain = clamp((soil.r - 0.46) * 3.4, -0.33, 0.33);
+          float bare = smoothstep(0.12, 0.90, wear + grain * (4.0 * wear * (1.0 - wear)));
+          diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * soil * vStreetWear.y, bare);`)
+        .replace('float k = clamp(uSnow * smoothstep', 'float k = clamp(uSnow * (1.0 - 0.23 * bare) * smoothstep')
+        .replace('vec3 sc = uSnowColor *', 'vec3 sc = mix(uSnowColor, uSnowColor * 0.86, bare) *');
+    };
+    street.customProgramCacheKey = () => 'urmanly-soil-and-snow';
   }
 
   private signMat(tex: THREE.Texture): string {
@@ -342,27 +373,29 @@ export class World {
     const g = this.ground;
     for (const road of g.roads) {
       const off = road !== g.main ? -0.015 : 0;
+      const home = road === g.homeRoad;
+      const end = home ? g.homeMarks.village : road.length;
       // rows every 2 m, every metre where the relief is rough enough to need it
       const ss: number[] = [];
-      for (let s = 0; s < road.length; ) {
+      for (let s = 0; s < end; ) {
         ss.push(s);
         const surf = road.zoneAt(s).surface;
         const f = road.frame(s);
         s += this.rail.dist(f.x, f.z) < 10 ? 0.5 : surf === 'dirt' || surf === 'mud' ? 1 : 2;
       }
-      ss.push(road.length);
+      ss.push(end);
       const rows = ss.map((s) => {
         const p = road.frame(s);
-        const zone = road.zoneAt(s);
+        const zone = road.zoneAt(home ? Math.min(s, end - 0.001) : s);
         const half = zone.width / 2;
         const rx = p.rx, rz = p.rz;
-        const village = g.isVillageStreet(road, zone);
+        const join = home ? forestJoin(s, end) : 0;
         const offroad = zone.surface === 'dirt' || zone.surface === 'mud';
         const pts = LAT.map((u) => {
           const lat = u * half;
           const x = p.x + rx * lat, z = p.z + rz * lat;
           let y = this.rail.crossingRoadHeight(x, z, p.y + road.detail(s, lat, zone) + 0.03 + off);
-          if (village) y = Math.max(y, g.terrainAt(x, z) + 0.05);
+          if (join > 0) y = lerp(y, g.terrainAt(x, z) - 0.065, join);
           return [x, y, z];
         });
         // darker, wetter wheel ruts
@@ -375,7 +408,7 @@ export class World {
         const outer = [-1, 1].map((side) => {
           const lat = side * (half + 2.6);
           const x = p.x + rx * lat, z = p.z + rz * lat;
-          return [x, g.terrainAt(x, z) + (village ? 0.035 : -0.04), z];
+          return [x, g.terrainAt(x, z) - 0.04 - 0.025 * join, z];
         });
         return { pts, cols, outer, s };
       });
@@ -496,7 +529,7 @@ export class World {
     return this.hamlets.some(([a, b]) => s > a - 40 && s < b + 40);
   }
 
-  private layout(x: number, z: number): { dens: number; belt: boolean; tag: string; d: number; s: number; main: boolean; hill: number } {
+  private layout(x: number, z: number): { dens: number; belt: boolean; tag: string; d: number; s: number; main: boolean; hill: number; urmanly: boolean } {
     const g = this.ground;
     const f = g.field(x, z);
     const main = f.road === g.main;
@@ -529,7 +562,7 @@ export class World {
       const glade = smoothstep(0.34, 0.5, fbm(x * 0.005 + 11, z * 0.005 - 5, 2, 64));
       dens = lerp(dens, 0.3 + 0.68 * glade, smoothstep(0, 0.6, hill));
     }
-    return { dens, belt, tag, d, s: f.s, main: main || tag === 'forest', hill };
+    return { dens, belt, tag, d, s: f.s, main: main || tag === 'forest', hill, urmanly: f.road === g.homeRoad && tag === 'fields' };
   }
 
   private buildTerrain(): void {
@@ -572,7 +605,7 @@ export class World {
         const dq = Math.hypot(x - g.quarryPit.x, z - g.quarryPit.z);
         if (dq < g.quarryPit.r + 14) c.lerp(cSand, 1 - smoothstep(g.quarryPit.r - 6, g.quarryPit.r + 14, dq));
         if (h < g.waterAt(x, z)) c.copy(cBed);
-        if (lay.d < 10) c.lerp(cDust, 0.5);
+        if (lay.d < 10 && !lay.urmanly) c.lerp(cDust, 0.5);
         col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
       }
     }
@@ -603,6 +636,7 @@ export class World {
       }
       const ci: number[] = [];
       for (let j = 0; j < hgt - 1; j++) for (let i = 0; i < w - 1; i++) {
+        if (g.urmanlyStreet.cells.has((cz + j) * nx + cx + i)) continue;
         const a = j * w + i, b = a + 1, cc = a + w, d = cc + 1;
         ci.push(a, cc, b, b, cc, d);
       }
@@ -615,6 +649,54 @@ export class World {
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, this.mats.terrain);
       mesh.name = 'terrain';
+      mesh.matrixAutoUpdate = false;
+      this.group.add(mesh);
+    }
+    this.buildStreetTerrain(col, nrm);
+  }
+
+  private buildStreetTerrain(colors: Float32Array, normals: Float32Array): void {
+    const g = this.ground, street = g.urmanlyStreet;
+    const div = STREET_DIVISIONS, stride = div + 1, spacing = g.step / div;
+    const chunks = new Map<string, { p: number[]; n: number[]; c: number[]; uv: number[]; wear: number[]; idx: number[] }>();
+    for (const cell of street.cells.values()) {
+      const { ix, iz } = cell;
+      const key = cellKey(ix, iz, 8);
+      let chunk = chunks.get(key);
+      if (!chunk) chunks.set(key, chunk = { p: [], n: [], c: [], uv: [], wear: [], idx: [] });
+      const start = chunk.p.length / 3, base = iz * g.nx + ix;
+      for (let j = 0; j <= div; j++) for (let i = 0; i <= div; i++) {
+        const x = g.minX + (ix * div + i) * spacing, z = g.minZ + (iz * div + j) * spacing;
+        const u = i / div, v = j / div, p = j * stride + i;
+        const upper = i + j <= div;
+        const a = upper ? base : base + g.nx + 1;
+        const b = upper ? base + 1 : base + g.nx, c = upper ? base + g.nx : base + 1;
+        const ub = upper ? u : 1 - u, vc = upper ? v : 1 - v, wa = 1 - ub - vc;
+        const sample = (field: Float32Array, k: number) => field[a * 3 + k] * wa + field[b * 3 + k] * ub + field[c * 3 + k] * vc;
+        const dx = (street.reliefAtVertex(ix * div + i + 1, iz * div + j) - street.reliefAtVertex(ix * div + i - 1, iz * div + j)) / (2 * spacing);
+        const dz = (street.reliefAtVertex(ix * div + i, iz * div + j + 1) - street.reliefAtVertex(ix * div + i, iz * div + j - 1)) / (2 * spacing);
+        chunk.p.push(x, g.terrainAt(x, z) + cell.relief[p], z);
+        chunk.n.push(sample(normals, 0) - dx, sample(normals, 1), sample(normals, 2) - dz);
+        chunk.c.push(sample(colors, 0), sample(colors, 1), sample(colors, 2));
+        chunk.uv.push(x / 6, z / 6);
+        chunk.wear.push(cell.wear[p], cell.shade[p]);
+        if (i < div && j < div) {
+          const a = start + p, b = a + 1, c = a + stride, d = c + 1;
+          chunk.idx.push(a, c, b, b, c, d);
+        }
+      }
+    }
+    for (const chunk of chunks.values()) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(chunk.p, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(chunk.n, 3));
+      geo.setAttribute('color', new THREE.Float32BufferAttribute(chunk.c, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(chunk.uv, 2));
+      geo.setAttribute('streetWear', new THREE.Float32BufferAttribute(chunk.wear, 2));
+      geo.setIndex(chunk.idx);
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, this.mats.urmanlyTerrain);
+      mesh.name = 'terrain:urmanly';
       mesh.matrixAutoUpdate = false;
       this.group.add(mesh);
     }
@@ -1038,10 +1120,10 @@ export class World {
     const rot = Math.atan2(-end.tx, -end.tz);
     const cx = end.x + end.tx * 14, cz = end.z + end.tz * 14;
     this.yard = { cx, cz, rot };
-    // level with the lane's end (a hair under, so the terrain never shows through its ruts)
+    // Grade the yard into the lane. The terrain itself supports the van across the gate.
     const y = end.y - 0.05;
     const c = Math.cos(rot), s = Math.sin(rot);
-    g.addPad(cx + 0.5 * s, cz + 0.5 * c, rot, 13.6, 13.6, y, 12, Infinity, 'dirt');
+    g.addPad(cx + 0.5 * s, cz + 0.5 * c, rot, 13.6, 13.6, y, 12, Infinity, null);
   }
 
   /** Grade the foundations and approaches before building the terrain or placing props. */
@@ -1125,14 +1207,8 @@ export class World {
     folkHouse(b, hp, r, fm, cols, { yard: 1, lit: true, w: 6.4, d: 8, aerial: true });
     bench(b, at(-8.5, -1.3));
 
-    // ground details: dark rich dirt pad beneath and around the house
-    b.add('dirt', boxGeo(12, 0.08, 11), T(hp, 0.5, 0.01, 0), '#483a2b');
-
-    // driveway dirt tracks from the gate to where the van parks
-    b.add('dirt', boxGeo(3.6, 0.06, 12), T(at(0.3, 5.0), 0, 0.02, 0), '#4a3d2e');
-    b.add('mud', boxGeo(0.55, 0.07, 11), T(at(-0.45, 5.5), 0, 0.025, 0), '#322518');
-    b.add('mud', boxGeo(0.55, 0.07, 11), T(at(1.05, 5.5), 0, 0.025, 0), '#322518');
-    b.add('mud', boxGeo(2.2, 0.07, 1.8), T(at(0.3, 10.0), 0, 0.026, 0), '#281c10');
+    g.urmanlyStreet.setHouseYard(at(-4.5, -6.5));
+    g.urmanlyStreet.addApproach(at(0, 11), at(0, 21), at(0.55, -1.5), 'home');
 
     // wooden boardwalks (деревянные мостки) across the muddy yard
     b.add('planks', boxGeo(0.85, 0.06, 5.0), T(at(-0.8, -1.8), 0, 0.04, 0), '#6c5844');
@@ -1332,7 +1408,9 @@ export class World {
           const hp = on(hs, FL + 9);
           hp.y = this.groundMin(hp, 11.5, 10.5);
           brickMansion(b, hp, cols);
-          mansionGate(b, on(gs, FL), cols);
+          const gate = on(gs, FL);
+          mansionGate(b, gate, cols);
+          this.streetApproach(gs, side, gate, 'wide', 0.15);
           this.fenceAlong(b, s + .3, gs - 4.1, FL, r, true, road);
           this.fenceAlong(b, gs + 4.1, s + plotW - .3, FL, r, true, road);
           const cp = on(gs, FL - 2.4, false);
@@ -1387,7 +1465,18 @@ export class World {
         this.fenceAlong(b, s + 0.3, Math.min(p0, g0) - 0.1, side * FL, r, true, road);
         this.fenceAlong(b, p0, p1, side * FL, r, false, road);
         if (abandoned) this.fenceAlong(b, g0, g1, side * FL, r, true, road);
-        else folkGate(b, on(gs, side * FL), m, cols, mityaiHome || rinatHome);
+        else {
+          const gate = on(gs, side * FL);
+          const open = mityaiHome || rinatHome;
+          folkGate(b, gate, m, cols, open);
+          if (open) this.streetApproach(gs, side, gate, 'drive', rinatHome ? 4.9 : 5.9);
+          else if (aliaHome) this.streetApproach(gs, side, gate, 'closedDrive', 0.12);
+          else {
+            // The wicket occupies the left 56 pixels of the gate's 256-pixel painted face.
+            const wicket = localAt(gate, 4.6 * (28 / 256 - 0.5), 0, (x, z) => g.terrainAt(x, z));
+            this.streetApproach(gs, side, wicket, 'wicket', 0.12);
+          }
+        }
         this.fenceAlong(b, Math.max(p1, g1) + 0.1, s + plotW - 0.3, side * FL, r, true, road);
         // rowan or lilac in the palisade (on the empty yard, nettles and a self-sown birch)
         tree('bush', on(hs + rand(r, -w / 3, w / 3), side * (FL + 0.8)), rand(r, 2.6, 3.6));
@@ -1463,6 +1552,14 @@ export class World {
     this.drape(b, p, w, d, 'dirt', '#b49a84');
   }
 
+  private streetApproach(s: number, side: number, gate: Place, kind: ApproachKind, depth: number): void {
+    const g = this.ground;
+    const bend = (noise2(s * 0.14, side * 1.7, 413) - 0.5) * 5.2;
+    const entry = this.placeOn(g.homeRoad, s + bend, side * 1.25);
+    const exit = localAt(gate, bend * 0.24, -depth, (x, z) => g.terrainAt(x, z));
+    g.urmanlyStreet.addApproach(gate, entry, exit, kind);
+  }
+
   /**
    * A rectangle of surface (a garden bed, a yard's asphalt, a square's paving) draped over the
    * ground: centred on p, w along its local x, d along z, its texture tiled as on the roads.
@@ -1513,6 +1610,7 @@ export class World {
     this.exclusions.push({ x: mp.x, z: mp.z, r: 17 });
     this.fenceAlong(b, s0 + 0.3, c - 2.4, side * FL, r, false, road);
     this.fenceAlong(b, c + 2.4, s1 - 0.3, side * FL, r, false, road);
+    this.streetApproach(c, side, this.placeOn(road, c, side * FL), 'walk', 4.7);
     for (const ds of [-11, 11]) {
       const t = this.placeOn(road, c + ds, side * (FL + 3));
       this.addTree('birch', t.x, t.z, rand(r, 13, 17), r, true);
@@ -2983,15 +3081,12 @@ export class World {
       }
     }
     const grassWant = isSummer ? this.T.grassSummer : this.T.grass;
-    const terrain = this.mats.terrain as THREE.MeshLambertMaterial | undefined;
-    if (terrain && terrain.map !== grassWant) {
-      terrain.map = grassWant;
-      terrain.needsUpdate = true;
-    }
-    const shoulder = this.mats.shoulder as THREE.MeshLambertMaterial | undefined;
-    if (shoulder && shoulder.map !== grassWant) {
-      shoulder.map = grassWant;
-      shoulder.needsUpdate = true;
+    for (const key of ['terrain', 'urmanlyTerrain', 'shoulder']) {
+      const material = this.mats[key] as THREE.MeshLambertMaterial;
+      if (material.map !== grassWant) {
+        material.map = grassWant;
+        material.needsUpdate = true;
+      }
     }
   }
 
