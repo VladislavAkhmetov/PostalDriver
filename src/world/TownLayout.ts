@@ -10,7 +10,7 @@ export const TOWN = {
   post: { s: 63, lat: 21, doorZ: 6.45, parkingS: 75, parkingLat: 20, pocketEnd: 24.5, arrivalRadius: 13 },
   shop: { s: 110, lat: 20.5, muhaS: 108 },
   bus: { s: 128, lat: 11.8, aliaS: 119, aliaLat: 10.9 },
-  hospital: { turnS: 109, signS: 119, gate: 39, court: 59, building: 78, receptionX: 1.4, drop: 65 },
+  hospital: { turnS: 109, signS: 120, signLat: -12.5, gate: 39, court: 59, building: 78, receptionX: 1.4, drop: 65 },
   blocks: [{ s: 70, lat: -35.5 }, { s: 155, lat: -37.5 }, { s: 175, lat: 43.5 }],
 } as const;
 

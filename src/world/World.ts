@@ -1744,6 +1744,8 @@ export class World {
     hp.y = townPavementHeight(this.townPaving.hospitalCourt, hp.x, hp.z);
     const sign = this.signMat(blueSign(['ПРИЁМНОЕ ОТДЕЛЕНИЕ'], 256, 32));
     districtHospital(b, hp, h.receptionX, sign, cols);
+    const name = this.signMat(blueSign(['Районная больница'], 256, 32));
+    b.add(name, planeGeo(8.8, 1.1), T(hp, 0, 6.3, 5.56));
     const walk = localAt(hp, h.receptionX, 6.75, (x, z) => g.terrainAt(x, z));
     this.drape(b, walk, 3.4, 2.5, 'concrete', '#ccc6b9', 0.09);
     const fixture = offsetTown(hp, h.receptionX, 6.75);
@@ -1770,19 +1772,33 @@ export class World {
       railing(localAt(gate, side * 5.55, 2.8, gy, Math.PI / 2), 5);
       railing(localAt(gate, side * 7.05, 0, gy), 2.4);
     }
-    // Keep the pedestrian verge and both driveways clear of the sign's posts.
-    const turnSign = this.place(h.signS, -9.6, false);
-    const arrow = paint(256, 48, (c, w, h) => {
-      c.fillStyle = '#eceae1'; c.fillRect(0, 0, w, h);
-      c.strokeStyle = '#292a26'; c.lineWidth = 2; c.strokeRect(3, 3, w - 6, h - 6);
-      c.fillStyle = '#22231f'; c.font = 'bold 26px "PT Sans Narrow", "Arial Narrow", sans-serif';
-      c.textBaseline = 'middle'; c.fillText('Районная больница', 10, h / 2 + 1, 198);
-      c.fillRect(219, 22, 18, 4);
-      c.beginPath(); c.moveTo(236, 15); c.lineTo(247, 24); c.lineTo(236, 33); c.fill();
+    // Behind the pavement, facing the incoming lane where the driver first reads it.
+    const turnSign = this.place(h.signS, h.signLat);
+    const approach = this.place(h.signS + 30, -1.65);
+    turnSign.rot = Math.atan2(approach.x - turnSign.x, approach.z - turnSign.z);
+    const verge = this.place(h.signS + 10, h.signLat + 3.5);
+    this.exclusions.push({ x: turnSign.x, z: turnSign.z, r: 5 }, { x: verge.x, z: verge.z, r: 5 });
+    const service = paint(64, 80, (c, w, h) => {
+      c.fillStyle = BLUE; c.fillRect(0, 0, w, h);
+      c.fillStyle = '#f4f2ea'; c.fillRect(7, 8, 50, 57);
+      c.fillStyle = '#c62a22'; c.fillRect(27, 14, 10, 30); c.fillRect(17, 24, 30, 10);
+      c.fillStyle = '#141414';
+      c.fillRect(12, 45, 6, 16); // headboard and legs
+      c.fillRect(46, 49, 6, 12);
+      c.fillRect(18, 51, 28, 6); // mattress and pillow
+      c.fillRect(18, 46, 10, 5);
     }, { repeat: false });
-    const width = 3.8;
-    signPost(b, turnSign, this.signMat(arrow), width, 0.72, 1.65, 2);
-    for (const dx of [-width * 0.35, width * 0.35]) cols.push(boxCollider(turnSign, dx, -0.04, 0.14, 0.14));
+    const arrow = paint(64, 24, (c, w, h) => {
+      c.fillStyle = '#f4f2ea'; c.fillRect(0, 0, w, h);
+      c.fillStyle = '#141414';
+      c.beginPath(); c.moveTo(9, 8); c.lineTo(38, 8); c.lineTo(38, 3); c.lineTo(55, 12);
+      c.lineTo(38, 21); c.lineTo(38, 16); c.lineTo(9, 16); c.closePath(); c.fill();
+    }, { repeat: false });
+    const width = 2.08, arrowHeight = 0.78;
+    signPost(b, turnSign, this.signMat(service), width, 2.6, 2.95, 1);
+    b.add(this.signMat(arrow), planeGeo(width, arrowHeight), T(turnSign, 0, 1.15, 0));
+    b.add('flat', planeGeo(width, arrowHeight), T(turnSign, 0, 1.15, -0.02, 0, Math.PI), '#8f8f8a');
+    cols.push(boxCollider(turnSign, 0, -0.04, 0.14, 0.14));
   }
 
   /**

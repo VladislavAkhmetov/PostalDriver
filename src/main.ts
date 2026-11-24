@@ -1375,15 +1375,12 @@ async function boot(): Promise<void> {
     if (held) vehicle.handbrake = true;
     const controls = held || cut.active || narrative.active ? { steer: 0, gas: 0, brake: 0 }
       : started && input.enabled && !ui.mapOpen ? { steer: input.steer, gas: input.gas, brake: input.brake } : { steer: 0, gas: 0, brake: 0 };
-    // the first morning, while the grandfather asks to pull in at the post: the van eases off by itself
     // bees loose in the cab twitch the wheel
     if (cases?.steerNudge) controls.steer = clamp(controls.steer + cases.steerNudge, -1, 1);
-    const assist = morning ? first?.assist ?? null : null;
-    if (assist !== null && Math.abs(vehicle.speedKmh) > assist) {
-      controls.gas = 0;
-      controls.brake = Math.max(controls.brake, clamp((Math.abs(vehicle.speedKmh) - assist) / 20, 0.15, 0.6));
+    if (!narrative.active) {
+      if (morning && !sandbox) first?.assistDriving(dt, vehicle, controls);
+      vehicle.update(dt, controls, ground, world.colliders);
     }
-    if (!narrative.active) vehicle.update(dt, controls, ground, world.colliders);
     if (started && !sandbox && !narrative.active) {
       fuelStop.update(dt, vehicle, world.inFuelBay(vehicle.x, vehicle.z), profile);
       if (!fuelHinted && vehicle.fuel < 0.12) { fuelHinted = true; ui.hint('fuel', 'Стрелка бензобака у нуля. На нуле мотор тянет на парах — заправка (АЗС) у дороги, просто заезжай и стой у колонки.'); }

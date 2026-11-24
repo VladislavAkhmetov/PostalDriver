@@ -20,14 +20,19 @@ const result=await build({stdin:{contents:`export {World,ColliderIndex} from './
     });
     b.onLoad({filter:/[\\/]Cars\.ts$/},a=>({contents:fs.readFileSync(a.path,'utf8').replace("if (!tpl) throw new Error('loadCars() must finish before building cars');","if (!tpl) return {group:new THREE.Group(), length:4.5, width:1.9, tail:new THREE.MeshLambertMaterial(), axles:[], beacons:[], rear:new THREE.Vector3(), kind};"),loader:'ts'}));
   }}]});
-const labels=[];
-const canvas=new Proxy({
-  fillText:(value)=>labels.push(value),
-  measureText:()=>({width:20}),
-  createRadialGradient:()=>({addColorStop(){}}),
-  createLinearGradient:()=>({addColorStop(){}}),
-}, {get:(o,k)=>o[k]??(()=>{})});
-globalThis.document={createElement:()=>({getContext:()=>canvas})};
+const canvasLabels=new WeakMap();
+globalThis.document={createElement:()=>{
+  const labels=[];
+  const context=new Proxy({
+    fillText:(value)=>labels.push(value),
+    measureText:()=>({width:20}),
+    createRadialGradient:()=>({addColorStop(){}}),
+    createLinearGradient:()=>({addColorStop(){}}),
+  }, {get:(o,k)=>o[k]??(()=>{})});
+  const canvas={getContext:()=>context};
+  canvasLabels.set(canvas,labels);
+  return canvas;
+}};
 globalThis.self=globalThis;
 globalThis.createImageBitmap=async()=>({width:512,height:512,close(){}});
 const {World,ColliderIndex,Ground,newGround,FirstMorning,brickMansion,mansionGate,mulberry32,THREE:T,
@@ -54,9 +59,16 @@ for(const key of ['asphalt','concrete','flat','plaster','brickWhite','brickRed',
 const staticTown=townBucket.build(town.mats,'town');
 town.group.add(staticTown);
 town.group.updateMatrixWorld(true);
-assert(labels.includes('Районная больница'),'district hospital turn sign text');
 
 const h=TOWN.hospital, road=ground.main;
+const facade=town.hospital.interior;
+const towardFacade=new T.Vector3(-Math.sin(facade.rot),0,-Math.cos(facade.rot));
+for (const [label,x,y] of [['Районная больница',0,6.3],['ПРИЁМНОЕ ОТДЕЛЕНИЕ',h.receptionX,3.35]]) {
+  const p=offsetTown(facade,x,9);
+  const ray=new T.Raycaster(new T.Vector3(p.x,p.y+y,p.z),towardFacade,0,5);
+  const [hit]=ray.intersectObject(staticTown,true);
+  assert(canvasLabels.get(hit?.object.material.map?.image)?.includes(label),`missing facade sign: ${label}`);
+}
 const hospitalTurn=road.frame(h.turnS);
 const lane=townPlace(road,h.turnS,0,'outbound');
 lane.rot=Math.atan2(-hospitalTurn.rx,-hospitalTurn.rz);
