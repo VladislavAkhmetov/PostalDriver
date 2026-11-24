@@ -87,7 +87,7 @@ interface Step {
 
 /**
  * Remarks tied to a place rather than to a lesson: said as the van gets there, whatever lesson is on
- * (a lesson that drags on must not make him talk about Muha after the shop is behind).
+ * (a lesson that drags on must not make him talk about Zhenka after the shop is behind).
  */
 interface Sight { id: string; at: (c: Ctx) => boolean; line: string }
 
@@ -253,7 +253,7 @@ export class FirstMorning {
           : 'А слева Рафаэль отстроился. Стройматериалами в районе торгует. Ворота — грузовик пройдёт, а ящик для писем всё купить забудет.',
       })),
       { id: 'town', at: (c) => c.ms !== null && c.ms < g.marks.town + 30 && c.ms > g.marks.town - 60, line: 'Ключевск. В посёлке — шестьдесят, а лучше сорок: дети, куры.' },
-      { id: 'muha', at: (c) => c.ms !== null && c.ms < TOWN.shop.s + 42 && c.ms > TOWN.shop.muhaS, line: 'Вон Муха твой у магазина. Ты с ним, улым, поосторожнее. Дружба дружбой, а почта — казённая.' },
+      { id: 'muha', at: (c) => c.ms !== null && c.ms < TOWN.shop.s + 42 && c.ms > TOWN.shop.muhaS, line: 'Вон Женька твой у магазина. Ты с ним, улым, поосторожнее. Дружба дружбой, а почта — казённая.' },
     ];
   }
 

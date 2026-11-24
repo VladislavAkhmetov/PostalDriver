@@ -11,7 +11,7 @@ import { frontOf, Human, headOf, lam, mesh, Side } from './People';
  * the "pull over" baton gesture, the salute, talking at the window with a
  * folder, hands on the wheel of the patrol car. Local forward is +Z.
  */
-export type OfficerMode = 'idle' | 'signal' | 'walk' | 'salute' | 'talk' | 'sit';
+export type OfficerMode = 'idle' | 'signal' | 'walk' | 'salute' | 'talk' | 'chat' | 'sit';
 
 const UNIFORM = '#6c7686', UNIFORM_D = '#505a68', TROUSER = '#3e4652', RED = '#b02a22', WHITE = '#ecebe4', SKIN = '#d6a688', BOOT = '#151515';
 
@@ -244,7 +244,7 @@ export class Officer {
   }
 
   private sayT = 0;
-  /** Say a line: the talking clip for a while (an officer on Mixamo's skeleton), the folder kept in hand. */
+  /** Say a line using the talking clip for a while. */
   say(seconds: number): void { if (this.h.has('Talking2') && this.mode !== 'sit' && this.mode !== 'walk') this.sayT = Math.max(this.sayT, seconds); }
 
   setMode(m: OfficerMode): void {
@@ -324,7 +324,7 @@ export class Officer {
       // writing out the receipt at the window (Kuzmin's own Texting clip: the folder in his hands), or talking
       const writing = this.mode === 'talk' && h.has('Texting');
       h.play(speaking ? 'Talking2' : writing ? 'Texting' : 'Idle', { fade });
-      if (writing || speaking) { /* the clip has the arms */ } else if (this.mode === 'signal') {
+      if (writing || speaking || this.mode === 'chat') { /* the clip has the arms */ } else if (this.mode === 'signal') {
         // point the baton at the driver, hold, then sweep it down to the kerb
         const cyc = (this.modeT % 1.9) / 1.9;
         const s = cyc < 0.45 ? 0 : cyc < 0.75 ? (cyc - 0.45) / 0.3 : 1 - (cyc - 0.75) / 0.25;
@@ -372,7 +372,7 @@ export class Officer {
     if (this.look && !walking) {
       let rel = Math.atan2(this.look.x - g.position.x, this.look.z - g.position.z) - g.rotation.y;
       rel = Math.atan2(Math.sin(rel), Math.cos(rel));
-      if (this.mode === 'signal' || this.mode === 'talk') {
+      if (this.mode === 'signal' || this.mode === 'talk' || this.mode === 'chat') {
         // squares up to the driver he is addressing
         const turn = rel * Math.min(1, dt * 4);
         g.rotation.y += turn;

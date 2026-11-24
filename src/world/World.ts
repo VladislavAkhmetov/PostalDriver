@@ -15,7 +15,7 @@ import { barrierArm, BILLBOARDS, billboard, billboardTex, cafe, chimney, crossin
 import { Traffic, TrafficSound } from './Traffic';
 import { buildVehicle, setVehicleLamps } from './Vehicles';
 import { buildCar, getParkedSuv } from './Cars';
-import { buildDevyatka } from './Devyatka';
+import { buildSemerka } from './Semerka';
 import type { GaiPatrol } from './Police';
 import { Officer } from './Officer';
 import { Muha } from './Muha';
@@ -91,9 +91,9 @@ export class World {
   readonly colliders = new ColliderIndex();
   readonly stops: Stop[] = [];
   readonly people: Person[] = [];
-  /** Timur's friend Muha, hanging about by the shop with his green 2109. */
+  /** Timur's friend Maloy, hanging about by the shop with his VAZ-2107. */
   muha: Muha | null = null;
-  /** Muha's 2109 by the shop (Lysyi can take it), and where he stands by it. */
+  /** Maloy's VAZ-2107 by the shop (Lysyi can take it), and where he stands by it. */
   muhaCar!: { group: THREE.Group; col: Collider };
   private muhaAt!: Place & { col: Collider };
   /** Hospital arrival point and interior anchor. No permanent character at the door. */
@@ -1680,16 +1680,19 @@ export class World {
     sp.y = this.groundMin(sp, 10, 8);
     shop(b, sp, cols);
     {
-      // Leave the shop's approach open alongside the parked 2109.
+      // Leave the shop's approach open alongside the parked VAZ-2107.
       const cp = this.place(TOWN.shop.s + 2, 12.4, false);
-      cp.y = g.height(cp.x, cp.z) + 0.045;
-      const car = buildDevyatka();
-      if (car.lights) car.lights.visible = false;
-      car.group.position.set(cp.x, cp.y + 0.02, cp.z);
-      car.group.rotation.y = cp.rot;
+      const pavement = this.townPaving.shop;
+      cp.y = townPavementHeight(pavement, cp.x, cp.z) + 0.045;
+      const car = buildSemerka();
+      car.group.position.set(cp.x, cp.y, cp.z);
+      car.group.up.set(-pavement.grade.x, 1, -pavement.grade.z)
+        .applyAxisAngle(new THREE.Vector3(0, 1, 0), pavement.at.rot).normalize();
+      const aheadX = cp.x + Math.sin(cp.rot), aheadZ = cp.z + Math.cos(cp.rot);
+      car.group.lookAt(aheadX, townPavementHeight(pavement, aheadX, aheadZ) + 0.045, aheadZ);
       this.group.add(car.group);
       // Lysyi can take the car back: its collider is one that can be lifted out
-      const carCol = boxCollider({ x: cp.x, y: 0, z: cp.z, rot: cp.rot }, 0, 0, car.width, car.length);
+      const carCol = boxCollider(cp, 0, 0, car.width, car.length);
       this.colliders.dynamic.push(carCol);
       this.muhaCar = { group: car.group, col: carCol };
       const muha = new Muha();
@@ -3139,7 +3142,7 @@ export class World {
     }
   }
 
-  /** Muha's 2109 at the shop, or gone. */
+  /** Maloy's VAZ-2107 at the shop, or gone. */
   setMuhaCar(on: boolean): void {
     this.muhaCar.group.visible = on;
     const d = this.colliders.dynamic, i = d.indexOf(this.muhaCar.col);

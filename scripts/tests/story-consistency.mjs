@@ -5,6 +5,7 @@ import { build } from 'esbuild';
 process.on('uncaughtException', e => { console.error(e.message); console.error(e.stack?.split('\n').filter(l => !l.includes('data:')).slice(1, 5).join('\n')); process.exit(1); });
 const compiled = await build({
   stdin: { contents: `export * from './src/game/Mission'; export * from './src/game/Career';
+    export * from './src/game/Autosave';
     export * from './src/game/MorningLines'; export * from './src/game/Cases';
     export * from './src/game/RoadStop'; export * from './src/game/MuhaStory';
     export {folkGate,neighbourMotorcycle,neighbourCot} from './src/world/Urmanly';
@@ -38,6 +39,29 @@ for (const time of [-86,60]) {
 }
 const ordinary = mission(); const old = {...ordinary.snapshot(),time:12}; delete old.deadlineBonus;
 ordinary.restore(old); assert.equal(ordinary.time,12); assert.equal(ordinary.dueLeft,88);
+const savedDay = {
+  ...checkpoint, v: 1, day: 5, runs: 4, planned: [order],
+  van: { x: 0, z: 0, yaw: 0, fuel: 0.5, damage: 0, steer: 0, rad: 0 },
+  extras: [
+    ['Муха · взял коробку для Серого', 0, 0],
+    ['Малой · взял коробку для Серого', 0, 0],
+    ['Начальнице сообщили о досмотре', 0, -5],
+    ['Бритый · поделился бензином, 5 л', 0, 0],
+    ['Бритый · помог завести машину', 0, 0],
+    ['Попутчик · пацан от Бритого до Сосновки', 0, 0],
+    ['Письмо нашло адресата', 0, 1],
+  ],
+};
+const localStorageBefore = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => JSON.stringify(savedDay) } });
+assert.deepEqual(api.loadDay(5, 4).extras, [
+  ['Близнецы · поделился бензином, 5 л', 0, 0],
+  ['Близнецы · помог завести «девятку»', 0, 0],
+  ['Попутчик · пацан от Марса до Сосновки', 0, 0],
+  ['Письмо нашло адресата', 0, 1],
+]);
+if (localStorageBefore) Object.defineProperty(globalThis, 'localStorage', localStorageBefore);
+else delete globalThis.localStorage;
 // Actual hand-over and evening stats must use separate elapsed/schedule clocks.
 for (const elapsed of [150,210]) {
   const run = mission(); run.grantHeadStart(90); run.addTime(elapsed);
@@ -54,8 +78,9 @@ assert(api.morningAway(9,{season:'summer',forecast:'По радио: гроза'
 assert(!api.morningAway(9,{season:'summer',forecast:'тихое утро'}).includes('холода'));
 
 function hooks() {
-  const h = { lines:[], options:[], pick:null, radio:false, say:(_,s)=>h.lines.push(s), toast:s=>h.lines.push(s),
-    choice:(_,s,opts,pick)=>{h.lines.push(s);h.options=opts;h.pick=pick;}, takeRadio:()=>h.radio=true };
+  const h = { lines:[], speakers:[], options:[], pick:null, radio:false,
+    say:(who,s)=>{h.speakers.push(who);h.lines.push(s);}, toast:s=>h.lines.push(s),
+    choice:(who,s,opts,pick)=>{h.speakers.push(who);h.lines.push(s);h.options=opts;h.pick=pick;}, takeRadio:()=>h.radio=true };
   return h;
 }
 // Call the real roadside dialogue with its real mission bookkeeping, no scene meshes.
@@ -64,6 +89,7 @@ for (const [fuel,choice,remaining,outcome] of [[.5,0,.5-5/60,'gave'],[.5,1,.5-2/
   const h=hooks(),run=mission(),r=Object.create(RoadStop.prototype),v={fuel};
   Object.assign(r,{hooks:h,mission:run,kind:'fuel',s:{done:false},men:[],day:9});
   r.talk(v); h.pick(choice);
+  assert.deepEqual(h.speakers, ['Марс', ['gave', 'robbed'].includes(outcome) ? 'Марс' : 'Сникерс']);
   assert(Math.abs(v.fuel-remaining)<1e-9); assert.equal(r.saved.outcome,outcome); assert(r.saved.done);
   assert.equal(h.radio,outcome==='robbed'); assert.equal(run.time,['gave','haggled'].includes(outcome)?120:0);
   assert(run.extras.every(([,money])=>money===0));
@@ -73,9 +99,16 @@ for (const choice of [1,2]) {
   const h=hooks(),run=mission(),muha=Object.create(MuhaStory.prototype);
   Object.assign(muha,{hooks:h,mission:run,police:{},s:{step:'ask',day:1,bond:0},day:2});
   muha.ask(); h.pick(choice);
+  assert.equal(h.speakers[0], 'Женька Малой');
   assert.equal(run.orders.some(o=>o.id==='muha-box'),choice===1);
+  assert(h.options[2].startsWith('Не, Малой.'));
   assert(!h.lines.join(' ').match(/тысяч|держи сверху|Пятьдесят/));
-  if(choice===1){assert.equal(muha.s.step,'after');assert.equal(run.orders.at(-1).pay,0);}
+  if (choice === 1) {
+    assert.equal(muha.s.step, 'after');
+    assert.equal(run.orders.at(-1).pay, 0);
+    assert.equal(run.orders.at(-1).title, 'Коробка от Малого');
+    assert(api.replayedExtra(run.extras.at(-1)[0]));
+  }
   else assert.equal(muha.s.outcome,'refused');
 }
 globalThis.setTimeout=timers;
@@ -112,4 +145,4 @@ for (const makeProp of [api.neighbourMotorcycle,api.neighbourCot]) {
     }
   }
 }
-console.log('PASS: elapsed/deadline clocks, old/new checkpoints, delivery lateness, weather lines, petrol choices, Muha box, wedding refusal, cab-height gate visibility.');
+console.log('PASS: elapsed/deadline clocks, old/new checkpoints and journal labels, delivery lateness, weather lines, petrol choices, Maloy box, wedding refusal, cab-height gate visibility.');

@@ -13,6 +13,8 @@ import kartatayUrl from '../assets/people/kartatay-mx.glb?url';
 import zinaidaUrl from '../assets/people/zinaida-mx.glb?url';
 import olosayUrl from '../assets/people/olosay-mx.glb?url';
 import gulnaraUrl from '../assets/people/gulnara-mx.glb?url';
+import marsUrl from '../assets/people/mars-mx.glb?url';
+import snickersUrl from '../assets/people/snickers-mx.glb?url';
 import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
 
 /**
@@ -33,14 +35,15 @@ import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
  * `kartatay` the grandfather (cap, moustache, an old jacket over a patterned sweater, boots);
  * `zinaida` the postmaster, with her own idle animation; `olosay` is Timur's grandmother (өләсәй);
  * `gulnara` is his mother (әсәй), seen inside hospital reception during patient deliveries.
+ * `mars` and `snickers` are the twins in the roadside encounter.
  */
-export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara';
+export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara' | 'mars' | 'snickers';
 
-const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl };
+const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl, mars: marsUrl, snickers: snickersUrl };
 // the officer, Timur and the grandfather are measured to the top of their caps (he is 72 and stoops a little)
-const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64 };
+const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64, mars: 1.78, snickers: 1.77 };
 /** The bodies on Mixamo's skeleton: they share one set of clips (mixamo-clips.glb). */
-const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara']);
+const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara', 'mars', 'snickers']);
 /**
  * BaseHuman's bone names (which the procedural layer, the props and the scenes use) on Mixamo's
  * skeleton. Only the driver has the optional mitten bones.
@@ -637,6 +640,8 @@ export class Person {
     if (this.talkT <= 0) this.talkClip = h.has('Talking2') && Math.random() < 0.5 ? 'Talking2' : 'Talking';
     this.talkT = Math.max(this.talkT, seconds);
   }
+
+  stopTalking(): void { this.talkT = 0; }
 
   /** Play a clip for a while (a handshake), then go back to what the figure was doing. */
   act(clip: string, seconds: number): void {

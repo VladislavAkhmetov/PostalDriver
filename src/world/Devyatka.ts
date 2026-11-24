@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { headlights } from './Headlights';
-import { addPlate, MUHA_PLATE } from './Plates';
+import { addPlate, BROTHERS_PLATE } from './Plates';
 import type { VehicleModel } from './Vehicles';
 import modelUrl from '../assets/cars/devyatka.glb?url';
 
 /**
- * Muha's car: a green VAZ-2109, prepared by scripts/models/prep-car.mjs
+ * The brothers' green VAZ-2109, prepared by scripts/models/prep-car.mjs
  * (metres, +Z forward, wheels on y = 0, wheel nodes on their axles, glass split off).
  * The windows stay the painted black tint — the shell has no cabin to see into.
  */
@@ -25,15 +25,15 @@ export async function loadDevyatka(): Promise<void> {
 }
 
 const rc = new THREE.Raycaster();
-/** The body's surface along Z at a height (front +1, back -1), or the bounding box's end. */
-function endAt(body: THREE.Object3D[], y: number, sign: 1 | -1, fallback: number): number {
-  rc.set(new THREE.Vector3(0, y, sign * 8), new THREE.Vector3(0, 0, -sign));
+/** The body's surface along Z at a plate or lamp, or the bounding box's end. */
+function endAt(body: THREE.Object3D[], x: number, y: number, sign: 1 | -1, fallback: number): number {
+  rc.set(new THREE.Vector3(x, y, sign * 8), new THREE.Vector3(0, 0, -sign));
   const hit = rc.intersectObjects(body, false)[0];
   return hit ? hit.point.z : fallback;
 }
 
 export function buildDevyatka(): VehicleModel {
-  if (!template || !paint) throw new Error('loadCars() must finish before building Muha\'s car');
+  if (!template || !paint) throw new Error('loadCars() must finish before building the VAZ-2109');
   const root = template.clone(true);
   const group = new THREE.Group();
   group.add(root);
@@ -49,16 +49,14 @@ export function buildDevyatka(): VehicleModel {
   group.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(root);
   // Bumper plate, and the hatch plate above the rear bumper.
-  const front = endAt(body, 0.46, 1, box.max.z);
-  const back = endAt(body, 0.8, -1, box.min.z);
-  addPlate(group, MUHA_PLATE, new THREE.Vector3(0, 0.46, front + 0.012));
-  addPlate(group, MUHA_PLATE, new THREE.Vector3(0, 0.8, back - 0.012), true);
+  const front = endAt(body, 0, 0.46, 1, box.max.z);
+  const back = endAt(body, 0, 0.8, -1, box.min.z);
+  addPlate(group, BROTHERS_PLATE, new THREE.Vector3(0, 0.46, front + 0.012));
+  addPlate(group, BROTHERS_PLATE, new THREE.Vector3(0, 0.8, back - 0.012), true);
   const tail = new THREE.MeshLambertMaterial({ color: '#8b221a', emissive: '#ff2a18', emissiveIntensity: 0 });
-  const hz = endAt(body, 0.62, 1, box.max.z);
-  const tz = endAt(body, 0.72, -1, box.min.z);
   const lights = headlights(group,
-    [new THREE.Vector3(0.52, 0.62, hz - 0.02), new THREE.Vector3(-0.52, 0.62, hz - 0.02)],
-    [new THREE.Vector3(0.58, 0.72, tz + 0.02), new THREE.Vector3(-0.58, 0.72, tz + 0.02)]);
+    [-0.52, 0.52].map((x) => new THREE.Vector3(x, 0.62, endAt(body, x, 0.62, 1, box.max.z) - 0.02)),
+    [-0.58, 0.58].map((x) => new THREE.Vector3(x, 0.72, endAt(body, x, 0.72, -1, box.min.z) + 0.02)));
   const rearZ = Math.min(...axles.map((a) => a.pivot.position.z), 0);
   group.userData.color = '#1d4a38';
   return {

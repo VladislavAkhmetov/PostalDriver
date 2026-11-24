@@ -35,8 +35,8 @@ const RADIO = 'Радио «Заречье», ведущая';
 const LISTS = {
   MORNING: 'Өләсәй', ZINAIDA: 'Зинаида Павловна', GRANDPA: 'Картатай', GRANDPA_PHONE: 'Картатай (по межгороду)',
   NOTICES: RADIO, WINTER_NOTICES: RADIO, SPRING_NOTICES: RADIO, GREETINGS: RADIO, DATED: RADIO,
-  GRANDPA_LETTER: 'Картатай', W: NARRATOR, NOTES: 'Записка Мухи под дворником (читается)', AFTER3: 'Слух о Мухе (читается)',
-  TALK: 'Картатай', SPEEDING: 'Картатай', RIDE: 'Женька Муха',
+  GRANDPA_LETTER: 'Картатай', W: NARRATOR,
+  TALK: 'Картатай', SPEEDING: 'Картатай', RIDE: 'Женька Малой',
   BRIBE_OK: 'Сержант Кузьмин, ГАИ', CALLS: 'Сержант Кузьмин, ГАИ (мегафон)', CALLS_DIRT: 'Сержант Кузьмин, ГАИ (мегафон)', FAULTS: 'Сержант Кузьмин, ГАИ',
   ABOUT: 'door', REMEMBER: 'door',
 };
@@ -84,7 +84,12 @@ function add(speaker, text, kind, file, node, sf, template = false) {
   const key = template ? `tpl:${t}` : id;
   const where = `${file}:${sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1}`;
   const had = lines.get(key);
-  if (had) { had.n++; if (had.speaker.startsWith('?') && !speaker.startsWith('?')) had.speaker = speaker; return; }
+  if (had) {
+    had.n++;
+    if (had.kind === 'answer' && kind === 'say' && file.endsWith('MuhaMeeting.ts')) Object.assign(had, { speaker, kind, where });
+    else if (had.speaker.startsWith('?') && !speaker.startsWith('?')) had.speaker = speaker;
+    return;
+  }
   lines.set(key, { id, speaker, kind, text: t, where, template, n: 1 });
 }
 
@@ -93,11 +98,19 @@ const order = [...files].sort((a, b) => (b.endsWith('World.ts') ? 1 : 0) - (a.en
 for (const file of order) {
   // Alia's conditional scene table is expanded below into the lines actually heard.
   if (file === 'src/game/AliaStory.ts') continue;
+  const roadStop = file === 'src/game/RoadStop.ts';
   const src = readFileSync(join(ROOT, file), 'utf8');
   const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true);
   const consts = new Map();
   const pre = (n) => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && ts.isStringLiteralLike(n.initializer)) consts.set(n.name.text, n.initializer.text);
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer) {
+      if (ts.isStringLiteralLike(n.initializer)) consts.set(n.name.text, n.initializer.text);
+      if (ts.isObjectLiteralExpression(n.initializer)) for (const p of n.initializer.properties) {
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && ts.isStringLiteralLike(p.initializer)) {
+          consts.set(`${n.name.text}.${p.name.text}`, p.initializer.text);
+        }
+      }
+    }
     ts.forEachChild(n, pre);
   };
   pre(sf);
@@ -106,7 +119,10 @@ for (const file of order) {
     if (!e) return [];
     if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isNonNullExpression(e)) return resolve(e.expression);
     if (ts.isStringLiteralLike(e)) return [{ text: e.text, template: false }];
-    if (ts.isIdentifier(e) && consts.has(e.text)) return [{ text: consts.get(e.text), template: false }];
+    if (ts.isIdentifier(e) || ts.isPropertyAccessExpression(e)) {
+      const text = consts.get(e.getText(sf));
+      if (text !== undefined) return [{ text, template: false }];
+    }
     if (ts.isTemplateExpression(e)) {
       // every form the code can give: a span that is a choice of fixed strings (`${done ? 'A' : 'B'}`)
       // multiplies out; anything else (a sum, a name at run time) stays «{…}»
@@ -147,7 +163,10 @@ for (const file of order) {
     return FILE_SPEAKER[file] ?? '? (по контексту)';
   };
   const listOf = (n) => {
-    for (let p = n; p; p = p.parent) if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && LISTS[p.name.text]) return LISTS[p.name.text];
+    for (let p = n; p; p = p.parent) if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name)) {
+      if (roadStop && p.name.text === 'lines') return consts.get('KID');
+      if (LISTS[p.name.text]) return LISTS[p.name.text];
+    }
     return null;
   };
   const inUnsaid = (n) => { for (let p = n; p; p = p.parent) if (ts.isVariableDeclaration(p) && ts.isIdentifier(p.name) && UNSAID.has(p.name.text)) return true; return false; };
@@ -166,7 +185,19 @@ for (const file of order) {
       const callee = ts.isIdentifier(n.expression) ? n.expression.text : ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : '';
       const a = n.arguments;
       if ((callee === 'say' || callee === 'dialogue') && a.length >= 2) for (const v of resolve(a[1])) add(name(a[0]), v.text, 'say', file, n, sf, v.template);
-      if (callee === 'choice' && a.length >= 3) {
+      if (roadStop && callee === 'speak') {
+        const twin = consts.get(`TWIN_NAMES.${resolve(a[0])[0]?.text}`);
+        if (twin) for (const v of resolve(a[1])) add(twin, v.text, 'say', file, n, sf, v.template);
+      }
+      // RoadStop.ask prepends the twins' introduction to each prompt.
+      if (roadStop && callee === 'ask' && a.length === 3) {
+        for (const v of resolve(a[0])) add(consts.get('TWIN_NAMES.mars'), `${consts.get('INTRO')} ${v.text}`, 'ask', file, n, sf, v.template);
+        for (const v of resolve(a[1])) add(PLAYER, v.text, 'answer', file, n, sf, v.template);
+      }
+      if (file.endsWith('RadioNews.ts') && n.expression.getText(sf) === 'story.push') {
+        for (const v of resolve(a[0])) add(RADIO, v.text, 'radio', file, n, sf, v.template);
+      }
+      if (callee === 'choice' && a.length >= 3 && !(roadStop && a[2].getText(sf) === 'options')) {
         for (const v of resolve(a[1])) add(name(a[0]), v.text, 'ask', file, n, sf, v.template);
         for (const v of resolve(a[2])) add(PLAYER, v.text, 'answer', file, n, sf, v.template);
       }
@@ -187,6 +218,8 @@ for (const file of order) {
         // the morning ride to the maternity: the jolts and the hurry are Zulfiya's
         else if ((k === 'bump' || k === 'hurry') && file.endsWith('Cases.ts') && n.parent?.parent && ts.isPropertyAssignment(n.parent.parent) && keyOf(n.parent.parent) === 'ride') for (const v of vs) add('Зульфия', v.text, 'say', file, n, sf, v.template);
         else for (const v of vs) for (const t of places(v.text, n.parent)) add(speakerOf(n), t, 'say', file, n, sf, v.template);
+      } else if (k === 'text' && file.endsWith('MuhaMeeting.ts')) {
+        for (const v of resolve(n.initializer)) add(PLAYER, v.text, 'answer', file, n, sf, v.template);
       } else if (NARRATED.has(k)) for (const v of resolve(n.initializer)) add(NARRATOR, v.text, 'fade', file, n, sf, v.template);
       else if (ANSWERS.has(k)) for (const v of resolve(n.initializer)) add(PLAYER, v.text, 'answer', file, n, sf, v.template);
       // weekBefore's record of the weeks between (W = { 2: '…', 6: `…` })

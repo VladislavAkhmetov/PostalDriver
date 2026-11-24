@@ -8,7 +8,7 @@ import type { Actor, Traffic } from './Traffic';
 
 /**
  * The sawmill in the forest past Sosnovka on the day the district's "serious people" settle whose it
- * is (docs/design.md, «Муха», chapter two): two cars across the track by the yard gate, a log rolled
+ * is (docs/design.md, «Малой», chapter two): two cars across the track by the yard gate, a log rolled
  * onto the far verge, men in leather jackets standing about and watching the road. No weapons, no
  * fight — the danger is in the look of it and in the cassette thumping through the trees (the sound
  * is the game's). Hidden, with its colliders out of the world, on every other day; the yard itself is

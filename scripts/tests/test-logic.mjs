@@ -52,7 +52,7 @@ const EXPECTED_DAYS = [
   { day: 10, y: 1998, m: 5, d: 8, wd: 0, name: 'Понедельник', note: 'день рождения бабы Нюры' },
   { day: 11, y: 1998, m: 5, d: 11, wd: 3, name: 'Четверг', note: 'свадьба в Кайынлы' },
   { day: 12, y: 1998, m: 5, d: 13, wd: 5, name: 'Суббота', note: 'дед дома; Сабантуй в Сосновке' },
-  { day: 13, y: 1998, m: 5, d: 16, wd: 1, name: 'Вторник', note: 'грозы, Муха и письма' },
+  { day: 13, y: 1998, m: 5, d: 16, wd: 1, name: 'Вторник', note: 'грозы, Малой и письма' },
   { day: 14, y: 1998, m: 5, d: 18, wd: 3, name: 'Четверг', note: 'Митяй сорвался с мостков' },
   { day: 15, y: 1998, m: 5, d: 22, wd: 0, name: 'Понедельник', note: 'молоковоз сел в низине' },
   { day: 16, y: 1998, m: 5, d: 23, wd: 1, name: 'Вторник', note: 'сенокос, мотоцикл Митяя' },
@@ -134,12 +134,12 @@ console.log(`  Найдено писем: ${letterMatches.length}`);
 assert(letterMatches.length >= 4, `В игре присутствует минимум 4 старых письма (найдено: ${letterMatches.length})`);
 
 // -------------------------------------------------------------
-// 6. Проверка ветки Мухи (MuhaStory.ts)
+// 6. Проверка ветки Малого (MuhaStory.ts)
 // -------------------------------------------------------------
-console.log('\n6. Проверка сюжетной линии Мухи (MuhaStory.ts):');
+console.log('\n6. Проверка сюжетной линии Малого (MuhaStory.ts):');
 const muhaContent = fs.readFileSync(path.join(ROOT, 'src/game/MuhaStory.ts'), 'utf-8');
-assert(muhaContent.includes('step:'), 'Сюжет Мухи содержит стейт-машину по шагам');
-assert(muhaContent.includes('hospital') && muhaContent.includes('sawmill'), 'Локации больницы и пилорамы интегрированы в сюжет Мухи');
+assert(muhaContent.includes('step:'), 'Сюжет Малого содержит стейт-машину по шагам');
+assert(muhaContent.includes('hospital') && muhaContent.includes('sawmill'), 'Локации больницы и пилорамы интегрированы в сюжет Малого');
 
 // -------------------------------------------------------------
 // 7. Проверка текстовых плейсхолдеров во всех скриптах

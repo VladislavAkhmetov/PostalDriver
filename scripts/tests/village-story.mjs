@@ -9,7 +9,7 @@ const result=await build({stdin:{contents:`export {World,ColliderIndex} from './
   export {FirstMorning} from './src/game/FirstMorning'; export {brickMansion,mansionGate} from './src/world/Urmanly';
   export {Bucket} from './src/core/geom'; export {TOWN,townPlace,offsetTown} from './src/world/TownLayout';
   export {loadPeople} from './src/world/People'; export {loadSoviet} from './src/world/Soviet';
-  export {loadDevyatka} from './src/world/Devyatka'; export {loadPaz} from './src/world/Paz';
+  export {loadSemerka} from './src/world/Semerka'; export {loadPaz} from './src/world/Paz';
   export {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
   export {mulberry32} from './src/core/math'; export * as THREE from 'three';`,resolveDir:process.cwd()},bundle:true,write:false,platform:'node',format:'esm',logLevel:'silent',
   plugins:[{name:'test-assets',setup(b){
@@ -36,14 +36,14 @@ globalThis.document={createElement:()=>{
 globalThis.self=globalThis;
 globalThis.createImageBitmap=async()=>({width:512,height:512,close(){}});
 const {World,ColliderIndex,Ground,newGround,FirstMorning,brickMansion,mansionGate,mulberry32,THREE:T,
-  TOWN,townPlace,offsetTown,Bucket,GLTFLoader,loadPeople,loadSoviet,loadDevyatka,loadPaz}
+  TOWN,townPlace,offsetTown,Bucket,GLTFLoader,loadPeople,loadSoviet,loadSemerka,loadPaz}
   =await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
 GLTFLoader.prototype.loadAsync=function(file) {
   const bytes=fs.readFileSync(file);
   return this.parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'');
 };
 T.TextureLoader.prototype.loadAsync=async()=>new T.Texture();
-await Promise.all([loadPeople(),loadSoviet(),loadDevyatka(),loadPaz()]);
+await Promise.all([loadPeople(),loadSoviet(),loadSemerka(),loadPaz()]);
 const ground=new Ground(); assert.equal(ground.homeRoad.length-ground.homeMarks.village,330);
 
 const town=Object.assign(Object.create(World.prototype),{

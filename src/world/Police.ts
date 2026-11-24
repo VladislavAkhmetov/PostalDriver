@@ -385,7 +385,7 @@ export class Police {
     if ((this.state !== 'talk' && this.state !== 'arrest') || this.talker !== o || this.step !== -1) return;
     this.step = 0;
     this.timer = 0;
-    o.setMode('salute');
+    o.setMode(this.scripted ? 'chat' : 'salute');
     if (this.state === 'talk') { if (!this.scripted) this.greet(); }
     else this.arrestLine(0);
   }
@@ -737,11 +737,15 @@ export class Police {
       if (this.step === -1) {
         // walking up; follow the van if it creeps forward, give up waiting after a while
         if (o && Math.hypot(px - this.routedAt.x, pz - this.routedAt.z) > 2.5 && speed < 1) this.approach(o);
-        if (this.timer > 40) { this.step = 0; this.timer = 0; if (!this.scripted) this.greet(); }
+        if (this.timer > 40) {
+          this.step = 0;
+          this.timer = 0;
+          if (this.scripted) o?.setMode('chat');
+          else this.greet();
+        }
       } else if (this.step === 0 && this.scripted) {
         // a word between old acquaintances at the window, line by line
         const sc = this.scripted;
-        if (o && o.mode === 'salute' && this.timer > 1.6) o.setMode('talk');
         if (this.timer > sc.gap) {
           this.timer = 0;
           if (sc.i < sc.lines.length) {
@@ -901,8 +905,9 @@ export class Police {
     this.inspected = true;
     const ins = this.p.inspector;
     const nearIns = Math.hypot(ins.group.position.x - this.van.x, ins.group.position.z - this.van.z) < 60;
-    this.talker = nearIns ? ins : null;
-    if (this.talker) { this.step = -1; this.approach(this.talker); } else this.step = 0;
+    this.talker = ins;
+    if (nearIns) { this.step = -1; this.approach(ins); }
+    else { this.step = 0; ins.setMode('chat'); }
     return true;
   }
 
@@ -913,7 +918,8 @@ export class Police {
     this.state = 'cool';
     this.timer = 0;
     this.step = 1;
-    if (o) { o.setMode('salute'); this.step = 2; }
+    if (o) this.sendBack(o);
+    this.talker = null;
     sc.done();
   }
 

@@ -117,6 +117,7 @@ export class Cabin {
   private filmTime = 0;
   private mirrors: Mirror[] = [];
   private fresh = new THREE.Group();
+  private readonly award = new THREE.Group();
   private freshState = { ax: 0, vx: 0, az: 0, vz: 0 };
   private spots: THREE.SpotLight[] = [];
   private dashLight: THREE.PointLight;
@@ -750,7 +751,11 @@ export class Cabin {
     const stalk = new THREE.Mesh(new THREE.CylinderGeometry(.007,.007,mount.distanceTo(neck),6),M('#1c1c1c'));
     stalk.position.copy(mount).add(neck).multiplyScalar(.5);
     stalk.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),mount.clone().sub(neck).normalize());
-    this.group.add(housing, stalk);
+    this.award.position.set(0, -.03, 0).applyQuaternion(housing.quaternion).add(housing.position);
+    this.fresh.position.set(.077, -.027, 0).applyQuaternion(housing.quaternion).add(housing.position);
+    const eyelet = new THREE.Mesh(new THREE.TorusGeometry(.004, .0015, 4, 8), M('#454a3d'));
+    eyelet.position.copy(this.award.position);
+    this.group.add(housing, stalk, eyelet, this.award);
     this.mirrors.push({ glass, cam: new THREE.PerspectiveCamera(22, 0.152 / 0.047, 0.05, 160), rt, pos, normal });
   }
 
@@ -761,19 +766,19 @@ export class Cabin {
     g.beginPath(); g.moveTo(8, 0); g.lineTo(14, 8); g.lineTo(11, 8); g.lineTo(15, 15); g.lineTo(11, 15); g.lineTo(13, 21); g.lineTo(3, 21); g.lineTo(5, 15); g.lineTo(1, 15); g.lineTo(5, 8); g.lineTo(2, 8); g.closePath(); g.fill();
     g.fillStyle = '#e8e0c0'; g.fillRect(7, 21, 2, 3);
     const tex = toTex(c, { repeat: false, mip: false });
-    this.fresh.position.set(0, .965, windscreenZ(0,.99)+.126);
     const str = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.1, 0.003), M('#d8d0b8'));
     str.position.y = -0.05;
     const card = new THREE.Mesh(new THREE.PlaneGeometry(0.05, 0.075), new THREE.MeshLambertMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide }));
     card.position.y = -0.135;
     this.fresh.add(str, card);
+    this.mergeRigid(this.fresh, 'hanging-trinkets');
     this.group.add(this.fresh);
   }
 
   toggleWipers(): void { this.wipersOn = !this.wipersOn; }
   toggleVent(): void { this.ventOn = !this.ventOn; }
 
-  /** Period keepsakes: pennant, prayer beads, TO coupon, a postal card in the windscreen. */
+  /** Period keepsakes: pennant, TO coupon, a postal card in the windscreen. */
   private buildTrinkets(): void {
     const canvasTex = (w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) => {
       const c = makeCanvas(w, h);
@@ -781,7 +786,7 @@ export class Cabin {
       draw(g);
       return toTex(c, { repeat: false, mip: false });
     };
-    // red velvet pennant with gold fringe and tassel, hung from the windscreen header
+    // red velvet pennant with gold fringe and tassel, hung from the interior mirror
     const pen = canvasTex(40, 56, (g) => {
       g.fillStyle = '#a81e1a';
       g.beginPath(); g.moveTo(2, 0); g.lineTo(38, 0); g.lineTo(38, 38); g.lineTo(20, 52); g.lineTo(2, 38); g.closePath(); g.fill();
@@ -793,40 +798,22 @@ export class Cabin {
       g.fillText('ЛУЧШЕМУ', 20, 31); g.fillText('ВОДИТЕЛЮ', 20, 38);
     });
     const pennant = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 0.126), new THREE.MeshLambertMaterial({ map: pen, alphaTest: 0.5, side: THREE.DoubleSide }));
-    const award=new THREE.Group();
-    award.name='driver-award';
-    // A visible suction mount just below the top seal, left of the mirror.
-    // The cloth hangs vertically into the cab; it is not buried in the header.
-    award.position.set(-.29,1.098,windscreenZ(-.29,1.098)+.018);
-    pennant.name='driver-award-cloth';
-    pennant.position.set(0,-.099,.005);
-    const cordBucket=new Bucket();
-    for(const x of [-.043,.043]) {
-      const end=new THREE.Vector3(x,-.036,.005),mid=end.clone().multiplyScalar(.5);
-      const geo=new THREE.CylinderGeometry(.0015,.0015,end.length(),4);
-      geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),end.clone().normalize()));
-      cordBucket.add('cord',geo,mat(mid.x,mid.y,mid.z));
+    this.award.name = 'driver-award';
+    const hanger = new THREE.Group();
+    const towardDriver = EYE.clone().sub(this.award.position);
+    hanger.rotation.y = Math.atan2(towardDriver.x, towardDriver.z);
+    const cordDrop = .022;
+    pennant.name = 'driver-award-cloth';
+    pennant.position.set(0, -cordDrop - .063, .005);
+    const cordBucket = new Bucket();
+    for (const x of [-.041, .041]) {
+      const end = new THREE.Vector3(x, -cordDrop, .005);
+      const geo = new THREE.CylinderGeometry(.0015, .0015, end.length(), 4);
+      geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), end.clone().normalize()));
+      cordBucket.add('cord', geo, mat(end.x / 2, end.y / 2, end.z / 2));
     }
-    const hook=new THREE.Mesh(new THREE.CircleGeometry(.009,10),M('#454a3d'));
-    hook.rotation.x=WINDSCREEN.angle;
-    award.add(pennant,hook,cordBucket.build({cord:M('#c7a452')},'award-cord'));
-    this.group.add(award);
-
-    // amber prayer beads with a little cross, swinging with the freshener
-    const bead = new THREE.SphereGeometry(0.0065, 5, 4);
-    const amber = M('#b06a22');
-    for (let i = 0; i < 17; i++) {
-      const t = i / 16;
-      const b = new THREE.Mesh(bead, amber);
-      b.position.set(-0.026 + Math.sin(t * Math.PI * 2) * 0.012 - t * 0.004, -Math.sin(t * Math.PI) * 0.11, 0.004);
-      this.fresh.add(b);
-    }
-    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.026, 0.003), M('#c8a848'));
-    crossV.position.set(-0.03, -0.128, 0.004);
-    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.004, 0.003), M('#c8a848'));
-    crossH.position.set(-0.03, -0.122, 0.004);
-    this.fresh.add(crossV, crossH);
-    this.mergeRigid(this.fresh, 'hanging-trinkets');
+    hanger.add(pennant, cordBucket.build({ cord: M('#c7a452') }, 'award-cord'));
+    this.award.add(hanger);
 
     // TO coupon stuck inside the glass, lower corner of the right pane
     const to = canvasTex(32, 32, (g) => {
@@ -905,13 +892,14 @@ export class Cabin {
     this.toggles.lights.rotation.x = this.lightsOn ? -0.5 : 0.5;
     this.toggles.vent.rotation.x = this.ventOn ? -0.5 : 0.5;
 
-    // freshener pendulum
+    // mirror hangers sway with the van
     const fs = this.freshState;
     fs.vx += (-60 * fs.ax - 1.2 * fs.vx + v.accelLong * 2.2) * dt;
     fs.vz += (-60 * fs.az - 1.2 * fs.vz - v.accelLat * 2.2) * dt;
     fs.ax = clamp(fs.ax + fs.vx * dt, -0.8, 0.8);
     fs.az = clamp(fs.az + fs.vz * dt, -0.8, 0.8);
     this.fresh.rotation.set(fs.ax - v.pitch, 0, fs.az + v.roll);
+    this.award.rotation.copy(this.fresh.rotation);
 
     this.updateWipers(dt);
     this.updateRain(dt, v, rain);

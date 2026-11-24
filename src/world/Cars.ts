@@ -12,6 +12,7 @@ import taxiUrl from '../assets/cars/taxi.glb?url';
 import { buildPatrol, loadPatrol } from './Patrol';
 import { loadKosmich } from './Kosmich';
 import { loadDevyatka } from './Devyatka';
+import { loadSemerka } from './Semerka';
 import { loadPaz } from './Paz';
 
 /**
@@ -55,7 +56,7 @@ export function loadCars(): Promise<void> {
     const loader = new GLTFLoader();
     const byFile = new Map<string, Promise<THREE.Object3D>>();
     // the patrol cars, a VAZ-2106 and a Niva, come prepared on their own (Patrol.ts)
-    await Promise.all([loadPatrol(), loadKosmich(), loadDevyatka(), loadPaz(), loadParkedSuv(loader), ...KINDS.filter((k) => !isPolice(k)).map(async (k) => {
+    await Promise.all([loadPatrol(), loadKosmich(), loadDevyatka(), loadSemerka(), loadPaz(), loadParkedSuv(loader), ...KINDS.filter((k) => !isPolice(k)).map(async (k) => {
       if (!byFile.has(FILES[k])) byFile.set(FILES[k], loader.loadAsync(FILES[k]).then((g) => g.scene));
       templates[k] = await byFile.get(FILES[k])!;
     })]);

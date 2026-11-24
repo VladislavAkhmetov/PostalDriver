@@ -42,6 +42,7 @@ import { DEPARTURE, playDeparture, playFinaleEvening, seasonFinaleDue } from './
 import { dateParts } from './game/Career';
 import { rub } from './game/Money';
 import { UI, Settings } from './ui/UI';
+import { portraitId } from './ui/portraits';
 import { freshGai, Police } from './world/Police';
 import { Rain } from './world/Rain';
 import { Effects } from './world/Effects';
@@ -170,7 +171,7 @@ async function boot(): Promise<void> {
   // a line on screen: the voice, and the speaker (if he stands about in the world) talks with his hands
   ui.onLine = (who, text, kind) => {
     const sec = clamp(1.4 + text.length * 0.05, 1.8, 7);
-    if (/Муха/.test(who) && !narrative.active) world.muha?.talk(sec);
+    if (portraitId(who) === 'muha' && !narrative.active) world.muha?.talk(sec);
     else if (/Картатай|Урал-агай/.test(who)) { world.home.grandpa?.talk(sec); world.postGrandpa.talk(sec); }
     else if (/өләсәй/i.test(who)) world.home.person.talk(sec);
     else if (/Кузьмин/.test(who)) police.speaking(sec);
@@ -1034,7 +1035,7 @@ async function boot(): Promise<void> {
       note: [today.note,
         police.ambush ? 'Шофера с утра говорят: гаишники сегодня не на посту — с радаром в деревне перед развилкой. Там шестьдесят.' : null,
         police.strict ? 'На посту ГАИ, говорят, капитан из области с проверкой. Сегодня там всё строго.' : null,
-        muhaHelps() ? 'Женька Муха — грузчиком при почте: мешки в вездеходе ещё до тебя. «Давай, почтальон, не опаздывай!»' : null, letter?.note].filter(Boolean).join('<br>') || null,
+        muhaHelps() ? 'Женька — грузчиком при почте: мешки в вездеходе ещё до тебя. «Давай, почтальон, не опаздывай!»' : null, letter?.note].filter(Boolean).join('<br>') || null,
       onRepair: (kind) => ui.onRepair?.(kind),
       onGo: (ids) => {
         // the waybill goes out whole; the requests are the ones taken

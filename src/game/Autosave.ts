@@ -40,8 +40,9 @@ export interface DaySave {
 const KEY = 'uaz-zarechye-day';
 const num = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 
-/** Muha's story replays from the morning on a resume: his day's money is not carried over. */
-export const replayedExtra = (label: string): boolean => label.startsWith('Муха') || label.startsWith('Начальнице сообщили');
+/** Maloy's story replays from the morning on a resume, including in older saves. */
+export const replayedExtra = (label: string): boolean =>
+  /^(?:Малой · |Муха · |Начальнице сообщили)/.test(label);
 
 export function loadDay(day: number, runs: number): DaySave | null {
   try {
@@ -52,6 +53,13 @@ export function loadDay(day: number, runs: number): DaySave | null {
     if (s.deadlineBonus !== undefined && (!num(s.deadlineBonus) || s.deadlineBonus < 0)) return null;
     const v = s.van;
     if (!v || ![v.x, v.z, v.yaw, v.fuel, v.damage, v.steer, v.rad].every(num)) return null;
+    s.extras = s.extras.filter(([label]) => !replayedExtra(label)).map(([label, money, trust]) => [
+      label
+        .replace(/^Бритый · помог завести машину$/, 'Близнецы · помог завести «девятку»')
+        .replace(/^Бритый · /, 'Близнецы · ')
+        .replace(/^Попутчик · пацан от Бритого /, 'Попутчик · пацан от Марса '),
+      money, trust,
+    ]);
     return s;
   } catch { return null; }
 }
