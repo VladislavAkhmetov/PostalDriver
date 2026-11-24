@@ -1682,8 +1682,8 @@ export class World {
       c.fillRect(219, 22, 18, 4);
       c.beginPath(); c.moveTo(236, 15); c.lineTo(247, 24); c.lineTo(236, 33); c.fill();
     }, { repeat: false });
-    const width = 3.4;
-    signPost(b, turnSign, this.signMat(arrow), width, 0.64, 2.25, 2);
+    const width = 3.8;
+    signPost(b, turnSign, this.signMat(arrow), width, 0.72, 1.65, 2);
     for (const dx of [-width * 0.35, width * 0.35]) cols.push(boxCollider(turnSign, dx, -0.04, 0.14, 0.14));
   }
 
