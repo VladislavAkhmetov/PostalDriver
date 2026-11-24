@@ -13,7 +13,6 @@ import { Piece, Score } from './Score';
 import { VillageAmbience } from './VillageAmbience';
 import starterUrl from '../assets/engine/starter.wav?url';
 import hornUrl from '../assets/engine/horn.mp3?url';
-import trainHornUrl from '../assets/rail/p36-whistle.mp3?url';
 import handbrakePullUrl from '../assets/cabin/handbrake_pull.mp3?url';
 import handbrakeReleaseUrl from '../assets/cabin/handbrake_release.mp3?url';
 import switchOnUrl from '../assets/cabin/switch_on.mp3?url';
@@ -45,7 +44,7 @@ import seat7 from '../assets/creaks/seat_07_pothole_jolt.wav?url';
 
 interface Loop { src: AudioBufferSourceNode; gain: GainNode; filter: BiquadFilterNode }
 
-export interface AmbientState { rain: number; wind: number; village: number; forest: number; river: number; dusk: number; reception: number; wet: number; windowOpening?: number }
+export interface AmbientState { wind: number; village: number; forest: number; river: number; dusk: number; reception: number; wet: number; windowOpening?: number }
 
 /** Game audio: synthesised at runtime, with the engine's tone from real recordings. */
 export class AudioEngine {
@@ -73,7 +72,6 @@ export class AudioEngine {
   private buffers: Record<string, AudioBuffer> = {};
   private starterBuffer: AudioBuffer | null = null;
   private hornBuffer: AudioBuffer | null = null;
-  private trainHornBuffer: AudioBuffer | null = null;
   private handbrakePullBuffer: AudioBuffer | null = null;
   private handbrakeReleaseBuffer: AudioBuffer | null = null;
   private switchOnBuffer: AudioBuffer | null = null;
@@ -93,7 +91,7 @@ export class AudioEngine {
   private birdT = 2;
   private animalT = 6;
   private thunderQ: number[] = [];
-  private started = false;
+  private audioContext: AudioContext | null = null;
   private passing!: { osc: OscillatorNode; gain: GainNode; filter: BiquadFilterNode };
   private bellT = 0;
   private clackT = 0;
@@ -118,7 +116,7 @@ export class AudioEngine {
     }
     try {
       await Promise.race([
-        this.ctx?.resume(),
+        this.audioContext?.resume(),
         new Promise((r) => setTimeout(r, 400))
       ]);
     } catch {}
@@ -133,8 +131,8 @@ export class AudioEngine {
   private radioTouched = false;
 
   private async init(): Promise<void> {
-    this.started = true;
     const ctx = new AudioContext({ latencyHint: 'interactive' });
+    this.audioContext = ctx;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -16; comp.ratio.value = 3.5; comp.attack.value = 0.01; comp.release.value = 0.25;
     this.master = ctx.createGain();
@@ -165,6 +163,19 @@ export class AudioEngine {
       mud: squelchBuffer(ctx, 4),
     };
 
+    const loop = (name: string, buf: string, type: BiquadFilterType, f: number, q: number, dest: AudioNode = this.world): Loop => {
+      const src = ctx.createBufferSource(); src.buffer = this.buffers[buf]; src.loop = true;
+      const filter = ctx.createBiquadFilter(); filter.type = type; filter.frequency.value = f; filter.Q.value = q;
+      const gain = ctx.createGain(); gain.gain.value = 0;
+      src.connect(filter).connect(gain).connect(dest);
+      src.start(0, Math.random() * 2);
+      this.loops[name] = { src, gain, filter };
+      return this.loops[name];
+    };
+    loop('rain', 'rain', 'highpass', 1800, 0.4);
+    loop('outdoorRain', 'rain', 'highpass', 1100, 0.4, this.master);
+    loop('roof', 'roof', 'lowpass', 1600, 0.6, this.master);
+
     this.engineGain = ctx.createGain();
     this.engineGain.gain.value = this.radioOnly ? 0 : 0.85;
     // Direct clean connection to master without artificial boomy low-shelf
@@ -194,12 +205,6 @@ export class AudioEngine {
         this.hornBuffer = await ctx.decodeAudioData(await res.arrayBuffer());
       } catch (e) {
         console.warn('horn sound recording unavailable, using synthesis fallback', e);
-      }
-      try {
-        const res = await fetch(trainHornUrl);
-        this.trainHornBuffer = await ctx.decodeAudioData(await res.arrayBuffer());
-      } catch (e) {
-        console.warn('train horn recording unavailable, using synthesis fallback', e);
       }
       try {
         const loadBuf = async (url: string) => {
@@ -261,15 +266,6 @@ export class AudioEngine {
       this.fallback = { osc, gain, filter };
     }
 
-    const loop = (name: string, buf: string, type: BiquadFilterType, f: number, q: number, dest: AudioNode = this.world): Loop => {
-      const src = ctx.createBufferSource(); src.buffer = this.buffers[buf]; src.loop = true;
-      const filter = ctx.createBiquadFilter(); filter.type = type; filter.frequency.value = f; filter.Q.value = q;
-      const gain = ctx.createGain(); gain.gain.value = 0;
-      src.connect(filter).connect(gain).connect(dest);
-      src.start(0, Math.random() * 2);
-      this.loops[name] = { src, gain, filter };
-      return this.loops[name];
-    };
     loop('tyre', 'pink', 'bandpass', 420, 0.8);
     loop('rumble', 'brown', 'lowpass', 140, 0.7, this.master);
     loop('gravel', 'gravel', 'highpass', 600, 0.5);
@@ -277,8 +273,6 @@ export class AudioEngine {
     loop('splash', 'white', 'lowpass', 2400, 0.5);
     loop('slip', 'pink', 'bandpass', 900, 3);
     loop('wind', 'pink', 'bandpass', 500, 0.6);
-    loop('rain', 'rain', 'highpass', 1800, 0.4);
-    loop('roof', 'roof', 'lowpass', 1600, 0.6, this.master);
     loop('river', 'pink', 'bandpass', 700, 0.5);
     loop('leaves', 'pink', 'highpass', 2600, 0.3);
     // passing traffic: tyre roar plus a low engine drone that bends with the Doppler shift
@@ -315,8 +309,8 @@ export class AudioEngine {
   /** Hand the cab over to the drive: the engine and the world fade in under the radio. */
   setRadioOnly(on: boolean): void {
     this.radioOnly = on;
-    if (!this.ctx) return;
-    const t = this.ctx.currentTime;
+    if (!this.audioContext) return;
+    const t = this.audioContext.currentTime;
     this.engineGain.gain.setTargetAtTime(on ? 0 : 0.8, t, 0.3);
     this.world.gain.setTargetAtTime(on ? 0 : 1, t, 0.3);
     this.villageAmbience?.setDestination(on ? this.master : this.world);
@@ -361,14 +355,25 @@ export class AudioEngine {
 
   /** First tap or key press: wake the audio context and any radio the browser refused to start. */
   gesture(): void {
-    if (this.ctx && this.ctx.state !== 'running') void this.ctx.resume();
+    const ctx = this.audioContext;
+    if (ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
     this.tape?.kick();
     this.score?.kick();
   }
 
   setMuted(m: boolean): void {
     this.muted = m;
-    if (this.ctx) this.master.gain.setTargetAtTime(m ? 0 : 0.85, this.ctx.currentTime, 0.05);
+    if (this.audioContext) this.master.gain.setTargetAtTime(m ? 0 : 0.85, this.audioContext.currentTime, 0.05);
+  }
+
+  /** Follow the rendered weather, with separate perspectives for the yard and the cab. */
+  updateRain(amount: number, exterior: boolean, inCab: boolean): void {
+    const ctx = this.audioContext;
+    if (!ctx || !this.loops.rain) return;
+    const t = ctx.currentTime;
+    this.loops.outdoorRain.gain.gain.setTargetAtTime(exterior ? amount * 0.32 : 0, t, 0.22);
+    this.loops.rain.gain.gain.setTargetAtTime(inCab ? amount * 0.18 : 0, t, 0.22);
+    this.loops.roof.gain.gain.setTargetAtTime(inCab ? amount * 0.5 : 0, t, 0.22);
   }
 
   update(dt: number, v: Vehicle, amb: AmbientState): void {
@@ -411,8 +416,6 @@ export class AudioEngine {
     set(L.slip.filter.frequency, surf === 'asphalt' ? 1100 : 500);
     set(L.wind.gain.gain, clamp((speed - 4) / 24, 0, 1) * 0.16 + amb.wind * 0.08);
     set(L.wind.filter.frequency, 380 + speed * 18);
-    set(L.rain.gain.gain, amb.rain * 0.18);
-    set(L.roof.gain.gain, amb.rain * 0.5);
     set(L.river.gain.gain, amb.river * 0.22);
     set(L.leaves.gain.gain, amb.forest * 0.025 * (0.5 + amb.wind));
     const windowOpening = clamp(amb.windowOpening ?? 0, 0, 1);
@@ -472,32 +475,29 @@ export class AudioEngine {
     if (rl.horn > 0) this.trainHorn(rl.horn);
   }
 
-  /** A real Soviet locomotive whistle (P36, recorded in Moscow). The oscillators are the fallback. */
+  /** One sustained, air-driven blast voiced around the 370 Hz TS-22 typhon. */
   private trainHorn(v: number): void {
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    if (this.trainHornBuffer) {
-      const src = ctx.createBufferSource();
-      src.buffer = this.trainHornBuffer;
-      const g = ctx.createGain();
-      g.gain.value = 0.7 * v;
-      src.connect(g).connect(this.world);
-      src.start(t);
-      return;
-    }
-    for (const [at, dur] of [[0, 1.5], [1.8, 0.7]]) {
-      for (const f of [311, 370]) {
-        const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f;
-        const bpf = ctx.createBiquadFilter(); bpf.type = 'bandpass'; bpf.frequency.value = 700; bpf.Q.value = 0.9;
-        const g = ctx.createGain();
-        g.gain.setValueAtTime(0, t + at);
-        g.gain.linearRampToValueAtTime(0.09 * v, t + at + 0.08);
-        g.gain.setValueAtTime(0.09 * v, t + at + dur);
-        g.gain.linearRampToValueAtTime(0, t + at + dur + 0.25);
-        o.connect(bpf).connect(g).connect(this.world);
-        o.start(t + at); o.stop(t + at + dur + 0.3);
-      }
-    }
+    const tone = ctx.createOscillator();
+    tone.type = 'sawtooth';
+    tone.frequency.setValueAtTime(336, t);
+    tone.frequency.exponentialRampToValueAtTime(370, t + 0.12);
+    tone.frequency.setValueAtTime(370, t + 1.28);
+    tone.frequency.exponentialRampToValueAtTime(340, t + 1.6);
+
+    const bell = ctx.createBiquadFilter();
+    bell.type = 'lowpass';
+    bell.frequency.value = 1550;
+    bell.Q.value = 0.8;
+    const level = ctx.createGain();
+    level.gain.setValueAtTime(0, t);
+    level.gain.linearRampToValueAtTime(0.28 * v, t + 0.12);
+    level.gain.linearRampToValueAtTime(0.23 * v, t + 1.28);
+    level.gain.linearRampToValueAtTime(0, t + 1.6);
+    tone.connect(bell).connect(level).connect(this.world);
+    tone.start(t);
+    tone.stop(t + 1.6);
   }
 
   /** Somebody else's horn on the road (a car behind the van), 0…1. */

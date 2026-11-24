@@ -171,7 +171,7 @@ export class Vehicle {
     }
     if (this.engine !== 'running') this.throttle = 0;
     // carburettor: the accelerator pump and manifold fill take a moment
-    this.thrEff = damp(this.thrEff, this.throttle, this.throttle > this.thrEff ? 2.6 : 6, dt);
+    this.thrEff = damp(this.thrEff, this.throttle, this.throttle > this.thrEff ? 1.85 : 6, dt);
   }
 
   update(dt: number, c: Controls, ground: Ground, colliders: ColliderIndex): void {
@@ -305,7 +305,7 @@ export class Vehicle {
       if (this.gear === 0 || shifting) this.clutch = 0;
       else if (coupled > IDLE * 1.05) this.clutch = 1;
       // pulling away: the clutch slips (never counts as locked) so the engine can rev into its torque
-      else this.clutch = this.throttle > 0.02 ? clamp(0.3 + this.throttle * 0.9, 0, 0.97) : 0;
+      else this.clutch = this.throttle > 0.02 ? clamp(0.3 + this.thrEff * 0.9, 0, 0.97) : 0;
       let target: number;
       if (this.clutch >= 1) target = coupled * (1 + this.slip * 0.8);
       else if (this.clutch > 0) target = IDLE + this.thrEff * 1400 + this.slip * 800;

@@ -209,6 +209,14 @@ export class Road {
         h += this.whoops(s, 0.05);
         break;
       case 'dirt': {
+        // Urmanly's street is a worn lane, not a forest cutting: ruts stay shallow enough
+        // that the yards, graded to the same surface, are not hidden under the mesh.
+        if (this.id === 'home-road' && z.tag === 'fields') {
+          h = this.ruts(a, 0.045, 0.22);
+          h += (noise2(s * 0.33, lat * 0.4, 7) - 0.5) * 0.04;
+          h -= 0.03 * u * u;
+          break;
+        }
         h = this.dirtRelief(s, lat, u, a, z.tag === 'forest' ? 1 : 0);
         const bog = this.bogAt(s);
         if (bog > 0) h = lerp(h, this.mudRelief(s, lat, a, bog), smoothstep(0, 0.6, bog));
@@ -308,6 +316,8 @@ export class Ground {
   bedY = 0;
   /** 0..1 how soaked the roads are (rain now or recently); set by the game loop. */
   wet = 0;
+  /** Wheel support from the crossing, ballast and bank, including the road approach. */
+  railSupportAt: ((x: number, z: number, terrainY: number, groundY: number, onLane: boolean) => number) | null = null;
   /** 0..1 how much snow lies (winter); set by the game loop. Packed snow and ice on the roads, frozen mud, ice on the water. */
   snow = 0;
   /** The spring thaw (распутица): the lowland's mud deeper, the dirt roads soft. */
@@ -780,6 +790,20 @@ export class Ground {
         if (k < 1) p.y = lerp(this.base(p.x, p.z), p.y, k);
       }
     }
+    // Urmanly: the forest grade is averaged over ~80 m and then the grid is cut a metre
+    // below it, so the street stands above its yards. Follow the ground under the houses.
+    {
+      const hr = this.homeRoad, vS = this.homeMarks.village;
+      const raw = hr.samples.map((p) => this.base(p.x, p.z));
+      const R = 5;
+      for (let i = 0; i < hr.samples.length; i++) {
+        const k = smoothstep(vS - 36, vS + 10, hr.samples[i].s);
+        if (k <= 0) continue;
+        let sum = 0, n = 0;
+        for (let j = Math.max(0, i - R); j <= Math.min(raw.length - 1, i + R); j++) { sum += raw[j]; n++; }
+        hr.samples[i].y = lerp(hr.samples[i].y, sum / n, k);
+      }
+    }
   }
 
   nearestRoad(x: number, z: number, maxR: number): { sample: Sample; s: number; lat: number; along: number; d: number } | null {
@@ -880,12 +904,23 @@ export class Ground {
           if (zone.surface !== 'wood') {
             const half = zone.width / 2;
             // unmade roads carve deep relief, so sink the coarse terrain grid further below them;
-            // over a dead end's last stretch the track fades out into the ground instead
+            // over a dead end's last stretch the track fades out into the ground instead.
+            // Urmanly is the exception: the street and the yards share one grade.
             const road = hit.sample.road;
             const fade = dead.has(road) ? smoothstep(0, 12, road.length - hit.s) : 1;
-            const target = this.centerY(hit.sample, hit.along) - (zone.surface === 'asphalt' ? 0.5 : 1.15) * fade;
+            const street = this.centerY(hit.sample, hit.along);
             const d = Math.abs(hit.lat);
-            h = d < half + 2.6 ? target : lerp(target, h, smoothstep(half + 2.6, half + 18, d));
+            const village = road === this.homeRoad ? smoothstep(this.homeMarks.village - 30, this.homeMarks.village + 8, hit.s) : 0;
+            const sink = (zone.surface === 'asphalt' ? 0.5 : 1.15) * fade;
+            const target = street - sink;
+            const carved = d < half + 2.6 ? target : lerp(target, h, smoothstep(half + 2.6, half + 18, d));
+            if (village <= 0) h = carved;
+            else {
+              const lane = 1 - smoothstep(half + 2.6, half + 9, d);
+              const yard = street - (0.04 + 0.09 * lane) * fade;
+              const graded = lerp(yard, h, smoothstep(22, 29, hit.d));
+              h = lerp(carved, graded, village);
+            }
           }
         }
         this.heights[iz * this.nx + ix] = h;
@@ -938,6 +973,10 @@ export class Ground {
     return { d: this.fDist[k], s: this.fS[k], road: this.roads[this.fRoad[k]] };
   }
 
+  isVillageStreet(road: Road, zone: Zone): boolean {
+    return road === this.homeRoad && zone.tag === 'fields';
+  }
+
   query(x: number, z: number, out: GroundInfo): GroundInfo {
     const tH = this.terrainAt(x, z);
     out.road = null;
@@ -960,6 +999,7 @@ export class Ground {
       const cy = this.centerY(hit.sample, hit.along);
       if (a <= half) {
         out.height = cy + road.detail(hit.s, hit.lat, zone) + (road !== this.main ? -0.015 : 0);
+        if (this.isVillageStreet(road, zone)) out.height = Math.max(out.height, tH + 0.02);
         surf = road.surfaceAt(hit.s, zone);
         out.onRoad = true;
         const cut = road.puddleCut(hit.s, hit.lat);
@@ -967,16 +1007,24 @@ export class Ground {
         out.water = Math.max(0, -cut * 0.75 - 0.03);
       } else if (a <= half + 2.6 && zone.surface !== 'wood') {
         const t = smoothstep(0, 1, (a - half) / 2.6);
-        const edge = cy + road.detail(hit.s, Math.sign(hit.lat) * half, zone);
+        let edge = cy + road.detail(hit.s, Math.sign(hit.lat) * half, zone);
+        if (this.isVillageStreet(road, zone)) {
+          const edgeOffset = Math.sign(hit.lat) * half - hit.lat;
+          edge = Math.max(edge, this.terrainAt(x - hit.sample.tz * edgeOffset, z + hit.sample.tx * edgeOffset) + 0.02);
+        }
         out.height = lerp(edge, tH, t);
         surf = 'grass';
       }
     }
+    let onPad = false;
     for (const pad of this.pads) {
       const dx = x - pad.x, dz = z - pad.z;
       if (dx * dx + dz * dz > pad.r * pad.r) continue;
       const lx = dx * pad.c - dz * pad.s, lz = dx * pad.s + dz * pad.c;
-      if (Math.abs(lx) <= pad.hw && Math.abs(lz) <= pad.hd) { out.height = pad.y; surf = pad.surface; }
+      if (Math.abs(lx) <= pad.hw && Math.abs(lz) <= pad.hd) { out.height = pad.y; surf = pad.surface; onPad = true; }
+    }
+    if (this.railSupportAt) {
+      out.height = this.railSupportAt(x, z, tH, out.height, out.onRoad && !onPad);
     }
     const p = SURF[surf];
     out.surface = surf;

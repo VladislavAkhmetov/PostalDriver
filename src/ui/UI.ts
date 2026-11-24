@@ -9,22 +9,27 @@ import { storyArt, type StoryImage } from './storyArt';
 import { faceFor } from './portraits';
 import { LOGO_DRAW_S, logoSvg } from './logo';
 
-/** The UI theme's colours and label font as ui.css defines them (`--ui-*`), for what is drawn on canvas. */
-function uiTheme() {
-  const cs = getComputedStyle(document.documentElement);
-  // color-mix() values resolve only on an element: paint each into a probe and read it back
-  const probe = document.createElement('i');
-  probe.style.display = 'none';
-  document.body.appendChild(probe);
-  const col = (v: string) => { probe.style.color = `var(${v})`; return getComputedStyle(probe).color; };
-  const t = {
-    fg: col('--ui-fg'), fg2: col('--ui-fg-2'), fg3: col('--ui-fg-3'), fg4: col('--ui-fg-4'), line3: col('--ui-line-3'),
-    accent: col('--ui-accent'), water: col('--ui-water'), forest: col('--ui-forest'),
-    label: cs.getPropertyValue('--f-narrow').trim() || 'sans-serif',
-  };
-  probe.remove();
-  return t;
-}
+const MAP_PAPER = '#eee6d1';
+const MAP_INK = '#30342e';
+const MAP_PEN = '#314e73';
+const MAP_GRAPHITE = '#54584f';
+const MAP_WATER = '#567282';
+const MAP_WIDTH = 640;
+const MAP_HEIGHT = 400;
+const MAP_PORTRAIT_HEIGHT = 480;
+
+type MapPoint = [number, number];
+type MapLabelBox = { left: number; right: number; top: number; bottom: number };
+type MapCar = { x: number; z: number; yaw: number };
+type MapView = {
+  base: HTMLCanvasElement;
+  width: number;
+  height: number;
+  portrait: boolean;
+  density: number;
+  project: (x: number, z: number) => MapPoint;
+  drawStops: (ctx: CanvasRenderingContext2D) => void;
+};
 
 const ICON = {
   map: '<svg viewBox="0 0 24 24"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></svg>',
@@ -138,7 +143,8 @@ export class UI {
   private fuelEl = el('div', 'fuelbox out');
   private tipEl = el('div', 'tip');
   private weatherTag = el('div', 'weather-tag');
-  private mapEl = el('div', 'overlay out');
+  private mapEl = el('div', 'overlay map-overlay out');
+  private mapSheet = el('div', 'map-sheet postal-paper');
   private mapCanvas = el('canvas');
   private pauseEl = el('div', 'overlay out');
   private endEl = el('div', 'overlay out');
@@ -162,8 +168,10 @@ export class UI {
   onRestart?: () => void;
   onAction?: (a: Action) => void;
   onType?: () => void;
-  private mapBase: HTMLCanvasElement | null = null;
-  private mapXf = { minX: 0, minZ: 0, k: 1, w: 640, h: 400 };
+  private mapPortrait = window.matchMedia('(max-width: 600px) and (orientation: portrait)');
+  private mapData: { ground: Ground; stops: Stop[] } | null = null;
+  private mapView: MapView | null = null;
+  private mapCar?: MapCar;
   private touchBtns: Record<string, HTMLButtonElement> = {};
   private speedEl = el('div', 'speedo');
   private routeEl = el('div', 'route-strip');
@@ -183,7 +191,8 @@ export class UI {
     this.buildHud();
     this.buildOverlays();
     this.buildTouch();
-    const rot = el('div', 'rotate', `<div>${ICON.rotate}<p>Поверните телефон горизонтально —<br>в кабине так удобнее.</p></div>`);
+    const rot = el('div', 'rotate', `<div>${ICON.rotate}<p>Поверните телефон горизонтально —<br>в кабине так удобнее.</p><button type="button" class="btn-line map-from-rotate">Карта</button></div>`);
+    rot.querySelector('button')!.addEventListener('click', () => this.onAction?.('map'));
     this.root.appendChild(rot);
   }
 
@@ -688,20 +697,24 @@ export class UI {
 
   // ------------------------------------------------------------- overlays
   private buildOverlays(): void {
-    const sheet = el('div', 'map-sheet');
+    this.mapEl.inert = true;
+    const sheet = this.mapSheet;
     sheet.innerHTML = `
       <header class="map-header">
         <div>
-          <div class="map-meta">Путевой лист · Схема маршрута</div>
+          <div class="map-meta">Схема маршрута</div>
           <h2 class="map-title">Ключевск — Заречье</h2>
         </div>
-        <div class="map-close-hint">Закрыть <span class="map-kbd">M</span></div>
+        <button type="button" class="map-close-hint">Закрыть <kbd>M</kbd></button>
       </header>`;
-    this.mapCanvas.width = 640; this.mapCanvas.height = 400;
     sheet.appendChild(this.mapCanvas);
-    sheet.appendChild(el('div', 'map-foot', '<span>— асфальт &nbsp; ┄ грунт &nbsp; ≈ р. Серебрянка</span><span data-progress></span>'));
     this.mapEl.appendChild(sheet);
     this.mapEl.addEventListener('click', () => this.onAction?.('map'));
+    window.addEventListener('resize', () => {
+      if (!this.mapOpen) return;
+      this.updateMapLayout();
+      this.paintMap();
+    });
 
     const menu = el('div', 'menu');
     menu.innerHTML = '<div class="menu-header"><div class="menu-meta">Остановка</div><h2 class="menu-title">Пауза</h2></div><div class="menu-actions"></div>';
@@ -827,34 +840,63 @@ export class UI {
     setTimeout(done, 450);
   }
 
-  /** Pre-renders the static part of the paper map. */
   buildMap(ground: Ground, stops: Stop[]): void {
-    const W = 640, H = 400, pad = 36;
+    this.mapData = { ground, stops };
+    this.mapView = null;
+    if (this.mapOpen) {
+      this.updateMapLayout();
+      this.paintMap();
+    }
+  }
+
+  private updateMapLayout(): void {
+    if (!this.mapData) return;
+    const portrait = this.mapPortrait.matches;
+    this.mapSheet.classList.toggle('map-sheet-portrait', portrait);
+    const width = portrait ? this.mapCanvas.clientWidth : MAP_WIDTH;
+    const height = portrait ? Math.max(300, Math.min(MAP_PORTRAIT_HEIGHT, window.innerHeight - 110)) : MAP_HEIGHT;
+    const density = Math.max(1, window.devicePixelRatio || 1);
+    const view = this.mapView;
+    if (view?.width === width && view.height === height && view.portrait === portrait && view.density === density) return;
+    this.mapView = this.renderMapBase(this.mapData.ground, this.mapData.stops, width, height, portrait, density);
+  }
+
+  private renderMapBase(ground: Ground, stops: Stop[], W: number, H: number, portrait: boolean, density: number): MapView {
     const pts = ground.main.samples;
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    for (const p of ground.roads.flatMap((r) => r.samples)) { minX = Math.min(minX, p.x); maxX = Math.max(maxX, p.x); minZ = Math.min(minZ, p.z); maxZ = Math.max(maxZ, p.z); }
-    // map is drawn with north (−Z) to the right so the long route fits landscape
-    const k = Math.min((W - pad * 2) / (maxZ - minZ), (H - pad * 2) / (maxX - minX));
-    this.mapXf = { minX, minZ, k, w: W, h: H };
-    const P = (x: number, z: number): [number, number] => [W - pad - (z - minZ) * k, H / 2 + (x - (minX + maxX) / 2) * k];
+    const include = (x: number, z: number, radius = 0) => {
+      minX = Math.min(minX, x - radius); maxX = Math.max(maxX, x + radius);
+      minZ = Math.min(minZ, z - radius); maxZ = Math.max(maxZ, z + radius);
+    };
+    for (const road of ground.roads) for (const p of road.samples) include(p.x, p.z);
+    if (portrait) {
+      for (const { pos } of stops) include(pos.x, pos.z);
+      for (const { x, z, r } of [ground.lake, ground.shikhan]) include(x, z, r);
+    }
+    const midX = (minX + maxX) / 2;
+    const midZ = (minZ + maxZ) / 2;
+    const k = portrait
+      ? Math.min((W - 48) / (maxX - minX), (H - 64) / (maxZ - minZ))
+      : Math.min((W - 72) / (maxZ - minZ), (H - 72) / (maxX - minX));
+    // North (−Z) points up on the portrait sheet and right on the landscape sheet.
+    const P = (x: number, z: number): MapPoint => portrait
+      ? [W / 2 + (x - midX) * k, H / 2 + (z - midZ) * k]
+      : [W - 36 - (z - minZ) * k, H / 2 + (x - midX) * k];
     const c = document.createElement('canvas');
-    c.width = W; c.height = H;
+    this.mapCanvas.width = c.width = Math.round(W * density);
+    this.mapCanvas.height = c.height = Math.round(H * density);
     const g = c.getContext('2d')!;
-    const th = uiTheme();
+    g.setTransform(c.width / W, 0, 0, c.height / H, 0, 0);
+    const labelFont = '"PT Sans", Arial, sans-serif';
 
-    // Map background: deep, warm dark canvas matching unified theme
-    g.fillStyle = '#131417';
-    g.fillRect(0, 0, W, H);
-
-    // Subtle topographical chart border & compass direction
-    g.strokeStyle = 'rgba(255, 255, 255, 0.05)';
+    g.strokeStyle = '#aca797';
     g.lineWidth = 1;
-    g.strokeRect(10.5, 10.5, W - 21, H - 21);
+    g.strokeRect(0.5, 0.5, W - 1, H - 1);
 
-    g.fillStyle = th.fg4;
-    g.font = `600 11px ${th.label}`;
+    g.fillStyle = MAP_GRAPHITE;
+    g.font = `600 13px ${labelFont}`;
     g.textAlign = 'right';
-    g.fillText('СЕВЕР →', W - 18, 26);
+    g.fillText(portrait ? 'СЕВЕР ↑' : 'СЕВЕР →', W - 12, 20);
 
     // Forest area: authentic woodland wash along the road with neat boundary & pine glyphs
     const m = ground.marks;
@@ -880,8 +922,8 @@ export class UI {
         leftSide.push([x + nx * w, y + ny * w]);
         rightSide.push([x - nx * w, y - ny * w]);
       }
-      g.fillStyle = 'rgba(140, 178, 120, 0.14)';
-      g.strokeStyle = 'rgba(140, 178, 120, 0.35)';
+      g.fillStyle = 'rgba(112, 130, 91, 0.13)';
+      g.strokeStyle = 'rgba(112, 130, 91, 0.4)';
       g.lineWidth = 1;
       g.setLineDash([3, 4]);
       g.beginPath();
@@ -895,7 +937,7 @@ export class UI {
       g.setLineDash([]);
 
       // Subtle pine glyphs inside forest area
-      g.fillStyle = 'rgba(140, 178, 120, 0.55)';
+      g.fillStyle = 'rgba(112, 130, 91, 0.55)';
       for (let i = 4; i < forestPts.length - 4; i += 8) {
         const [x, y] = P(forestPts[i].x, forestPts[i].z);
         const pPrev = forestPts[Math.max(0, i - 1)];
@@ -922,7 +964,7 @@ export class UI {
     }
 
     // River
-    g.strokeStyle = th.water;
+    g.strokeStyle = MAP_WATER;
     g.lineWidth = 3;
     g.lineCap = 'round';
     g.lineJoin = 'round';
@@ -930,27 +972,33 @@ export class UI {
     ground.riverPts.forEach((r, i) => { const [x, y] = P(r.x, r.z); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
     g.stroke();
 
-    // Roads by surface
-    const style = (s: number) => {
-      const z = ground.main.zoneAt(s).surface;
-      return z === 'asphalt' ? { c: th.fg, w: 2.8, d: [] as number[] }
-           : z === 'wood' ? { c: th.fg2, w: 3.8, d: [] }
-           : z === 'mud' ? { c: th.fg3, w: 2.2, d: [3, 4] }
-           : { c: th.fg2, w: 2.0, d: [6, 4] };
+    const drawRoad = (road: Ground['main']) => {
+      let surface = '';
+      for (let i = 1; i < road.samples.length; i++) {
+        const a = road.samples[i - 1], b = road.samples[i];
+        const next = road.zoneAt(b.s).surface;
+        if (next !== surface) {
+          if (i > 1) g.stroke();
+          surface = next;
+          const paved = surface === 'asphalt' || surface === 'wood';
+          g.strokeStyle = paved ? MAP_INK : MAP_GRAPHITE;
+          g.lineWidth = paved ? 2.6 : 1.9;
+          g.setLineDash(paved ? [] : surface === 'mud' ? [2, 4] : [6, 4]);
+          g.beginPath();
+          g.moveTo(...P(a.x, a.z));
+        }
+        g.lineTo(...P(b.x, b.z));
+      }
+      if (road.samples.length > 1) g.stroke();
+      g.setLineDash([]);
     };
-    for (let i = 1; i < pts.length; i++) {
-      const st = style(pts[i].s);
-      g.strokeStyle = st.c; g.lineWidth = st.w; g.setLineDash(st.d);
-      const [x0, y0] = P(pts[i - 1].x, pts[i - 1].z), [x1, y1] = P(pts[i].x, pts[i].z);
-      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-    }
-    g.setLineDash([]);
+    drawRoad(ground.main);
 
     // Lake by the branch road
     const L = ground.lake;
     const [lx, ly] = P(L.x, L.z);
-    g.fillStyle = th.water;
-    g.strokeStyle = th.water;
+    g.fillStyle = MAP_WATER;
+    g.strokeStyle = MAP_WATER;
     g.lineWidth = 1.5;
     g.beginPath();
     g.arc(lx, ly, L.r * k, 0, Math.PI * 2);
@@ -963,28 +1011,19 @@ export class UI {
     // Shikhan: authentic elevation contour and peak glyph
     const [hx, hy] = P(ground.shikhan.x, ground.shikhan.z);
     const sr = ground.shikhan.r * k;
-    g.strokeStyle = 'rgba(243, 236, 216, 0.2)';
+    g.strokeStyle = 'rgba(84, 88, 79, 0.42)';
     g.lineWidth = 1;
     g.setLineDash([4, 4]);
     g.beginPath(); g.ellipse(hx, hy, sr, sr * 0.82, 0.25, 0, Math.PI * 2); g.stroke();
     g.beginPath(); g.ellipse(hx, hy, sr * 0.52, sr * 0.42, 0.25, 0, Math.PI * 2); g.stroke();
     g.setLineDash([]);
-    g.fillStyle = th.fg3;
+    g.fillStyle = MAP_GRAPHITE;
     g.beginPath(); g.moveTo(hx, hy - 4); g.lineTo(hx - 3, hy + 3); g.lineTo(hx + 3, hy + 3); g.closePath(); g.fill();
 
-    // Branch road towards the lake
-    for (let i = 1; i < ground.stub.samples.length; i++) {
-      const a = ground.stub.samples[i - 1], b = ground.stub.samples[i];
-      const surf = ground.stub.zoneAt(b.s).surface;
-      g.strokeStyle = surf === 'asphalt' ? th.fg : th.fg2;
-      g.lineWidth = surf === 'asphalt' ? 2.8 : 2.0;
-      g.setLineDash(surf === 'asphalt' ? [] : [6, 4]);
-      const [x0, y0] = P(a.x, a.z), [x1, y1] = P(b.x, b.z);
-      g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-    }
+    drawRoad(ground.stub);
 
     // Back roads & spurs: quiet dashed trails
-    g.strokeStyle = th.fg3; g.lineWidth = 1.2; g.setLineDash([3, 4]);
+    g.strokeStyle = MAP_GRAPHITE; g.lineWidth = 1.2; g.setLineDash([3, 4]);
     for (const road of [...ground.sideRoads, ...ground.branchSpurs, ground.homeRoad]) {
       g.beginPath();
       road.samples.forEach((p, i) => { const [x, y] = P(p.x, p.z); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
@@ -992,90 +1031,184 @@ export class UI {
     }
     g.setLineDash([]);
 
-    // Map labels
-    g.font = `700 15px ${th.label}`;
-    g.fillStyle = th.fg;
-    const label = (s: number, text: string, dy: number) => {
-      const f = ground.main.frame(s);
-      const [x, y] = P(f.x, f.z);
-      g.textAlign = 'center';
-      g.fillText(text, x, y + dy);
-    };
-    label(40, 'Ключевск', -16);
-    label(m.junction, 'развилка', 22);
-    label(m.bridge, 'мост', -14);
-
-    g.font = `600 12px ${th.label}`; g.fillStyle = th.water;
-    const r0 = ground.riverPts[Math.floor(ground.riverPts.length * 0.2)];
-    if (r0) { const [x, y] = P(r0.x, r0.z); g.fillText('р. Серебрянка', x, y - 8); }
-
-    g.fillText('оз. Кайынкуль', lx, ly + L.r * k + 14);
-    g.fillStyle = th.fg3;
-    g.fillText('шихан', hx, hy - sr - 4);
-    const q = ground.branchSpurs.find((r) => r.id === 'quarry');
-    if (q) { const e = q.samples[q.samples.length - 1]; const [qx, qy] = P(e.x, e.z); g.fillText('карьер', qx, qy + 14); }
-    // Home village
-    const hr = ground.homeRoad.samples, he = hr[hr.length - 1];
-    const [ux, uy] = P(he.x, he.z);
-    g.fillStyle = th.fg2; g.font = `700 13px ${th.label}`;
-    g.fillText('Урманлы · дом', ux, uy + 16);
-
-    this.mapBase = c;
-    this.drawStops = (gg) => {
-      gg.font = `700 15px ${th.label}`;
-      for (const s of stops) {
-        const [x, y] = P(s.pos.x, s.pos.z);
-        if (s.done) {
-          gg.fillStyle = th.fg4;
-          gg.beginPath(); gg.arc(x, y, 4, 0, Math.PI * 2); gg.fill();
-          gg.textAlign = 'center';
-          gg.fillText(s.name, x, y - 11);
-          gg.strokeStyle = th.fg4; gg.lineWidth = 1.2;
-          const w = gg.measureText(s.name).width / 2 + 3;
-          gg.beginPath(); gg.moveTo(x - w, y - 15); gg.lineTo(x + w, y - 15); gg.stroke();
-        } else {
-          gg.fillStyle = th.fg;
-          gg.beginPath(); gg.arc(x, y, 5, 0, Math.PI * 2); gg.fill();
-          gg.strokeStyle = 'rgba(243, 236, 216, 0.35)'; gg.lineWidth = 1.5;
-          gg.beginPath(); gg.arc(x, y, 8, 0, Math.PI * 2); gg.stroke();
-          gg.textAlign = 'center';
-          gg.fillText(s.name, x, y - 13);
+    // Reserve the compass and, on the compact sheet, every stop dot.
+    const labels: MapLabelBox[] = [{ left: W - 95, right: W, top: 0, bottom: 25 }];
+    const routeStops = stops.map(stop => ({ stop, point: P(stop.pos.x, stop.pos.z) }));
+    if (portrait) {
+      for (const { point: [x, y] } of routeStops) {
+        labels.push({ left: x - 6, right: x + 6, top: y - 6, bottom: y + 6 });
+      }
+    }
+    const placeLabel = (ctx: CanvasRenderingContext2D, name: string, x: number, y: number,
+      offsets: number[], occupied: MapLabelBox[]) => {
+      const metrics = ctx.measureText(name);
+      const half = metrics.width / 2 + 4;
+      const above = portrait ? metrics.actualBoundingBoxAscent + 3 : 16;
+      const below = portrait ? metrics.actualBoundingBoxDescent + 3 : 5;
+      const candidate = (dx: number, dy: number) => {
+        const cx = Math.max(half + 4, Math.min(W - half - 4, x + dx));
+        return { cx, baseline: y + dy, left: cx - half, right: cx + half, top: y + dy - above, bottom: y + dy + below };
+      };
+      const candidates = offsets.map(dy => candidate(0, dy));
+      if (portrait) {
+        const side = x < W / 2 ? half + 8 : -half - 8;
+        const baseline = (above - below) / 2;
+        candidates.splice(2, 0, candidate(side, baseline), candidate(-side, baseline));
+      }
+      const fits = (b: MapLabelBox) => b.top >= 3 && b.bottom <= H - 3 &&
+        !occupied.some(a => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom);
+      let box = candidates.find(fits);
+      if (portrait && !box) {
+        // Search out from the anchor when several stops share the same area.
+        const step = 8;
+        for (let ring = 1; ring * step < W + H && !box; ring++) {
+          for (let row = -ring; row <= ring && !box; row++) {
+            const dx = (ring - Math.abs(row)) * step;
+            const dy = row * step;
+            box = [candidate(dx, dy), candidate(-dx, dy)].find(fits);
+          }
         }
       }
+      box ??= candidates[0];
+      occupied.push(box);
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = MAP_PAPER;
+      ctx.strokeText(name, box.cx, box.baseline);
+      ctx.fillText(name, box.cx, box.baseline);
+      return box;
     };
-    this.P = P;
-  }
-  private drawStops: ((g: CanvasRenderingContext2D) => void) | null = null;
-  private P: ((x: number, z: number) => [number, number]) | null = null;
 
-  setMap(open: boolean, car?: { x: number; z: number; yaw: number }, progress?: string, routeTitle?: string): void {
+    const home = ground.homeRoad.frame(ground.homeMarks.village);
+    const [ux, uy] = P(home.x, home.z);
+    g.font = `bold ${portrait ? 14 : 16}px ${labelFont}`;
+    g.fillStyle = MAP_INK;
+    const homeLabel = placeLabel(g, 'Урманлы', ux, uy, [21, -14], labels);
+    g.fillStyle = MAP_PEN;
+    g.font = `italic ${portrait ? 14 : 21}px "Marck Script", "Segoe Print", Georgia, serif`;
+    const homeNote = portrait ? 'Наш дом' : 'дом';
+    const { cx: penX, baseline: penY } = placeLabel(g, homeNote, homeLabel.cx, homeLabel.baseline,
+      [24, -24], labels);
+    const underline = portrait ? g.measureText(homeNote).width / 2 : 18;
+    if (portrait) labels.push({ left: penX - underline - 2, right: penX + underline + 2, top: penY + 3, bottom: penY + 7 });
+    g.strokeStyle = MAP_PEN;
+    g.lineWidth = portrait ? 1 : 1.4;
+    g.beginPath();
+    g.moveTo(penX - underline, penY + 5);
+    g.quadraticCurveTo(penX - 2, penY + 2, penX + underline + 1, penY + 4);
+    g.stroke();
+
+    const [stopRadius, doneRadius] = portrait ? [2.5, 2] : [3.5, 2.5];
+    const drawStops = (ctx: CanvasRenderingContext2D) => {
+      const occupied = [...labels];
+      ctx.font = `bold ${portrait ? 14 : 17}px ${labelFont}`;
+      for (const { stop, point: [x, y] } of routeStops) {
+        const name = stop.id === 'kolkhoz' ? 'Ферма' : stop.id === 'apiary' ? 'Пасека' : stop.name;
+        ctx.fillStyle = stop.done ? MAP_GRAPHITE : MAP_INK;
+        ctx.beginPath();
+        ctx.arc(x, y, stop.done ? doneRadius : stopRadius, 0, Math.PI * 2);
+        ctx.fill();
+        const box = placeLabel(ctx, name, x, y, [-12, 22, -34, 44, -56, 66], occupied);
+        const { cx: tx, baseline: ty } = box;
+        const lineX = portrait ? Math.max(box.left, Math.min(box.right, x)) : tx;
+        const lineY = portrait ? Math.max(box.top, Math.min(box.bottom, y)) : ty < y ? ty + 4 : ty - 15;
+        if (portrait ? Math.hypot(lineX - x, lineY - y) > 13 : Math.abs(y - ty) > 24 || Math.abs(x - tx) > 12) {
+          ctx.strokeStyle = MAP_GRAPHITE;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(lineX, lineY);
+          ctx.stroke();
+        }
+        if (stop.done) {
+          const half = ctx.measureText(name).width / 2;
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = MAP_GRAPHITE;
+          ctx.beginPath();
+          ctx.moveTo(tx - half, ty - 5);
+          ctx.lineTo(tx + half, ty - 5);
+          ctx.stroke();
+        }
+      }
+      ctx.font = `${portrait ? 11 : 14}px ${labelFont}`;
+      ctx.fillStyle = MAP_GRAPHITE;
+      const roadLabel = (name: string, s: number, offsets: number[]) => {
+        const point = ground.main.frame(s);
+        placeLabel(ctx, name, ...P(point.x, point.z), offsets, occupied);
+      };
+      if (portrait) ctx.font = `bold 14px ${labelFont}`;
+      roadLabel('Ключевск', 40, [-14, 20, -36]);
+      if (portrait) ctx.font = `11px ${labelFont}`;
+      roadLabel('развилка', m.junction, [22, -14, 44, -36]);
+      roadLabel('мост', m.bridge, [-14, 22, -36, 44]);
+      const lakeLabel = () => {
+        ctx.fillStyle = MAP_WATER;
+        placeLabel(ctx, 'оз. Кайынкуль', lx, ly, [L.r * k + 16, -L.r * k - 6], occupied);
+      };
+      if (portrait) {
+        lakeLabel();
+        ctx.fillStyle = MAP_GRAPHITE;
+      }
+      const quarry = ground.branchSpurs.find(road => road.id === 'quarry');
+      if (quarry) {
+        const end = quarry.frame(quarry.length);
+        placeLabel(ctx, 'карьер', ...P(end.x, end.z), [18, -12, 40], occupied);
+      }
+      placeLabel(ctx, 'шихан', hx, hy, [-sr - 8, sr + 18], occupied);
+      ctx.fillStyle = MAP_WATER;
+      const river = ground.riverPts[Math.floor(ground.riverPts.length * 0.2)];
+      if (river) placeLabel(ctx, 'р. Серебрянка', ...P(river.x, river.z), [-12, 22, -34], occupied);
+      if (!portrait) lakeLabel();
+    };
+    return { base: c, width: W, height: H, portrait, density, project: P, drawStops };
+  }
+
+  setMap(open: boolean, car?: MapCar, _progress?: string, routeTitle?: string): void {
+    const opening = open && !this.mapOpen;
     this.mapOpen = open;
     this.mapEl.classList.toggle('out', !open);
-    if (!open || !this.mapBase || !this.P) return;
-    if (routeTitle) {
-      const titleEl = this.mapEl.querySelector('.map-title');
-      if (titleEl) titleEl.textContent = routeTitle.replace(/^[^:]+:\s*/, '');
+    this.mapEl.inert = !open;
+    this.mapCar = car;
+    if (!open) return;
+    const titleEl = this.mapEl.querySelector('.map-title');
+    if (titleEl && routeTitle) {
+      const title = routeTitle.replace(/^[^:]+:\s*/, '');
+      if (titleEl.textContent !== title) titleEl.textContent = title;
     }
+    if (opening || !this.mapView) this.updateMapLayout();
+    this.paintMap();
+  }
+
+  private paintMap(): void {
+    if (!this.mapView) return;
+    const { base, width, height, portrait, project, drawStops } = this.mapView;
     const g = this.mapCanvas.getContext('2d')!;
+    g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, this.mapCanvas.width, this.mapCanvas.height);
-    g.drawImage(this.mapBase, 0, 0);
-    this.drawStops?.(g);
+    g.drawImage(base, 0, 0);
+    g.setTransform(this.mapCanvas.width / width, 0, 0, this.mapCanvas.height / height, 0, 0);
+    drawStops(g);
+    const car = this.mapCar;
     if (car) {
-      const [x, y] = this.P(car.x, car.z);
+      const [x, y] = project(car.x, car.z);
       g.save();
-      g.translate(x, y);
-      // forward is −Z (map right); yaw rotates forward towards +X (map down)
-      g.rotate(-car.yaw);
-      g.fillStyle = uiTheme().accent;
-      g.beginPath(); g.moveTo(10, 0); g.lineTo(-6, 6); g.lineTo(-3, 0); g.lineTo(-6, -6); g.closePath(); g.fill();
+      g.translate(Math.max(12, Math.min(width - 12, x)), Math.max(12, Math.min(height - 12, y)));
+      // At yaw 0 the vehicle points north.
+      g.rotate(-car.yaw - (portrait ? Math.PI / 2 : 0));
+      g.fillStyle = MAP_PEN;
+      g.strokeStyle = MAP_PAPER;
+      g.lineWidth = 3;
+      g.lineJoin = 'round';
+      g.beginPath(); g.moveTo(12, 0); g.lineTo(-7, 7); g.lineTo(-4, 0); g.lineTo(-7, -7); g.closePath();
+      g.stroke();
+      g.fill();
       g.restore();
     }
-    const p = this.mapEl.querySelector('[data-progress]');
-    if (p && progress) p.textContent = progress;
   }
 
   hideEnd(): void {
     this.endEl.classList.add('out');
+    this.endEl.inert = true;
     this.hud.classList.remove('hidden');
   }
 
@@ -1103,19 +1236,22 @@ export class UI {
     if (!this.boardEl.isConnected) this.root.appendChild(this.boardEl);
     this.hud.classList.add('hidden');
     const picked = new Set<string>();
-    const card = el('div', 'end board');
-    const due = (s: number) => `срочно (${Math.round(s / 60)} мин)`;
+    const card = el('div', 'end board postal-paper');
+    const due = (s: number) => {
+      const mins = Math.floor(s / 60);
+      return `срочно · ${mins} мин${s % 60 ? ` ${s % 60} с` : ''}`;
+    };
     // the waybill: grouped by stop, in the order of the route
     const stops: string[] = [];
     for (const o of info.orders) if (!stops.includes(o.dest)) stops.push(o.dest);
     const waybill = stops.map((d, idx) => {
       const destOrders = info.orders.filter((o) => o.dest === d);
       const itemsHtml = destOrders.map((o) => {
-        const badges: string[] = [];
-        if (o.fragile) badges.push('<span class="tag-frag">стекло</span>');
-        if (o.due !== null) badges.push(`<span class="tag-urg">${due(o.due)}</span>`);
+        const notices: string[] = [];
+        if (o.fragile) notices.push('<span class="tag-frag">Хрупкое</span>');
+        if (o.due !== null) notices.push(`<span class="tag-urg">${due(o.due)}</span>`);
         const cleanTitle = o.title.replace(/\s*—\s*стекло/i, '');
-        return `<span class="wb-cargo-item">${cleanTitle}${badges.length ? ' ' + badges.join(' ') : ''}</span>`;
+        return `<span class="wb-cargo-item">${cleanTitle}${notices.length ? ' · ' + notices.join(' · ') : ''}${o.note ? `<span class="wb-note"> — ${o.note}</span>` : ''}</span>`;
       }).join(' · ');
       const who = destWho(d);
       return `<li class="wb-row">
@@ -1131,24 +1267,26 @@ export class UI {
     }).join('');
 
     card.innerHTML = `
-      <div class="board-header">
-        <div class="board-meta">Отделение связи Ключевск · День ${info.day}</div>
-        <h1 class="board-title">${info.date}</h1>
-        <p class="board-forecast">${info.forecast}${extra.newPlace ? `<br><span class="board-news">На маршруте: «${extra.newPlace}» — поворот по указателю.</span>` : ''}${extra.note ? `<br><span class="board-news">${extra.note}</span>` : ''}</p>
-      </div>
+      <header class="board-header">
+        <div class="postal-meta-line">
+          <span>Отделение связи Ключевск · День ${info.day}</span>
+          <span class="postal-entry">${info.date}</span>
+        </div>
+        <div class="board-sec-head">
+          <h1 class="board-title">Путевой лист</h1>
+          <span class="postal-entry">${info.route}</span>
+        </div>
+        <p class="board-forecast">${info.forecast}${extra.newPlace ? `<br>На маршруте: «${extra.newPlace}» — поворот по указателю.` : ''}${extra.note ? `<br>${extra.note}` : ''}</p>
+      </header>
 
       <div class="board-section">
-        <div class="board-sec-head">
-          <span class="board-sec-title">Путевой лист</span>
-          <span class="board-sec-sub">${info.route}</span>
-        </div>
         <ol class="wb-stops">${waybill}</ol>
       </div>
 
       <div class="board-section">
         <div class="board-sec-head">
           <span class="board-sec-title">Попутные просьбы</span>
-          <span class="board-sec-sub">до ${CAPACITY} ${info.requests.length ? 'заказов' : ''}</span>
+          <span class="board-sec-sub">${info.requests.length ? `до ${CAPACITY} заказов` : ''}</span>
         </div>
         <div class="orders"></div>
       </div>
@@ -1165,19 +1303,20 @@ export class UI {
     const carWarn = card.querySelector('.board-car-warn') as HTMLElement;
     const fuelInfo = card.querySelector('.board-fuel-info') as HTMLElement;
     const actions = card.querySelector('.board-actions')!;
-    const go = el('button', 'board-btn-go', 'В рейс <span class="board-kbd">Enter</span>') as HTMLButtonElement;
+    const go = el('button', 'board-btn-go', 'В рейс <span aria-hidden="true">↵</span>') as HTMLButtonElement;
     const buttons: HTMLButtonElement[] = [];
 
     const refresh = () => {
       buttons.forEach((b, i) => {
         const on = picked.has(info.requests[i].id);
         b.classList.toggle('picked', on);
+        b.setAttribute('aria-checked', String(on));
         b.disabled = !on && picked.size >= CAPACITY;
       });
 
       if (needsRepair(p)) {
         carWarn.style.display = 'block';
-        carWarn.innerHTML = `⚠️ Машина требует ремонта: ${carLine(p)}`;
+        carWarn.innerHTML = `Машина требует ремонта: ${carLine(p)}`;
       } else {
         carWarn.style.display = 'none';
         carWarn.innerHTML = '';
@@ -1198,20 +1337,21 @@ export class UI {
       const b = el(
         'button',
         'order',
-        `<span class="order-n">${i + 1}</span>` +
+        `<span class="order-n" aria-hidden="true"><span class="order-box"></span>${i + 1}</span>` +
         `<div class="order-content">` +
           `<div class="order-header">` +
             `<span class="order-route">${o.from} <span class="order-arrow">→</span> ${destName(o.dest)}</span>` +
             `<span class="order-pay">${o.letter ? 'старое письмо' : 'по пути'}</span>` +
           `</div>` +
-          `<div class="order-desc">${o.note}${o.fragile ? ' <span class="tag-frag">стекло</span>' : ''}</div>` +
+          `<div class="order-desc">${o.note}${o.fragile ? ' <span class="tag-frag">Хрупкое</span>' : ''}</div>` +
         `</div>`
       ) as HTMLButtonElement;
+      b.type = 'button';
+      b.setAttribute('role', 'checkbox');
       b.addEventListener('click', () => {
         if (picked.has(o.id)) picked.delete(o.id);
         else if (picked.size < CAPACITY) picked.add(o.id);
         refresh();
-        b.blur();
       });
       buttons.push(b);
       list.appendChild(b);
@@ -1223,6 +1363,7 @@ export class UI {
     this.boardEl.innerHTML = '';
     this.boardEl.appendChild(card);
     this.boardEl.classList.remove('out');
+    this.boardEl.inert = false;
     const opened = performance.now();
     if (this.boardKeys) window.removeEventListener('keydown', this.boardKeys, true);
     this.boardKeys = (e: KeyboardEvent) => {
@@ -1237,6 +1378,7 @@ export class UI {
 
   hideBoard(): void {
     this.boardEl.classList.add('out');
+    this.boardEl.inert = true;
     this.hud.classList.remove('hidden');
     if (this.boardKeys) { window.removeEventListener('keydown', this.boardKeys, true); this.boardKeys = null; }
   }
@@ -1246,9 +1388,9 @@ export class UI {
     this.hud.classList.add('hidden');
     const mm = Math.floor(st.time / 60), ss = Math.floor(st.time % 60).toString().padStart(2, '0');
     this.endEl.innerHTML = '';
-    const card = el('div', 'end surface');
+    const card = el('div', 'end journal postal-paper');
     const journal = [...rec.journal, ...extra.pay.notes].map(([l, n]) => `<dt>${l}</dt><dd>${n}</dd>`).join('');
-    card.innerHTML = `<span class="eyebrow">Вечер · день ${info.day} · ${info.date}</span><h2>Журнал</h2>
+    card.innerHTML = `<div class="postal-meta-line"><span>Отделение связи Ключевск · День ${info.day}</span><span class="postal-entry">${info.date}</span></div><h2>Почтовый журнал</h2>
       <p>Зинаида Павловна: ${rec.word}${st.remarks.length ? `<br><span class="remarks">Замечания: ${st.remarks.join(', ')}.</span>` : ''}</p>
       <dl class="fields">${journal}</dl>
       <dl class="fields"><dt>В пути</dt><dd>${mm} мин ${ss} с · ${(st.distance / 1000).toFixed(1).replace('.', ',')} км</dd>
@@ -1274,6 +1416,7 @@ export class UI {
     card.appendChild(actions);
     this.endEl.appendChild(card);
     this.endEl.classList.remove('out');
+    this.endEl.inert = false;
   }
 
   private storyEl = el('div', 'blackout story out');

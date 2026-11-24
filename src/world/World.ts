@@ -229,10 +229,11 @@ export class World {
     for (const v of villages) this.hamlets.push([v[0], v[1]]);
     // single-track railway crossing the asphalt a little past the GAI post
     this.rail = new Railway(ground);
-    this.buildRoads();
+    ground.railSupportAt = (x, z, terrainY, groundY, onLane) => this.rail.supportAt(x, z, terrainY, groundY, onLane);
     this.planStation();
     this.planHome();
     this.planPostOffice();
+    this.buildRoads();
     this.buildTerrain();
     this.buildRiver(b);
     this.buildTown(b, r);
@@ -341,7 +342,8 @@ export class World {
       for (let s = 0; s < road.length; ) {
         ss.push(s);
         const surf = road.zoneAt(s).surface;
-        s += surf === 'dirt' || surf === 'mud' ? 1 : 2;
+        const f = road.frame(s);
+        s += this.rail.dist(f.x, f.z) < 10 ? 0.5 : surf === 'dirt' || surf === 'mud' ? 1 : 2;
       }
       ss.push(road.length);
       const rows = ss.map((s) => {
@@ -349,10 +351,14 @@ export class World {
         const zone = road.zoneAt(s);
         const half = zone.width / 2;
         const rx = p.rx, rz = p.rz;
+        const village = g.isVillageStreet(road, zone);
         const offroad = zone.surface === 'dirt' || zone.surface === 'mud';
         const pts = LAT.map((u) => {
           const lat = u * half;
-          return [p.x + rx * lat, p.y + road.detail(s, lat, zone) + 0.03 + off, p.z + rz * lat];
+          const x = p.x + rx * lat, z = p.z + rz * lat;
+          let y = this.rail.crossingRoadHeight(x, z, p.y + road.detail(s, lat, zone) + 0.03 + off);
+          if (village) y = Math.max(y, g.terrainAt(x, z) + 0.05);
+          return [x, y, z];
         });
         // darker, wetter wheel ruts
         const shade = 0.9 + noise2(s * 0.04, 1, 12) * 0.16;
@@ -364,7 +370,7 @@ export class World {
         const outer = [-1, 1].map((side) => {
           const lat = side * (half + 2.6);
           const x = p.x + rx * lat, z = p.z + rz * lat;
-          return [x, g.terrainAt(x, z) - 0.04, z];
+          return [x, g.terrainAt(x, z) + (village ? 0.035 : -0.04), z];
         });
         return { pts, cols, outer, s };
       });
@@ -2279,8 +2285,21 @@ export class World {
         if (side !== prevSide) prev = null;
         prevSide = side;
         const f = road.frame(s);
-        const lat = side * (zone.width / 2 + 5.5);
-        const x = f.x + f.rx * lat, z = f.z + f.rz * lat;
+        const edge = zone.width / 2 + 5.5;
+        let x = f.x + f.rx * side * edge, z = f.z + f.rz * side * edge;
+        const inLane = (px: number, pz: number) => {
+          const hit = g.nearestRoad(px, pz, 16);
+          return !!hit && Math.abs(hit.lat) < hit.sample.road.zoneAt(hit.s).width / 2 + 0.8;
+        };
+        if (inLane(x, z)) {
+          let clear = false;
+          for (let extra = 2; extra <= 10; extra += 2) {
+            const lat2 = side * (zone.width / 2 + 5.5 + extra);
+            const x2 = f.x + f.rx * lat2, z2 = f.z + f.rz * lat2;
+            if (!inLane(x2, z2)) { x = x2; z = z2; clear = true; break; }
+          }
+          if (!clear) { prev = null; continue; }
+        }
         if (this.rail.dist(x, z) < 6) { prev = null; continue; }
         const p: Place = { x, y: g.terrainAt(x, z) - 0.2, z, rot: Math.atan2(f.tx, f.tz) + Math.PI / 2 };
         const { top } = pole(b, p, r, false);

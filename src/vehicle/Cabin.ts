@@ -138,6 +138,8 @@ export class Cabin {
   private key = new THREE.Group();
   private lastGear = 1;
   private hornHeld = false;
+  private readonly documents: THREE.Group;
+  private readonly mapHit: THREE.Mesh;
   private cassetteMesh!: THREE.Mesh;
   onWiperEnd?: (dir: number) => void;
 
@@ -145,14 +147,14 @@ export class Cabin {
     const b = new Bucket();
     this.buildShell(b);
     const cabinVinyl=makeCabinVinyl();
+    const flat = new THREE.MeshLambertMaterial({ vertexColors: true });
     this.group.add(b.build({
       paint: new THREE.MeshLambertMaterial({ map: T.paintMetal, color: '#d8dee2', vertexColors: true }),
       vinyl: new THREE.MeshLambertMaterial({ map: T.vinyl, vertexColors: true }),
       rubber: new THREE.MeshLambertMaterial({ map: T.rubber, vertexColors: true }),
       seat: new THREE.MeshLambertMaterial({ map: cabinVinyl, vertexColors: true }),
       doorCard: new THREE.MeshLambertMaterial({ map: T.doorCard, vertexColors: true }),
-      flat: new THREE.MeshLambertMaterial({ vertexColors: true }),
-      documents: new THREE.MeshLambertMaterial({ map: makeDocumentAtlas(), vertexColors: true }),
+      flat,
       sack: new THREE.MeshLambertMaterial({ map: T.sack, vertexColors: true }),
       sticker: new THREE.MeshLambertMaterial({ map: T.sticker, vertexColors: true }),
       icon: new THREE.MeshLambertMaterial({ map: T.icon, vertexColors: true }),
@@ -160,6 +162,14 @@ export class Cabin {
       mirrorInner: new THREE.MeshBasicMaterial({ map: T.mirrorInner, vertexColors: true }),
       van: new THREE.MeshLambertMaterial({ map: T.vanSide, vertexColors: true }),
     }, 'cabin'));
+    const documents = new Bucket();
+    addCabinDocuments(documents);
+    this.documents = documents.build({
+      flat,
+      documents: new THREE.MeshLambertMaterial({ map: makeDocumentAtlas(), vertexColors: true }),
+    }, 'cabin-documents');
+    this.documents.getObjectByName('cabin-documents:documents')!.name = 'cabin:documents';
+    this.group.add(this.documents);
 
     this.dashboard = new Dashboard(T);
     this.group.add(this.dashboard.group);
@@ -175,7 +185,7 @@ export class Cabin {
     this.buildFreshener();
     this.buildTrinkets();
     this.addHit('tape', 'Магнитола · C', new THREE.BoxGeometry(0.20, 0.065, 0.035), DASH_CONTROLS.radio.x, DASH_CONTROLS.radio.y, DASH_CONTROLS.radio.z);
-    this.addHit('map', 'Путевой лист и схема · M', new THREE.BoxGeometry(0.25, 0.05, 0.32), 0.0, 0.61, -1.05);
+    this.mapHit = this.addHit('map', 'Путевой лист и схема · M', new THREE.BoxGeometry(0.25, 0.05, 0.32), 0.0, 0.61, -1.05);
 
     for (const s of [-1, 1]) {
       const sp = new THREE.SpotLight('#fff1d6', 0, 90, 0.45, 0.55, 1);
@@ -367,7 +377,6 @@ export class Cabin {
       add('flat',boxGeo(.014,.04,.04),x,.36,z,0,0,0,'#343a33');
       add('flat',boxGeo(.016,.012,.025),x,.38,z,0,0,0,CHROME);
     }
-    addCabinDocuments(b);
     // Thermos beside the passenger footwell, clear of the extended engine cover.
     add('flat', new THREE.CylinderGeometry(0.045, 0.045, 0.27, 8), 0.79, FLOOR + 0.135, -1.18, 0, 0, 0, '#5a7a5a');
     add('flat', new THREE.CylinderGeometry(0.047, 0.047, 0.05, 8), 0.79, FLOOR + 0.285, -1.18, 0, 0, 0, '#9a9a98');
@@ -536,6 +545,10 @@ export class Cabin {
     add('flat', new THREE.CylinderGeometry(0.17, 0.17, 0.23, 8), 0.55, Y0 + 0.4, BACK - 0.16, Math.PI / 2, 0, 0, '#5a6a5a');
     // A mail sack behind the partition, clear of the engine cover and seats.
     add('sack', new THREE.SphereGeometry(0.28, 7, 5), 0.06, 0.3, 0.30, 0, 0.4, 0);
+  }
+
+  setDocumentsVisible(visible: boolean): void {
+    this.documents.visible = this.mapHit.visible = visible;
   }
 
   private addHit(id: HotspotId, label: string, g: THREE.BufferGeometry, x: number, y: number, z: number, parent: THREE.Object3D = this.group): THREE.Mesh {

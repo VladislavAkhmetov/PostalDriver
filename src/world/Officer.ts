@@ -18,8 +18,13 @@ const UNIFORM = '#6c7686', UNIFORM_D = '#505a68', TROUSER = '#3e4652', RED = '#b
 let batonMat: THREE.MeshLambertMaterial | null = null;
 /** Seated hip point the patrol car seats were laid out for. */
 const SEAT_HIPS_Y = 0.465;
+const BATON_LENGTH = 0.5;
+const BATON_HANDLE = 0.075;
+const STRAP_DROP = 0.105;
+const UP = new THREE.Vector3(0, 1, 0);
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _tR = new THREE.Vector3(), _tL = new THREE.Vector3(), _o = new THREE.Vector3();
+const _worldToOfficer = new THREE.Matrix4(), _hangRotation = new THREE.Quaternion();
 const POLE: Record<string, THREE.Vector3> = {};
 const pole = (k: string, x: number, y: number, z: number) => (POLE[k] ??= new THREE.Vector3(x, y, z).normalize());
 
@@ -31,6 +36,16 @@ export class Officer {
   speed = 1.45;
   private readonly h: Human;
   private readonly folder: THREE.Object3D;
+  private readonly baton?: {
+    grip: THREE.Group;
+    wrist: THREE.Object3D;
+    rod: THREE.Group;
+    cord: THREE.Mesh;
+    lastWrist: THREE.Vector3;
+    hang: THREE.Vector3;
+    loose: number;
+  };
+  private twirlAt = 5 + Math.random() * 5;
   private t = Math.random() * 10;
   private modeT = 0;
   private look: THREE.Vector3 | null = null;
@@ -194,11 +209,30 @@ export class Officer {
         const tex = new THREE.CanvasTexture(cv); tex.magFilter = THREE.NearestFilter; tex.colorSpace = THREE.SRGBColorSpace;
         batonMat = new THREE.MeshLambertMaterial({ map: tex });
       }
-      // gripped in the fist, carrying on the line of the forearm
-      const { palm, dir } = ends.R;
-      const a = palm.clone().addScaledVector(dir, 0.03).add(_v.set(0, 0, 0.025));
-      const b = a.clone().addScaledVector(dir, 0.5);
-      h.attach('PalmR', along(new THREE.CylinderGeometry(0.019, 0.016, 0.5, 8), a, b, 0.5, batonMat));
+      const { palm } = ends.R;
+      // Kuzmin's glove is skinned entirely to RightHand. Match orientPalm's
+      // bind frame so the grip crosses the glove even on the mitten rig.
+      const fingers = h.bindAt('FingersR').sub(palm).normalize();
+      const normal = new THREE.Vector3(0, -1, 0).addScaledVector(fingers, fingers.y).normalize();
+      const grip = new THREE.Group();
+      grip.position.copy(palm).addScaledVector(fingers, 0.072).addScaledVector(normal, 0.022);
+      grip.quaternion.setFromUnitVectors(UP, new THREE.Vector3().crossVectors(fingers, normal));
+      h.attach('PalmR', grip);
+
+      const cuff = palm.clone().addScaledVector(ends.R.dir, -0.012);
+      const loop = mesh(new THREE.TorusGeometry(0.046, 0.004, 6, 16), M.black);
+      loop.position.copy(cuff);
+      loop.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), ends.R.dir);
+      h.attach('LowerArmR', loop);
+      const wrist = new THREE.Object3D();
+      wrist.position.copy(cuff).addScaledVector(normal, 0.046);
+      h.attach('LowerArmR', wrist);
+
+      const rod = new THREE.Group();
+      rod.add(mesh(new THREE.CylinderGeometry(0.019, 0.016, BATON_LENGTH, 8), batonMat, 0, BATON_LENGTH / 2 - BATON_HANDLE, 0));
+      const cord = mesh(new THREE.CylinderGeometry(0.004, 0.004, 1, 6), M.black);
+      this.group.add(rod, cord);
+      this.baton = { grip, wrist, rod, cord, lastWrist: new THREE.Vector3(), hang: new THREE.Vector3(0, -1, 0), loose: 0 };
     }
     const { palm, dir } = ends.L;
     this.folder = mesh(new THREE.BoxGeometry(0.015, 0.23, 0.17), M.leather);
@@ -206,6 +240,7 @@ export class Officer {
     h.attach('PalmL', this.folder);
     this.folder.visible = false;
     h.play('Idle', { fade: 0, at: Math.random() });
+    this.updateBaton(0, 0, false);
   }
 
   private sayT = 0;
@@ -216,6 +251,7 @@ export class Officer {
     if (m === this.mode) return;
     this.mode = m;
     this.modeT = 0;
+    this.twirlAt = 5 + Math.random() * 5;
     this.folder.visible = m === 'talk';
     if (m !== 'walk') { this.path.length = 0; this.onArrive = null; }
   }
@@ -250,6 +286,8 @@ export class Officer {
     if (!seated) h.model.position.set(0, 0, 0);
     // a word said (Kuzmin's Talking clip) for a while, standing
     this.sayT = Math.max(0, this.sayT - dt);
+    const speaking = this.sayT > 0 && this.mode !== 'signal';
+    let twirl = 0;
 
     if (this.mode === 'walk' && this.path.length) {
       walking = true;
@@ -285,8 +323,8 @@ export class Officer {
     } else {
       // writing out the receipt at the window (Kuzmin's own Texting clip: the folder in his hands), or talking
       const writing = this.mode === 'talk' && h.has('Texting');
-      h.play(this.sayT > 0 && h.has('Talking') ? 'Talking2' : writing ? 'Texting' : 'Idle', { fade });
-      if (writing || this.sayT > 0) { /* the clip has the arms */ } else if (this.mode === 'signal') {
+      h.play(speaking ? 'Talking2' : writing ? 'Texting' : 'Idle', { fade });
+      if (writing || speaking) { /* the clip has the arms */ } else if (this.mode === 'signal') {
         // point the baton at the driver, hold, then sweep it down to the kerb
         const cyc = (this.modeT % 1.9) / 1.9;
         const s = cyc < 0.45 ? 0 : cyc < 0.75 ? (cyc - 0.45) / 0.3 : 1 - (cyc - 0.75) / 0.25;
@@ -311,8 +349,17 @@ export class Officer {
         tR.set(-0.2, 1.0 + ges * 0.2, 0.3 + ges * 0.12); wR = ges;
         R.pole.copy(pole('tR', -1, -1, 0));
         pitch = 0.12 + Math.sin(t * 2.1) * 0.04;
-      } else if (Math.sin(t * 0.5) > 0.82) {
-        // idle: now and then taps the baton on his palm
+      } else if (this.baton && this.mode === 'idle' && this.modeT >= this.twirlAt) {
+        const phase = this.modeT - this.twirlAt;
+        if (phase >= 1.35) this.twirlAt = this.modeT + 7 + Math.random() * 6;
+        else {
+          const turn = clamp((phase - 0.25) / 0.85, 0, 1);
+          twirl = Math.PI * 2 * turn * turn * (3 - 2 * turn);
+          tR.set(-0.32, 1.04, 0.38);
+          wR = clamp(Math.min(phase, 1.35 - phase) / 0.25, 0, 1);
+          R.pole.copy(pole('iR', -1, -1, 0));
+        }
+      } else if (!this.baton && Math.sin(t * 0.5) > 0.82) {
         const tap = Math.max(0, Math.sin(t * 9)) * 0.05;
         tR.set(-0.05, 1.0 + tap, 0.3); tL.set(0.06, 0.96, 0.28);
         wR = wL = 1;
@@ -354,5 +401,45 @@ export class Officer {
     }
     h.reach('R', R.t, R.pole, R.w);
     h.reach('L', L.t, L.pole, L.w);
+    if (this.baton && this.mode === 'signal' && wR > 0) {
+      const forward = h.at('PalmR', _v).sub(h.at('LowerArmR', _w)).normalize();
+      const fingers = _o.copy(UP).addScaledVector(forward, -forward.y).normalize();
+      h.orientPalm('R', fingers, _w.crossVectors(forward, fingers));
+    }
+    this.updateBaton(dt, this.mode === 'idle' && !speaking ? twirl : 0,
+      this.mode === 'talk' || this.mode === 'salute' || this.mode === 'sit' || (this.mode === 'idle' && speaking));
+  }
+
+  private updateBaton(dt: number, twirl: number, release: boolean): void {
+    const b = this.baton;
+    if (!b) return;
+    const wristWorld = b.wrist.getWorldPosition(_v);
+    const swing = _w.subVectors(b.lastWrist, wristWorld);
+    b.lastWrist.copy(wristWorld);
+    // The loose baton trails wrist movement in world space. Ignore teleports.
+    if (dt > 0 && swing.lengthSq() < 0.16) swing.multiplyScalar(0.075 / dt).clampLength(0, 0.48);
+    else swing.set(0, 0, 0);
+    swing.y = -1;
+    b.hang.lerp(swing.normalize(), 1 - Math.exp(-9 * dt)).normalize();
+
+    b.loose = this.mode === 'signal' ? 0 : damp(b.loose, release ? 1 : 0, 15, dt);
+    const toLocal = _worldToOfficer.copy(this.group.matrixWorld).invert();
+    const wrist = wristWorld.applyMatrix4(toLocal);
+    const down = _w.copy(b.hang).transformDirection(toLocal);
+    const grip = b.grip.getWorldPosition(_tR).applyMatrix4(toLocal);
+    // The grip marker's Y axis runs along the baton.
+    const axis = _o.setFromMatrixColumn(b.grip.matrixWorld, 1).transformDirection(toLocal);
+    if (twirl > 0) {
+      const fingers = _tL.setFromMatrixColumn(this.h.bone('PalmR').matrixWorld, 1).transformDirection(toLocal);
+      axis.applyAxisAngle(fingers, twirl);
+    }
+    b.rod.position.copy(grip).lerp(_tL.copy(wrist).addScaledVector(down, STRAP_DROP + BATON_HANDLE), b.loose);
+    b.rod.quaternion.setFromUnitVectors(UP, axis);
+    b.rod.quaternion.slerp(_hangRotation.setFromUnitVectors(UP, down), b.loose);
+    const butt = _w.copy(UP).applyQuaternion(b.rod.quaternion).multiplyScalar(-BATON_HANDLE).add(b.rod.position);
+    const cord = _o.subVectors(butt, wrist);
+    b.cord.position.lerpVectors(wrist, butt, 0.5);
+    b.cord.scale.y = cord.length();
+    b.cord.quaternion.setFromUnitVectors(UP, cord.normalize());
   }
 }

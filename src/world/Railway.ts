@@ -7,13 +7,33 @@ import { Collider } from './Props';
 
 const U = RAIL_HALF;    // half-length of the modelled line
 const STEP = 5;         // profile spacing
+const BANK_CREST = 2.1;
+const BALLAST_HALF = 1.7;
+const BALLAST_TOP = -0.13;
+const BANK_TOP = -0.3;
+const EDGE_EPSILON = 1e-7;
+const DECK_ROAD_CLEARANCE = 0.035;
+const DECK = {
+  main: { half: 1.3, top: 0, depth: 0.06 },
+  side: { half: 1.5, top: -0.02, depth: 0.1 },
+};
 /** Metres along the line over which the rails climb from a side road's level crossing back onto the embankment. */
 const CROSS_RAMP = 45;
 const TRAIN_V = 16;     // ~58 km/h freight
+const FIRST_TRAIN_WAIT = 45;
+const MIN_TRAIN_WAIT = 240;
+const TRAIN_WAIT_VARIATION = 120;
 /** Average approach speed that just beats the booms, m/s (65 km/h). */
 const RACE_V = 18;
 
 interface Car { group: THREE.Group; len: number; off: number }
+interface RailSegment {
+  deck: keyof typeof DECK | null;
+  bottom: number;
+  foot0: number;
+  foot1: number;
+  bank: boolean;
+}
 
 export interface RailSound { bell: number; train: number; clack: number; horn: number }
 
@@ -33,10 +53,8 @@ export class Railway {
   private head = 0;
   private dir = 1;
   private active = false;
-  private cooldown = 6;
+  private cooldown = FIRST_TRAIN_WAIT;
   private hornDone = false;
-  /** The locomotive has already signalled while passing this stretch of a settlement. */
-  private bySettlement = false;
   /** 0 open … 1 closed. */
   private boomK = 0;
   private warn = false;
@@ -44,14 +62,13 @@ export class Railway {
   private redMats: THREE.MeshBasicMaterial[] = [];
   private moonMats: THREE.MeshBasicMaterial[] = [];
   private trainCols: Collider[] = [];
-  private hornQ = 0;
   private lampMat: THREE.MeshLambertMaterial;
-  private raw: Float32Array;
   /**
    * Unguarded level crossings where the side roads (the forest road home) cross the line: where
    * along it (u), half the length of the deck along the rails, and the road and point it crosses at.
    */
   private crossings: { u: number; hz: number; road: Road; s: number; y: number }[] = [];
+  private segments: RailSegment[] = [];
 
   /** The line where Ground laid it (its valley is kept through the foothills). */
   constructor(private ground: Ground) {
@@ -77,86 +94,164 @@ export class Railway {
     const sm = Float32Array.from(this.h);
     for (let i = 2; i < n - 2; i++) if (Math.abs(-U + i * STEP) > 12) sm[i] = (this.h[i - 2] + this.h[i - 1] + this.h[i] * 2 + this.h[i + 1] + this.h[i + 2]) / 6;
     this.h = sm;
-    this.raw = raw;
     this.levelCrossings();
+    this.cutDecks(raw);
     this.lampMat = new THREE.MeshLambertMaterial({ vertexColors: true, emissive: '#fff0c0', emissiveIntensity: 0 });
   }
 
   /**
-   * Streets of the town, the villages and the hamlets. The line passes Urmanly about 130 m from its
-   * street; the other settlements stay further off, so a horn there is the one the freight gives
-   * while going by a populated place.
-   */
-  private settlementDist(x: number, z: number): number {
-    const g = this.ground;
-    const m = g.marks;
-    const spans: { road: { frame: (s: number) => { x: number; z: number }; length: number }; a: number; b: number }[] = [
-      { road: g.main, a: 0, b: m.town + 300 },
-      { road: g.main, a: m.junction - 300, b: m.junction - 95 },
-      { road: g.main, a: m.junction + 330, b: m.junction + 420 },
-      { road: g.main, a: m.bridge + 205, b: m.bridge + 330 },
-      { road: g.main, a: m.sosStart, b: m.sosEnd },
-      { road: g.main, a: m.zarStart, b: m.zarEnd },
-      { road: g.homeRoad, a: g.homeMarks.village, b: g.homeRoad.length },
-      { road: g.stub, a: g.branch.kaiStart, b: g.branch.end },
-    ];
-    let best = 1e9;
-    for (const s of spans) {
-      const end = Math.min(s.b, s.road.length - 0.05);
-      for (let u = s.a; u <= end; u += 25) {
-        const f = s.road.frame(u);
-        const d = Math.hypot(f.x - x, f.z - z);
-        if (d < best) best = d;
-      }
-    }
-    return best;
-  }
-
-  /**
-   * Find where the side roads cross the line and bring the rails down to them: flush with the road
-   * across it, climbing back onto the embankment over CROSS_RAMP metres either side — the
-   * embankment would otherwise stand across the track like a wall.
+   * Find where the side roads cross the line, for signing and pole clearance.
    */
   private levelCrossings(): void {
-    const g = this.ground;
-    for (const road of g.roads) {
-      if (road === g.main) continue;
+    for (const road of this.ground.roads) {
+      if (road === this.ground.main) continue;
       let prev: { d: number; along: number; y: number; s: number; cos: number } | null = null;
       for (const p of road.samples) {
         const ox = p.x - this.cx, oz = p.z - this.cz;
         const along = ox * this.dx + oz * this.dz, d = -ox * this.dz + oz * this.dx;
         const cos = p.tx * this.dx + p.tz * this.dz;
-        if (prev && Math.sign(d) !== Math.sign(prev.d) && Math.abs(along) < U - 60) {
+        if (prev && Math.sign(d) !== Math.sign(prev.d) && Math.abs(along) < U - 4) {
           const t = prev.d / (prev.d - d);
-          const sin = Math.sqrt(Math.max(0, 1 - cos * cos));
-          const half = road.zoneAt(p.s).width / 2;
+          const cosC = lerp(prev.cos, cos, t);
+          const sin = Math.sqrt(Math.max(0, 1 - cosC * cosC));
+          const half = road.zoneAt(lerp(prev.s, p.s, t)).width / 2;
           this.crossings.push({
             u: lerp(prev.along, along, t), s: lerp(prev.s, p.s, t), y: lerp(prev.y, p.y, t), road,
             // the road and its shoulders, measured along the rails (a shallow crossing is a long one)
-            hz: (half + 2.6) / Math.max(0.3, sin),
+            hz: (half + 3.4) / Math.max(0.34, sin),
           });
         }
         prev = { d, along, y: p.y, s: p.s, cos };
       }
     }
-    for (const c of this.crossings) {
-      for (let i = 0; i < this.h.length; i++) {
-        const u = -U + i * STEP, du = Math.abs(u - c.u);
-        if (du > c.hz + CROSS_RAMP) continue;
-        // on the road the rails sit at its centreline height where they cross it; past it, the crossing's own
-        const [x, z] = this.at(u);
-        const q = g.nearestRoad(x, z, 12);
-        const onIt = q && q.sample.road === c.road && Math.abs(q.lat) < c.road.zoneAt(q.s).width / 2 + 2.6;
-        const flush = (onIt && q ? c.road.frame(q.s).y : c.y) + 0.06;
-        this.h[i] = lerp(flush, this.h[i], smoothstep(c.hz, c.hz + CROSS_RAMP, du));
+  }
+
+  /**
+   * Wherever the line actually lies on a road, drop the rails to that road and remember the span.
+   * A crossing record alone misses a shallow pass that never quite changes sign, and a short deck
+   * leaves the bank standing in the lane. The bank then climbs back over CROSS_RAMP metres.
+   */
+  private cutDecks(raw: Float32Array): void {
+    const n = this.h.length;
+    const emb = Float32Array.from(this.h);
+    const on = new Uint8Array(n);
+    const g = this.ground;
+    for (let i = 0; i < n; i++) {
+      const [x, z] = this.at(-U + i * STEP);
+      const q = g.nearestRoad(x, z, 24);
+      if (!q) continue;
+      const half = q.sample.road.zoneAt(q.s).width / 2;
+      if (Math.abs(q.lat) > half + 3.4) continue;
+      on[i] = 1;
+      this.h[i] = q.sample.road.frame(q.s).y + 0.05;
+    }
+    const wide = Uint8Array.from(on);
+    for (let i = 0; i < n; i++) if (on[i]) {
+      if (i > 0) wide[i - 1] = 1;
+      if (i + 1 < n) wide[i + 1] = 1;
+    }
+    for (let i = 0; i < n; i++) if (wide[i] && !on[i]) this.h[i] = i > 0 && on[i - 1] ? this.h[i - 1] : this.h[Math.min(n - 1, i + 1)];
+    const left = new Float32Array(n), leftY = new Float32Array(n);
+    const right = new Float32Array(n), rightY = new Float32Array(n);
+    let best = 1e9, hy = 0;
+    for (let i = 0; i < n; i++) {
+      if (wide[i]) { best = 0; hy = this.h[i]; } else best += STEP;
+      left[i] = best; leftY[i] = hy;
+    }
+    best = 1e9; hy = 0;
+    for (let i = n - 1; i >= 0; i--) {
+      if (wide[i]) { best = 0; hy = this.h[i]; } else best += STEP;
+      right[i] = best; rightY[i] = hy;
+    }
+    for (let i = 0; i < n; i++) {
+      if (wide[i]) continue;
+      const useLeft = left[i] <= right[i];
+      const du = useLeft ? left[i] : right[i];
+      if (du <= CROSS_RAMP) this.h[i] = lerp(useLeft ? leftY[i] : rightY[i], emb[i], smoothstep(6, CROSS_RAMP, du));
+    }
+    for (let i = 0; i < n - 1; i++) {
+      let deck: RailSegment['deck'] = null;
+      if (wide[i] || wide[i + 1]) {
+        const [x, z] = this.at(-U + (i + 0.5) * STEP);
+        deck = g.nearestRoad(x, z, 24)?.sample.road === g.main ? 'main' : 'side';
       }
+      const bottom = Math.min(raw[i], raw[i + 1]) - 0.8;
+      const t0 = this.h[i] + BANK_TOP, t1 = this.h[i + 1] + BANK_TOP;
+      this.segments.push({
+        deck, bottom, foot0: bankFoot(t0, bottom), foot1: bankFoot(t1, bottom),
+        bank: (t0 + t1) / 2 - bottom > 0.1,
+      });
     }
   }
 
-  /** On a crossing's deck (the main road's or a side road's), metres along the line. */
-  private onDeck(u: number, mainHalfU: number): 'main' | 'side' | null {
-    if (Math.abs(u) < mainHalfU) return 'main';
-    return this.crossings.some((c) => Math.abs(u - c.u) < c.hz) ? 'side' : null;
+  private segmentIndex(u: number): number {
+    return clamp(Math.floor((u + U) / STEP), 0, this.segments.length - 1);
+  }
+
+  /** Road and wheel heights at a crossing use the same eased approach to the planks. */
+  crossingRoadHeight(x: number, z: number, roadY: number): number {
+    return this.sampleRail(x, z, 'road', roadY) ?? roadY;
+  }
+
+  supportAt(x: number, z: number, terrainY: number, groundY: number, onLane: boolean): number {
+    return this.sampleRail(x, z, 'support', groundY, terrainY, onLane) ?? groundY;
+  }
+
+  private sampleRail(
+    x: number, z: number, surface: 'road' | 'support',
+    groundY = 0, terrainY = 0, onLane = false,
+  ): number | null {
+    const ox = x - this.cx, oz = z - this.cz;
+    const d = Math.abs(-ox * this.dz + oz * this.dx);
+    if (d > 6 + EDGE_EPSILON) return null;
+    const u = ox * this.dx + oz * this.dz;
+    if (Math.abs(u) > U) return null;
+    const i = this.segmentIndex(u);
+    const t = (u + U) / STEP - i;
+    const segment = this.segments[i];
+    const h = lerp(this.h[i], this.h[i + 1], t);
+    if (segment.deck) {
+      const profile = DECK[segment.deck];
+      const top = h + profile.top;
+      const deck = d <= profile.half + EDGE_EPSILON ? top : null;
+      if (surface === 'road' || onLane) {
+        const from = this.segments[i - 1]?.deck ? 1 : smoothstep(0, 0.5, t);
+        const to = this.segments[i + 1]?.deck ? 1 : smoothstep(0, 0.5, 1 - t);
+        const apron = 1 - smoothstep(profile.half + 0.5, profile.half + 2.5, d);
+        const blend = from * to * apron;
+        const approachY = lerp(groundY, top - DECK_ROAD_CLEARANCE, blend);
+        if (surface === 'road') return approachY;
+        if (blend > 0) groundY = Math.max(terrainY, approachY);
+      }
+      return deck === null ? groundY : Math.max(terrainY, groundY, deck);
+    }
+    if (surface === 'road') return null;
+    const bank = this.bankHeight(segment, i, t, d, h);
+    if (bank === null) return null;
+    return Math.max(terrainY, groundY, bank);
+  }
+
+  private bankHeight(segment: RailSegment, i: number, t: number, d: number, h: number): number | null {
+    if (d <= BALLAST_HALF + EDGE_EPSILON) return h + BALLAST_TOP;
+    if (!segment.bank) return null;
+    const crest = h + BANK_TOP;
+    if (d <= BANK_CREST + EDGE_EPSILON) return crest;
+    const { bottom, foot0, foot1 } = segment;
+    const foot = lerp(foot0, foot1, t);
+    if (d > foot + EDGE_EPSILON) return null;
+    const side = Math.min(d, foot);
+    // The side's two triangles meet on the diagonal from the first crest to the last toe.
+    const diagonal = lerp(BANK_CREST, foot1, t);
+    const diagonalY = lerp(this.h[i] + BANK_TOP, bottom, t);
+    if (side <= diagonal) return lerp(crest, diagonalY, (side - BANK_CREST) / (diagonal - BANK_CREST));
+    return lerp(diagonalY, bottom, (side - diagonal) / (foot - diagonal));
+  }
+
+  /** True when a post here would stand in a carriageway. */
+  private poleOnRoad(x: number, z: number): boolean {
+    const q = this.ground.nearestRoad(x, z, 16);
+    if (!q) return false;
+    return Math.abs(q.lat) < q.sample.road.zoneAt(q.s).width / 2 + 1.05;
   }
 
   at(u: number): [number, number] { return [this.cx + this.dx * u, this.cz + this.dz * u]; }
@@ -180,34 +275,32 @@ export class Railway {
 
   buildStatic(b: Bucket, cols: Collider[], sign: (t: THREE.Texture) => string): void {
     const yaw = Math.atan2(this.dx, this.dz);
-    const half = this.ground.main.zoneAt(this.sCross).width / 2;
-    const roadHalfU = (half + 2) / Math.max(0.3, Math.abs(Math.cos(0.32)));
     for (let u = -U; u < U; u += STEP) {
-      const i = Math.round((u + U) / STEP);
+      const i = this.segmentIndex(u);
       const h0 = this.h[i], h1 = this.h[i + 1];
       const um = u + STEP / 2;
       const [x, z] = this.at(um);
       const hm = (h0 + h1) / 2;
-      const pitch = -Math.atan2(h1 - h0, STEP);
-      const deck = this.onDeck(um, roadHalfU);
+      const slope = (h1 - h0) / STEP;
+      const sloped = (xx: number, y: number, zz: number) => {
+        const matrix = mat(xx, y, zz, 0, yaw, 0);
+        matrix.elements[9] = slope; // local y rises with z; the footprint stays within the segment
+        return matrix;
+      };
+      const { deck, bank, bottom, foot0, foot1 } = this.segments[i];
       const onRoad = deck !== null;
       if (!onRoad) {
-        const bottom = Math.min(this.raw[i], this.raw[i + 1]) - 0.8;
-        const top = hm - 0.3;
-        // the embankment with sloping sides, its crest following the rails from one end of the step to the other
-        if (top - bottom > 0.1) b.add('gravel', embankment(STEP, h0 - 0.3, h1 - 0.3, bottom), mat(x, 0, z, 0, yaw, 0), '#9a8e7e');
-        b.add('gravel', boxGeo(3.4, 0.22, STEP + 0.1, 1), mat(x, hm - 0.24, z, pitch, yaw, 0), '#8a8274');
-      } else if (deck === 'main') {
-        // rubber crossing deck between and beside the rails
-        b.add('flat', boxGeo(2.6, 0.06, STEP + 0.05), mat(x, hm - 0.03, z, pitch, yaw, 0), '#3a3a38');
+        if (bank) b.add('gravel', embankment(STEP, h0 + BANK_TOP, h1 + BANK_TOP, bottom, foot0, foot1), mat(x, 0, z, 0, yaw, 0), '#9a8e7e');
+        b.add('gravel', boxGeo(BALLAST_HALF * 2, 0.22, STEP), sloped(x, hm + BALLAST_TOP - 0.11, z), '#8a8274');
       } else {
-        // a forest road's crossing: old sleepers laid as planking between and beside the rails, down in the ruts
-        b.add('planks', boxGeo(3.0, 0.1, STEP + 0.05, 1), mat(x, hm - 0.07, z, pitch, yaw, 0), '#7a6a52');
+        const { half, top, depth } = DECK[deck];
+        b.add(deck === 'main' ? 'flat' : 'planks', boxGeo(half * 2, depth, STEP),
+          sloped(x, hm + top - depth / 2, z), deck === 'main' ? '#3a3a38' : '#7a6a52');
       }
       for (const s of [-1, 1]) {
         const ox = this.dz * s * 0.76, oz = -this.dx * s * 0.76;
-        b.add('flat', boxGeo(0.08, 0.14, STEP + 0.02), mat(x + ox, hm - 0.02, z + oz, pitch, yaw, 0), '#5a5450');
-        b.add('flat', boxGeo(0.07, 0.02, STEP + 0.02), mat(x + ox, hm + 0.055, z + oz, pitch, yaw, 0), '#b4b0a8');
+        b.add('flat', boxGeo(0.08, 0.14, STEP + 0.02), sloped(x + ox, hm - 0.02, z + oz), '#5a5450');
+        b.add('flat', boxGeo(0.07, 0.02, STEP + 0.02), sloped(x + ox, hm + 0.055, z + oz), '#b4b0a8');
       }
       if (!onRoad && Math.abs(u) < 720) {
         for (let k = 0; k < STEP; k += 0.9) {
@@ -217,14 +310,19 @@ export class Railway {
         }
       }
     }
-    // telegraph poles along the line
+    // telegraph poles along the line, off the carriageway and clear of each crossing
     for (let u = -U + 20; u < U; u += 50) {
       if (Math.abs(u) < 30) continue;
-      const ox = this.dz * 4.2, oz = -this.dx * 4.2;
+      if (this.crossings.some((c) => Math.abs(u - c.u) < c.hz + 10)) continue;
       const [x, z] = this.at(u);
-      const y = this.ground.terrainAt(x + ox, z + oz);
-      b.add('flat', new THREE.CylinderGeometry(0.1, 0.13, 7.5, 6), mat(x + ox, y + 3.6, z + oz), '#5a4834');
-      b.add('flat', boxGeo(1.4, 0.08, 0.08), mat(x + ox, y + 7, z + oz, 0, yaw + Math.PI / 2, 0), '#5a4834');
+      for (const side of [1, -1]) {
+        const px = x + this.dz * 4.2 * side, pz = z - this.dx * 4.2 * side;
+        if (this.poleOnRoad(px, pz)) continue;
+        const y = this.ground.terrainAt(px, pz);
+        b.add('flat', new THREE.CylinderGeometry(0.1, 0.13, 7.5, 6), mat(px, y + 3.6, pz), '#5a4834');
+        b.add('flat', boxGeo(1.4, 0.08, 0.08), mat(px, y + 7, pz, 0, yaw + Math.PI / 2, 0), '#5a4834');
+        break;
+      }
     }
     this.buildCrossingGear(b, cols, sign);
     this.buildCrossSigns(b, cols);
@@ -243,7 +341,17 @@ export class Railway {
         const s = clamp(c.s - side * (c.hz + 8), 0, road.length);
         const f = road.frame(s);
         const lat = side * (road.zoneAt(s).width / 2 + 1.5);
-        const x = f.x + f.rx * lat, z = f.z + f.rz * lat;
+        let x = f.x + f.rx * lat, z = f.z + f.rz * lat;
+        // a bend can put the computed verge back in the lane; step out until it is clear
+        for (let step = 0; step < 5 && this.poleOnRoad(x, z); step++) {
+          const q = this.ground.nearestRoad(x, z, 16);
+          if (!q) break;
+          const outward = Math.sign(q.lat) || Math.sign(lat) || 1;
+          const f2 = q.sample.road.frame(q.s);
+          const half2 = q.sample.road.zoneAt(q.s).width / 2;
+          x = f2.x + f2.rx * outward * (half2 + 1.7 + step);
+          z = f2.z + f2.rz * outward * (half2 + 1.7 + step);
+        }
         const y = this.ground.terrainAt(x, z);
         const rot = Math.atan2(-f.tx * side, -f.tz * side);
         b.add('flat', boxGeo(0.1, 2.5, 0.1), mat(x, y + 1.25, z, 0, rot, 0), '#e8e4da');
@@ -436,7 +544,6 @@ export class Railway {
 
   update(dt: number, t: number, px: number, pz: number, pvx: number, pvz: number, dark: number): RailSound {
     const ox = px - this.cx, oz = pz - this.cz;
-    const pd = Math.hypot(ox, oz);
     // schedule a train for a race: the lamps start flashing (≈20.6 s before the
     // head) just as a van averaging 65 km/h from here would reach the crossing.
     // Brisker drivers are across before the warning; slower ones wait for the
@@ -451,26 +558,20 @@ export class Railway {
       this.head = -this.dir * lead;
       this.active = true;
       this.hornDone = false;
-      this.bySettlement = false;
     }
     let tail = 0;
     if (this.active) {
       this.head += this.dir * TRAIN_V * dt;
       tail = this.head - this.dir * this.trainLen;
-      if (this.dir * tail > U + 20) { this.active = false; this.cooldown = 80 + Math.random() * 60; }
+      if (this.dir * tail > U + 20) {
+        this.active = false;
+        this.cooldown = MIN_TRAIN_WAIT + Math.random() * TRAIN_WAIT_VARIATION;
+      }
     }
     // crossing logic: warn when the head is within ~20 s, open once the tail is clear
     const headTo = this.active ? -this.dir * this.head : -1e9;   // >0 while approaching
     const tailTo = this.active ? -this.dir * tail : -1e9;
     this.warn = this.active && headTo < 330 && tailTo > -25;
-    if (this.active && !this.hornDone && headTo < 420) { this.hornDone = true; this.hornQ = 1; }
-    // One blast as the locomotive draws alongside a settlement. Only Urmanly sits this close to the line.
-    if (this.active) {
-      const [sx, sz] = this.at(this.head);
-      const sd = this.settlementDist(sx, sz);
-      if (sd < 175) { if (!this.bySettlement) { this.bySettlement = true; this.hornQ = 1; } }
-      else if (sd > 250) this.bySettlement = false;
-    } else this.bySettlement = false;
     const lamps = this.warn && Math.floor(t * 1.6) % 2 === 0;
     this.redMats.forEach((m, i) => m.color.set(this.warn && (lamps ? i % 2 === 0 : i % 2 === 1) ? '#ff3a22' : '#3a1010'));
     const moon = !this.warn && Math.floor(t * 1.0) % 2 === 0;
@@ -531,15 +632,21 @@ export class Railway {
       }
     });
     this.lampMat.emissiveIntensity = 0.6 + dark * 1.2;
-    const horn = this.hornQ;
-    this.hornQ = 0;
-    const [lx, lz] = this.active ? this.at(this.head) : [this.cx, this.cz];
-    const locoD = Math.hypot(px - lx, pz - lz);
+    let horn = 0;
+    // One crossing blast per approach, within audible range of the locomotive.
+    if (this.active && !this.hornDone && headTo <= 380 && headTo >= 180) {
+      const [lx, lz] = this.at(this.head);
+      const locoD = Math.hypot(px - lx, pz - lz);
+      if (locoD < 500) {
+        this.hornDone = true;
+        horn = 1 - locoD / 600;
+      }
+    }
     return {
       bell: this.boomK > 0 || this.warn ? clamp(1 - Math.hypot(ox, oz) / 260, 0, 1) : 0,
       train: this.active ? clamp(1 - near / 420, 0, 1) : 0,
       clack: TRAIN_V / 14,
-      horn: horn ? clamp(1 - locoD / 900, 0.18, 1) : 0,
+      horn,
     };
   }
 }
@@ -549,9 +656,12 @@ export class Railway {
  * 4.2 m wide from height t0 to t1, sides falling at 1 : 1.6 (steeper on a tall bank, so it never
  * spreads past 6 m either side) down to `bottom`, below the ground.
  */
-function embankment(len: number, t0: number, t1: number, bottom: number): THREE.BufferGeometry {
-  const crest = 2.1;
-  const foot = (t: number) => Math.min(crest + (t - bottom) * 1.6, 6);
+function bankFoot(top: number, bottom: number): number {
+  return Math.min(BANK_CREST + Math.max(0, top - bottom) * 1.6, 6);
+}
+
+function embankment(len: number, t0: number, t1: number, bottom: number, f0: number, f1: number): THREE.BufferGeometry {
+  const crest = BANK_CREST;
   const z0 = -len / 2, z1 = len / 2;
   const pos: number[] = [], uv: number[] = [];
   const quad = (a: number[], b: number[], c: number[], d: number[], ua: number[], ub: number[], uc: number[], ud: number[]) => {
@@ -559,7 +669,6 @@ function embankment(len: number, t0: number, t1: number, bottom: number): THREE.
     uv.push(...ua, ...ub, ...uc, ...ua, ...uc, ...ud);
   };
   for (const side of [-1, 1]) {
-    const f0 = foot(t0), f1 = foot(t1);
     const sl0 = Math.hypot(f0 - crest, t0 - bottom) / 2, sl1 = Math.hypot(f1 - crest, t1 - bottom) / 2;
     const a = [side * crest, t0, z0], b = [side * crest, t1, z1], c = [side * f1, bottom, z1], d = [side * f0, bottom, z0];
     // wound so the face looks outward on either side

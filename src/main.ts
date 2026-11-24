@@ -1059,6 +1059,7 @@ async function boot(): Promise<void> {
     if (started) return;
     started = true;
     sandbox = free;
+    cabin.setDocumentsVisible(free || !!at.resume || profile.runs > 0 || orders.length > 0);
     const quiet = !!at.home || !!at.evening;
     // the morning's drive to the post office, before the route sheet, has no roadside encounters and no Muha yet
     if (!free) { mission = newMission(orders); atmo.setDayWeather(today.weather); dayWorld(); snowNow = today.snow; if (!quiet) newEncounters(at.resume); else endDaySystems(); if (!quiet && muhaHelps()) mission.grantHeadStart(90); }
@@ -1233,6 +1234,7 @@ async function boot(): Promise<void> {
    */
   const startDay = (orders: Order[], at: 'post' | 'here' | 'home' | 'evening' = 'post') => {
     const home = at === 'home';
+    cabin.setDocumentsVisible(sandbox || profile.runs > 0 || orders.length > 0);
     eveningReturn = false; atmo.setClock(null);
     aliaRide?.dispose(); aliaRide = null;
     // a scene still playing ends now (the camera back in the cab)
@@ -1289,7 +1291,7 @@ async function boot(): Promise<void> {
     const r = renderer.canvas.getBoundingClientRect();
     ndc.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(ndc, camera);
-    const hit = ray.intersectObjects(cabin.hotspots.map((h) => h.mesh), false)[0];
+    const hit = ray.intersectObjects(cabin.hotspots.filter((h) => h.mesh.visible).map((h) => h.mesh), false)[0];
     return hit ? cabin.hotspots.find((h) => h.mesh === hit.object)!.id : null;
   };
   input.onClick = (x, y) => { if (narrative.active) return; const id = pick(x, y); if (id) act(id); else if (started && cabin.wipeAt(ray)) audio.click(); };
@@ -1454,6 +1456,9 @@ async function boot(): Promise<void> {
       cam: camWorld, groundY: ground.height(camWorld.x, camWorld.z),
       vx: pvx, vz: pvz, px: vehicle.x, pz: vehicle.z, yaw: vehicle.yaw, tint: rainTint,
     });
+    const visibleRain = rain.group.visible && atmo.state.rain > 0.02 && atmo.state.rain >= atmo.state.snow
+      ? atmo.state.rain : 0;
+    audio.updateRain(visibleRain, prologueCam, started && !prologueCam);
     // nothing past the fog is visible; keep the horizon rings (r = 560, 605) inside
     const far = Math.max(620, atmo.fog.far + 80);
     if (Math.abs(camera.far - far) > 20) { camera.far = far; camera.updateProjectionMatrix(); }
@@ -1507,7 +1512,7 @@ async function boot(): Promise<void> {
       const homeVillage = hs < 0 ? 0 : clamp((hs - ground.homeMarks.village + 60) / 60, 0, 1);
       audio.update(dt, vehicle, {
         windowOpening: cabin.windowOpening,
-        rain: atmo.state.rain, wind: atmo.state.wind, dusk: atmo.state.dark, wet: atmo.state.wet,
+        wind: atmo.state.wind, dusk: atmo.state.dark, wet: atmo.state.wet,
         village: hs >= 0 ? Math.max(homeVillage, clamp(1 - hs / 80, 0, 1)) : Math.max(near(0, m.town), ...world.hamlets.map(([a, b]) => near(a, b)), nearB(ground.branch.kaiStart, ground.branch.end)),
         forest: forestAmb = damp(forestAmb, tag === 'forest' || tag === 'bor' ? 1 : 0, 0.6, dt), river: clamp(1 - ground.waterDist(vehicle.x, vehicle.z) / 140, 0, 1),
         // FM fades with distance from the town masts, worst in the river lowland; the farm's tower helps
