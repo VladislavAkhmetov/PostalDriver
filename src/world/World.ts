@@ -14,7 +14,7 @@ import { Railway, RailSound } from './Railway';
 import { barrierArm, BILLBOARDS, billboard, billboardTex, cafe, chimney, crossingBooth, gaiPost, gasStation, grainElevator, pylon, stela, vendorStall } from './Roadside';
 import { Traffic, TrafficSound } from './Traffic';
 import { buildVehicle, setVehicleLamps } from './Vehicles';
-import { buildCar } from './Cars';
+import { buildCar, getParkedSuv } from './Cars';
 import { buildDevyatka } from './Devyatka';
 import type { GaiPatrol } from './Police';
 import { Officer } from './Officer';
@@ -1414,8 +1414,7 @@ export class World {
           this.fenceAlong(b, s + .3, gs - 4.1, FL, r, true, road);
           this.fenceAlong(b, gs + 4.1, s + plotW - .3, FL, r, true, road);
           const cp = on(gs, FL - 2.4, false);
-          const car = this.parked(b, buildCar('suv', '#252b28', 86), cp);
-          cols.push(boxCollider(cp, 0, 0, car.width, car.length));
+          cols.push(this.parkedMansionSuv(b, cp));
           b.add('brickRed', boxGeo(2.1, .8, 1.1), T(on(s + 33, FL + 8), 0, .4, 0));
           clear(on(s + 18, FL + 19), 25);
           this.villageHomes.push({ id: 'rafail', s: gs, side });
@@ -1799,6 +1798,40 @@ export class World {
     b.add(this.signMat(arrow), planeGeo(width, arrowHeight), T(turnSign, 0, 1.15, 0));
     b.add('flat', planeGeo(width, arrowHeight), T(turnSign, 0, 1.15, -0.02, 0, Math.PI), '#8f8f8a');
     cols.push(boxCollider(turnSign, 0, -0.04, 0.14, 0.14));
+  }
+
+  private parkedMansionSuv(b: Bucket, at: Place): Collider {
+    const suv = getParkedSuv();
+    if (!suv) {
+      const car = this.parked(b, buildCar('suv', '#252b28', 86), at);
+      return boxCollider(at, 0, 0, car.width, car.length);
+    }
+
+    const placement = T(at);
+    suv.scene.traverseVisible((o) => {
+      const mesh = o as THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
+      if (!mesh.isMesh) return;
+      const key = `baked${mesh.uuid}`;
+      this.mats[key] = mesh.material;
+      // Keep the GLB's authored UV and vertex attributes in the static culling bucket.
+      b.addPrepared(key, mesh.geometry.clone().applyMatrix4(placement.clone().multiply(mesh.matrixWorld)));
+    });
+    const center = suv.bounds.getCenter(new THREE.Vector3());
+    const size = suv.bounds.getSize(new THREE.Vector3());
+    const shade = paint(64, 64, (g) => {
+      const fade = g.createRadialGradient(32, 32, 12, 32, 32, 32);
+      fade.addColorStop(0, 'rgba(18, 15, 12, 0.64)');
+      fade.addColorStop(1, 'rgba(18, 15, 12, 0)');
+      g.fillStyle = fade;
+      g.fillRect(0, 0, 64, 64);
+    }, { repeat: false });
+    this.mats.parkedSuvShade = new THREE.MeshBasicMaterial({ map: shade, transparent: true, depthWrite: false });
+    const contact = new THREE.PlaneGeometry(size.x * 1.22, size.z * 1.12, 4, 8)
+      .applyMatrix4(T(at, center.x, 0, center.z, -Math.PI / 2));
+    const points = contact.attributes.position;
+    for (let i = 0; i < points.count; i++) points.setY(i, this.ground.terrainAt(points.getX(i), points.getZ(i)) + 0.018);
+    b.addPrepared('parkedSuvShade', contact);
+    return boxCollider(at, center.x, center.z, size.x, size.z);
   }
 
   /**

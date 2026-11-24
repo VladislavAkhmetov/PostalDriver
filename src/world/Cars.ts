@@ -7,6 +7,7 @@ import { headlights } from './Headlights';
 import sedanUrl from '../assets/cars/sedan.glb?url';
 import compactUrl from '../assets/cars/compact.glb?url';
 import suvUrl from '../assets/cars/suv.glb?url';
+import rafailSuvUrl from '../assets/cars/rafail-suv.glb?url';
 import taxiUrl from '../assets/cars/taxi.glb?url';
 import { buildPatrol, loadPatrol } from './Patrol';
 import { loadKosmich } from './Kosmich';
@@ -34,6 +35,19 @@ const PAINT: Record<CarKind, string[]> = { sedan: ['Blue'], compact: ['LightBlue
 
 const templates: Partial<Record<CarKind, THREE.Object3D>> = {};
 let loading: Promise<void> | null = null;
+let parkedSuv: { scene: THREE.Group; bounds: THREE.Box3 } | undefined;
+
+async function loadParkedSuv(loader: GLTFLoader): Promise<void> {
+  try {
+    const { scene } = await loader.loadAsync(rafailSuvUrl);
+    const bounds = new THREE.Box3().setFromObject(scene, true);
+    if (!bounds.isEmpty()) parkedSuv = { scene, bounds };
+  } catch {
+    // A missing or unreadable optional model leaves the original parked SUV in place.
+  }
+}
+
+export const getParkedSuv = () => parkedSuv;
 
 /** Fetch the car models; must resolve before traffic builds any of these kinds. */
 export function loadCars(): Promise<void> {
@@ -41,7 +55,7 @@ export function loadCars(): Promise<void> {
     const loader = new GLTFLoader();
     const byFile = new Map<string, Promise<THREE.Object3D>>();
     // the patrol cars, a VAZ-2106 and a Niva, come prepared on their own (Patrol.ts)
-    await Promise.all([loadPatrol(), loadKosmich(), loadDevyatka(), loadPaz(), ...KINDS.filter((k) => !isPolice(k)).map(async (k) => {
+    await Promise.all([loadPatrol(), loadKosmich(), loadDevyatka(), loadPaz(), loadParkedSuv(loader), ...KINDS.filter((k) => !isPolice(k)).map(async (k) => {
       if (!byFile.has(FILES[k])) byFile.set(FILES[k], loader.loadAsync(FILES[k]).then((g) => g.scene));
       templates[k] = await byFile.get(FILES[k])!;
     })]);
