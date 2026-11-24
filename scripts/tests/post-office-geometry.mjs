@@ -5,17 +5,21 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 const result = await build({
   stdin: { contents: `export {PostOfficeInterior, POST_SHOTS} from './src/world/PostOfficeInterior';
     export {postOffice} from './src/world/Props'; export {Bucket} from './src/core/geom';
-    export {Ground} from './src/world/Ground'; export * as THREE from 'three';`, resolveDir: process.cwd() },
+    export {World} from './src/world/World'; export {Ground} from './src/world/Ground';
+    export * as THREE from 'three';`, resolveDir: process.cwd() },
   bundle: true, write: false, platform: 'node', format: 'esm', logLevel: 'silent',
+  plugins: [{name: 'unused-assets', setup(b) {
+    b.onResolve({filter: /\?(url|raw)$/}, a => ({path: a.path, namespace: 'asset'}));
+    b.onLoad({filter: /.*/, namespace: 'asset'}, () => ({contents: 'export default ""'}));
+  }}],
 });
-const {PostOfficeInterior, POST_SHOTS, postOffice, Bucket, Ground, THREE: T} = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'));
+const {PostOfficeInterior, POST_SHOTS, postOffice, Bucket, Ground, World, THREE: T} = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'));
 const canvasStub = new Proxy({}, {get: (o, key) => key === 'createRadialGradient' ? () => ({addColorStop(){}}) : (o[key] ?? (()=>{}))});
 globalThis.document = { createElement: () => ({ getContext: () => canvasStub }) };
 const assert = (ok, message) => { if (!ok) throw new Error(message); };
-const ground = new Ground(), frame = ground.main.frame(40);
-const place = {x:frame.x+frame.rx*17.5, z:frame.z+frame.rz*17.5, y:0, rot:Math.atan2(-frame.rx,-frame.rz)};
-const c = Math.cos(place.rot), s = Math.sin(place.rot);
-place.y = Math.min(...[[-8,-5],[8,-5],[8,5],[-8,5],[0,0]].map(([x,z])=>ground.terrainAt(place.x+x*c+z*s,place.z-x*s+z*c)));
+const ground = new Ground(), world = Object.assign(Object.create(World.prototype), {ground});
+world.planTown();
+const place = world.postBuilding();
 const room = new PostOfficeInterior(place), root = new T.Group(); root.add(room.root);
 const bucket = new Bucket(), colliders = []; postOffice(bucket,place,colliders);
 const material = new T.MeshLambertMaterial();

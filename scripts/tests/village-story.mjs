@@ -1,22 +1,133 @@
 import { build } from 'esbuild';
 import fs from 'node:fs';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 process.on('uncaughtException',e=>{console.error(e.message);console.error(e.stack?.split('\n').filter(l=>!l.includes('data:')).slice(1,5).join('\n'));process.exit(1);});
 
-// Exercise the actual village generator and lesson state machine without a GPU.
-// Trees and the loaded SUV mesh are omitted; house geometry and colliders are real.
-const result=await build({stdin:{contents:`export {World} from './src/world/World'; export {Ground} from './src/world/Ground';
+// Exercise town and village geometry, vehicle clearance and the lesson state machine without a GPU.
+const result=await build({stdin:{contents:`export {World,ColliderIndex} from './src/world/World'; export {Ground,newGround} from './src/world/Ground';
   export {FirstMorning} from './src/game/FirstMorning'; export {brickMansion,mansionGate} from './src/world/Urmanly';
+  export {Bucket} from './src/core/geom'; export {TOWN,townPlace,offsetTown} from './src/world/TownLayout';
+  export {loadPeople} from './src/world/People'; export {loadSoviet} from './src/world/Soviet';
+  export {loadDevyatka} from './src/world/Devyatka'; export {loadPaz} from './src/world/Paz';
+  export {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
   export {mulberry32} from './src/core/math'; export * as THREE from 'three';`,resolveDir:process.cwd()},bundle:true,write:false,platform:'node',format:'esm',logLevel:'silent',
   plugins:[{name:'test-assets',setup(b){
-    b.onResolve({filter:/\?(url|raw)$/},a=>({path:a.path,namespace:'asset'}));
-    b.onLoad({filter:/.*/,namespace:'asset'},()=>({contents:'export default ""',loader:'js'}));
+    b.onResolve({filter:/\?(url|raw)$/},a=>({path:path.resolve(a.resolveDir,a.path),namespace:'asset'}));
+    b.onLoad({filter:/.*/,namespace:'asset'},a=>{
+      const [file,type]=a.path.split('?');
+      return {contents:'export default '+JSON.stringify(type==='raw' ? fs.readFileSync(file,'utf8') : file)};
+    });
     b.onLoad({filter:/[\\/]Cars\.ts$/},a=>({contents:fs.readFileSync(a.path,'utf8').replace("if (!tpl) throw new Error('loadCars() must finish before building cars');","if (!tpl) return {group:new THREE.Group(), length:4.5, width:1.9, tail:new THREE.MeshLambertMaterial(), axles:[], beacons:[], rear:new THREE.Vector3(), kind};"),loader:'ts'}));
   }}]});
-const canvas=new Proxy({}, {get:(o,k)=>o[k]??(k==='measureText'?()=>({width:20}):()=>{})});
+const labels=[];
+const canvas=new Proxy({
+  fillText:(value)=>labels.push(value),
+  measureText:()=>({width:20}),
+  createRadialGradient:()=>({addColorStop(){}}),
+  createLinearGradient:()=>({addColorStop(){}}),
+}, {get:(o,k)=>o[k]??(()=>{})});
 globalThis.document={createElement:()=>({getContext:()=>canvas})};
-const {World,Ground,FirstMorning,brickMansion,mansionGate,mulberry32,THREE:T}=await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+globalThis.self=globalThis;
+globalThis.createImageBitmap=async()=>({width:512,height:512,close(){}});
+const {World,ColliderIndex,Ground,newGround,FirstMorning,brickMansion,mansionGate,mulberry32,THREE:T,
+  TOWN,townPlace,offsetTown,Bucket,GLTFLoader,loadPeople,loadSoviet,loadDevyatka,loadPaz}
+  =await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
+GLTFLoader.prototype.loadAsync=function(file) {
+  const bytes=fs.readFileSync(file);
+  return this.parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'');
+};
+T.TextureLoader.prototype.loadAsync=async()=>new T.Texture();
+await Promise.all([loadPeople(),loadSoviet(),loadDevyatka(),loadPaz()]);
 const ground=new Ground(); assert.equal(ground.homeRoad.length-ground.homeMarks.village,330);
+
+const town=Object.assign(Object.create(World.prototype),{
+  ground, group:new T.Group(), colliders:new ColliderIndex(), people:[], greeters:[], away:new Set(), culled:new Set(),
+  exclusions:[], trees:new Map(), townSeats:[], cullAt:new Map(), receptionLight:new T.PointLight(), signCount:0, mats:{},
+});
+const townBucket=new Bucket();
+town.planTown();
+town.buildTown(townBucket,mulberry32(1997));
+const mat=new T.MeshLambertMaterial();
+for(const key of ['asphalt','concrete','flat','plaster','brickWhite','brickRed','pochta','shop','bigWinLit','bigWin',
+  'metalRoof','facadeLit','mosaic','boards','planks','rust','door','garage','lamp']) town.mats[key]??=mat;
+const staticTown=townBucket.build(town.mats,'town');
+town.group.add(staticTown);
+town.group.updateMatrixWorld(true);
+assert(labels.includes('Районная больница'),'district hospital turn sign text');
+
+const h=TOWN.hospital, road=ground.main;
+const hospitalTurn=road.frame(h.turnS);
+const lane=townPlace(road,h.turnS,0,'outbound');
+lane.rot=Math.atan2(-hospitalTurn.rx,-hospitalTurn.rz);
+const offset=(x,z)=>offsetTown(lane,x,z);
+assert((town.hospital.pos.x-hospitalTurn.x)*hospitalTurn.rx+(town.hospital.pos.z-hospitalTurn.z)*hospitalTurn.rz<0,
+  'hospital should be on the right of the morning approach');
+const info=newGround();
+const clear=(p,r)=>{
+  for(const c of town.colliders.query(p.x,p.z,r)){
+    const dx=p.x-c.x,dz=p.z-c.z;
+    if(!c.box){assert(Math.hypot(dx,dz)>r+c.r,'round obstacle in the drive');continue;}
+    const cos=Math.cos(c.rot),sin=Math.sin(c.rot);
+    assert(Math.hypot(Math.max(0,Math.abs(dx*cos-dz*sin)-c.hw),Math.max(0,Math.abs(dx*sin+dz*cos)-c.hd))>r,
+      `blocked drive at ${p.x.toFixed(2)}, ${p.z.toFixed(2)} by ${c.x.toFixed(2)}, ${c.z.toFixed(2)}`);
+  }
+};
+const wheelHeight=(p)=>{
+  assert.equal(ground.query(p.x,p.z,info).surface,'asphalt',`road surface at ${p.x.toFixed(2)}, ${p.z.toFixed(2)}`);
+  assert(ground.terrainAt(p.x,p.z)<info.height+0.035,'terrain protrudes through the asphalt');
+  return info.height;
+};
+// Sweep the van's wheel track through the turn, the gate and both arcs of a U-turn.
+let previous;
+const drive=(x,z,tx,tz,at=offset)=>{
+  const center=at(x,z), y=wheelHeight(center);
+  if(previous!==undefined) assert(Math.abs(y-previous)<0.055,'step in the approach grade');
+  previous=y;
+  for(const axle of [-1.25,1.25]) for(const wheel of [-0.8,0.8]) {
+    const p=at(x+tx*axle-tz*wheel,z+tz*axle+tx*wheel);
+    wheelHeight(p); clear(p,0.38);
+  }
+  for(const end of [-1.5,0,1.5]) clear(at(x+tx*end,z+tz*end),1.1);
+};
+for(let i=0;i<=36;i++){
+  const a=-Math.PI/2+(Math.PI/2)*i/36,r=5.7;
+  drive(-r+r*Math.cos(a),1.65+r+r*Math.sin(a),-Math.sin(a),Math.cos(a));
+}
+for(let z=7.6;z<=56;z+=0.4) drive(0,z,0,1);
+previous=undefined;
+drive(-h.receptionX,h.drop,0,1);
+previous=undefined;
+for(let i=0;i<=72;i++){
+  const a=Math.PI*2*i/72;
+  drive(6*Math.cos(a),h.court+6*Math.sin(a),-Math.sin(a),Math.cos(a));
+}
+const postMouth=townPlace(road,TOWN.post.parkingS,0,'side');
+const postOffset=(x,z)=>offsetTown(postMouth,x,z);
+previous=undefined;
+for(let i=0;i<=36;i++){
+  const a=-Math.PI/2+(Math.PI/2)*i/36,r=7;
+  drive(r-r*Math.cos(a),-1.65+r+r*Math.sin(a),Math.sin(a),Math.cos(a),postOffset);
+}
+for(let lat=5.7;lat<=22.5;lat+=0.4) drive(0,lat,0,1,postOffset);
+const postSpot=townPlace(road,TOWN.post.parkingS,TOWN.post.parkingLat);
+assert(Math.hypot(postSpot.x-town.postDoor.x,postSpot.z-town.postDoor.z)<TOWN.post.arrivalRadius);
+assert(Math.hypot(town.muha.group.position.x-town.postDoor.x,town.muha.group.position.z-town.postDoor.z)<45);
+assert(Math.hypot(town.receptionLight.position.x-town.hospital.pos.x,town.receptionLight.position.z-town.hospital.pos.z)<8);
+const down=new T.Vector3(0,-1,0);
+for(const p of [postSpot,offset(0,10),offset(0,h.gate),town.hospital.pos,offset(6,h.court)]){
+  const ray=new T.Raycaster(new T.Vector3(p.x,ground.height(p.x,p.z)+0.5,p.z),down,0,0.65);
+  assert(ray.intersectObject(staticTown,true).some(hit=>hit.object.name==='town:asphalt'),
+    'wheel support must have rendered asphalt above it');
+}
+const approach=townPlace(road,136,-1.65);
+const eye=new T.Vector3(approach.x,ground.height(approach.x,approach.z)+1.85,approach.z);
+const post=town.postBuilding();
+const postSign=offsetTown(post,0,5.04);
+const sight=new T.Vector3(postSign.x,postSign.y+3.35,postSign.z).sub(eye);
+const firstHit=new T.Raycaster(eye,sight.clone().normalize(),0,sight.length()+0.05).intersectObject(staticTown,true)[0];
+assert(firstHit?.object.name==='town:pochta',`post office sign blocked from the morning approach by ${firstHit?.object.name} at ${firstHit?.point.toArray()}`);
+
 const stats={vertices:0,top:-Infinity};
 const bucket={add(key,geo,matrix){
   const copy=geo.clone();if(matrix)copy.applyMatrix4(matrix);const a=copy.attributes.position;
@@ -29,7 +140,7 @@ let samples=0;
 for(const seed of [1,42,1998,9001]) {
   const world=Object.create(World.prototype);
   Object.assign(world,{ground,colliders:{add:()=>{}},group:new T.Group(),villageHomes:[],exclusions:[],benches:[],folk:[{gate:'flat',win:'flat',winLit:'flat',gable:'flat',base:'#777',trim:'#ddd'}],mats:{},signCount:0,
-    addTree:()=>{}, homePose:ground.homeRoad.frame(ground.homeRoad.length),postDoor:ground.main.frame(40),gai:{post:ground.main.frame(ground.marks.home-80),sPost:ground.marks.home-80}});
+    addTree:()=>{}, homePose:ground.homeRoad.frame(ground.homeRoad.length),postDoor:town.postDoor,gai:{post:ground.main.frame(ground.marks.home-80),sPost:ground.marks.home-80}});
   const colliders=[]; world.buildUrmanly(bucket,mulberry32(seed),colliders);
   assert.deepEqual(world.villageHomes.map(h=>h.id).sort(),['alia','mityai','rafail','rinat']);
   for(const speed of [15,20,25]) {
@@ -56,3 +167,4 @@ for(const seed of [1,42,1998,9001]) {
   }
 }
 console.log(`PASS: mansion geometry, four addresses across four seeds, ${samples} onboarding drives (15/20/25 km/h). SUV appearance not tested.`);
+console.log('PASS: Klyuchevsk hospital right turn, asphalt and wheel clearance through the gate and turnaround, post office pocket and nearby shop.');

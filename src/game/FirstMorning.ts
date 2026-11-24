@@ -1,6 +1,7 @@
 import type { Vehicle } from '../vehicle/Vehicle';
 import type { Ground } from '../world/Ground';
 import type { World } from '../world/World';
+import { TOWN } from '../world/TownLayout';
 
 /**
  * The first working morning (docs/design.md, «Первое утро»): the drive from the family's yard in
@@ -236,8 +237,8 @@ export class FirstMorning {
         already: () => !this.pulledIn, alreadyLine: 'Кузьмин мужик неплохой. Но денег ему не суй: один раз сунешь — всю жизнь платить будешь.',
         done: (c) => c.t > 4 },
       { id: 'road', at: (c) => c.ms !== null, line: 'На асфальте держись правее. Обгоняй, только где далеко видно, — и не на горке.', done: (c) => c.t > 6 },
-      { id: 'door', at: (c) => c.toDoor < 90, line: 'Вон почта. Заезжай на стоянку у дверей — метров двадцать, не дальше. Встал — ручник — два раза посигналил. Так у каждого адресата.',
-        hint: ['На стоянке: стоп · ручник · два гудка', 'Пробел · H, H'], done: () => this.atDoor },
+      { id: 'door', at: (c) => c.toDoor < 65, line: 'Вон почта, слева за Домом культуры. У крыльца карман: заезжай, встал — ручник — два раза посигналил. Так у каждого адресата.',
+        hint: ['У почты: стоп в кармане · ручник · два гудка', 'Пробел · H, H'], done: () => this.atDoor },
     ];
     this.sights = [
       ...world.villageHomes.filter(h => h.id === 'rinat' || h.id === 'rafail').map(h => ({
@@ -248,7 +249,7 @@ export class FirstMorning {
           : 'А слева Рафаэль отстроился. Стройматериалами в районе торгует. Ворота — грузовик пройдёт, а ящик для писем всё купить забудет.',
       })),
       { id: 'town', at: (c) => c.ms !== null && c.ms < g.marks.town + 30 && c.ms > g.marks.town - 60, line: 'Ключевск. В посёлке — шестьдесят, а лучше сорок: дети, куры.' },
-      { id: 'muha', at: (c) => c.ms !== null && c.ms < 150 && c.ms > 70, line: 'Вон Муха твой у магазина. Ты с ним, улым, поосторожнее. Дружба дружбой, а почта — казённая.' },
+      { id: 'muha', at: (c) => c.ms !== null && c.ms < TOWN.shop.s + 42 && c.ms > TOWN.shop.muhaS, line: 'Вон Муха твой у магазина. Ты с ним, улым, поосторожнее. Дружба дружбой, а почта — казённая.' },
     ];
   }
 
@@ -315,7 +316,7 @@ export class FirstMorning {
     this.hornWas = cab.horn;
     this.honks = this.honks.filter((h) => this.t - h < 3);
     if (cab.map) this.mapSeen = true; else if (this.mapSeen) this.mapClosed = true;
-    if (c.toDoor < 22 && c.kmh < 1 && v.handbrake && this.honks.length >= 2) this.atDoor = true;
+    if (c.toDoor < TOWN.post.arrivalRadius && c.kmh < 1 && v.handbrake && this.honks.length >= 2) this.atDoor = true;
 
     // the lessons, one at a time
     const st = this.steps[this.i];

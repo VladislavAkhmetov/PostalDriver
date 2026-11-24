@@ -25,12 +25,13 @@ import { Villagers } from './Villagers';
 import { Animal, AnimalKind } from './Animals';
 import { barn, birdhouse, brickMansion, mansionGate, neighbourMotorcycle, neighbourCot, folkGate, folkHouse, FolkMats, goose, hives, mosque, munca, shadoof, spring, zirat } from './Urmanly';
 import {
-  bins, carpetRack, clothesLines, dominoTable, dovecote, hen, houseOfCulture, kiosk, kvassBarrel, lenin, localAt, milkStand, noticeBoard, obelisk,
+  bins, carpetRack, clothesLines, districtHospital, dominoTable, dovecote, hen, houseOfCulture, kiosk, kvassBarrel, lenin, localAt, milkStand, noticeBoard, obelisk,
   panelLife, payphone, perchedPigeons, playground, porchBench, roadsideSale,
 } from './Town';
 import { Pigeons } from './Pigeons';
 import { buildSoviet } from './Soviet';
 import { PostOfficeInterior } from './PostOfficeInterior';
+import { offsetTown, TOWN, townPavementContains, townPavementHeight, townPavements, townPlace, type TownPavement } from './TownLayout';
 
 export class ColliderIndex {
   private cells = new Map<number, Collider[]>();
@@ -96,6 +97,7 @@ export class World {
   private muhaAt!: Place & { col: Collider };
   /** Hospital arrival point and interior anchor. No permanent character at the door. */
   hospital!: { pos: THREE.Vector3; interior: Place };
+  private readonly receptionLight = new THREE.PointLight('#ffd4a4', 0, 17, 2);
   /** Timur's family home on the edge of Klyuchevsk: where the prologue's drive ends, өләсәй at the gate. */
   home!: { pos: THREE.Vector3; person: Person; s: number; grandpa?: Person };
   /** The cars and men across the forest road by the sawmill, out on the day of Muha's second chapter. */
@@ -168,6 +170,7 @@ export class World {
   private birchMat: THREE.MeshLambertMaterial | null = null;
   private bushMat: THREE.MeshLambertMaterial | null = null;
   private exclusions: { x: number; z: number; r: number }[] = [];
+  private townPaving!: ReturnType<typeof townPavements>;
   /** Stretches of road lined with private houses (villages, hamlets, town outskirts). */
   readonly hamlets: [number, number][] = [];
   /** Cows, horses, sheep, pigs and dogs. */
@@ -209,10 +212,9 @@ export class World {
     this.waterMat = new THREE.MeshLambertMaterial({ map: this.waterTex, color: 0x8fa0a8, emissive: 0x1a2428 });
     snowy(this.waterMat, 'ice');
 
-    const sf = ground.main.frame(22);
-    this.startPose = { x: sf.x + sf.rx * 1.7, z: sf.z + sf.rz * 1.7, yaw: Math.atan2(-sf.tx, -sf.tz) };
+    const parking = townPlace(ground.main, TOWN.post.parkingS, TOWN.post.parkingLat);
+    this.startPose = { x: parking.x, z: parking.z, yaw: parking.rot + Math.PI };
 
-    const r = mulberry32(1997);
     const b = new Bucket(PROP_CELL);
     const m = ground.marks;
     // known up front: terrain colouring and tree layout keep these yards clear
@@ -232,11 +234,14 @@ export class World {
     ground.railSupportAt = (x, z, terrainY, groundY, onLane) => this.rail.supportAt(x, z, terrainY, groundY, onLane);
     this.planStation();
     this.planHome();
-    this.planPostOffice();
+    this.planTown();
     this.buildRoads();
     this.buildTerrain();
     this.buildRiver(b);
-    this.buildTown(b, r);
+    this.buildTown(b, mulberry32(1997));
+    // Original world generator state after building Klyuchevsk. Village addresses in saved games
+    // must stay in place when the number of trees or props inside the town changes.
+    const r = mulberry32(3301300635);
     for (const [from, to, stop, sides] of villages) this.buildVillage(b, r, from, to, stop, sides);
     this.buildStops(b);
     this.buildHome(b, r);
@@ -1039,20 +1044,30 @@ export class World {
     g.addPad(cx + 0.5 * s, cz + 0.5 * c, rot, 13.6, 13.6, y, 12, Infinity, 'dirt');
   }
 
-  /**
-   * Level the post-office forecourt to the carriageway before the terrain mesh is built, the same
-   * way the filling station's apron is a pad the van drives on. Local +z of the building faces the road.
-   */
-  private planPostOffice(): void {
-    const g = this.ground;
-    const po = this.place(40, 3.5 + 14);
-    const c = Math.cos(po.rot), s = Math.sin(po.rot);
-    const lz = (POST_LOT.z0 + POST_LOT.z1) / 2;
-    const x = po.x + lz * s, z = po.z + lz * c;
-    const f = g.main.frame(40);
-    const edge = 3.5 - 0.15;
-    const roadY = g.height(f.x + f.rx * edge, f.z + f.rz * edge);
-    g.addPad(x, z, po.rot, POST_LOT.halfX, (POST_LOT.z1 - POST_LOT.z0) / 2, roadY, 6);
+  /** Grade the foundations and approaches before building the terrain or placing props. */
+  private planTown(): void {
+    const g = this.ground, { post, hospital } = TOWN;
+    const paving = this.townPaving = townPavements(g.main);
+    const po = townPlace(g.main, post.s, post.lat, 'outbound');
+    const hp = townPlace(g.main, hospital.turnS, -hospital.building);
+    const bus = townPlace(g.main, TOWN.bus.s, 12);
+    g.addPad(po.x, po.z, po.rot, 9, 6, townPavementHeight(paving.post, po.x, po.z), 7, Infinity, null);
+    g.addPad(hp.x, hp.z, hp.rot, 11, 7, townPavementHeight(paving.hospitalCourt, hp.x, hp.z), 12, Infinity, null);
+    g.addPad(bus.x, bus.z, bus.rot, 4, 11, townPavementHeight(paving.bus, bus.x, bus.z) + 0.08, 9, Infinity, null);
+    for (const { at, width, depth, grade } of Object.values(paving)) {
+      g.addPad(at.x, at.z, at.rot, width / 2, depth / 2, at.y, 12, Infinity, 'asphalt', grade);
+    }
+  }
+
+  private townDriveAt(x: number, z: number, margin = 0): boolean {
+    return !!this.townPaving && Object.values(this.townPaving).some(p => townPavementContains(p, x, z, margin));
+  }
+
+  private postBuilding(): Place {
+    const { s, lat } = TOWN.post;
+    const p = townPlace(this.ground.main, s, lat, 'outbound');
+    p.y = this.groundMin(p, 16, 10);
+    return p;
   }
 
   /**
@@ -1508,10 +1523,9 @@ export class World {
 
   private buildTown(b: Bucket, r: RNG): void {
     const cols: Collider[] = [];
-    const m = this.ground.marks;
+    const g = this.ground, m = g.marks;
     const half = 3.5;
-    const po = this.place(40, half + 14);
-    po.y = this.groundMin(po, 16, 10);
+    const po = this.postBuilding();
     postOffice(b, po, cols);
     // the steps stick out past the shell; stop the van at the porch, not inside it
     cols.push(boxCollider(po, 0, 5.8, 3.4, 1.6));
@@ -1520,7 +1534,7 @@ export class World {
     {
       const gy = (x: number, z: number) => this.ground.terrainAt(x, z);
       // the door itself: parking in the forecourt is a few metres from here
-      const door = localAt(po, 0, 6.4, gy);
+      const door = localAt(po, 0, TOWN.post.doorZ, gy);
       this.postDoor = new THREE.Vector3(door.x, door.y, door.z);
       // Zinaida stands on the porch, off the bays, but stays away until a mission calls her out
       const zp = localAt(po, 2.55, 5.35, gy);
@@ -1544,8 +1558,19 @@ export class World {
       this.setAway(kartatay, true);
     }
     this.exclusions.push({ x: po.x, z: po.z, r: 20 });
+    // The older residential end of the street continues past the post office.
+    const yards = mulberry32(63);
+    for (const [s, lat] of [[12, 17], [32, -18], [37, 19]]) {
+      const house = this.place(s, lat);
+      house.y = this.groundMin(house, 7, 8.6);
+      izba(b, house, yards, true, cols);
+      this.exclusions.push({ x: house.x, z: house.z, r: 7 });
+      const fence = this.place(s, Math.sign(lat) * 10.5);
+      boardFence(b, fence, 9, yards);
+      cols.push(boxCollider(fence, 0, 0, 9, 0.12));
+    }
     const blocks: Place[] = [];
-    for (const [s, lat] of [[100, -(half + 32)], [205, -(half + 34)], [175, half + 40]] as [number, number][]) {
+    for (const { s, lat } of TOWN.blocks) {
       const p = this.place(s, lat);
       p.y = this.groundMin(p, 60, 12) + 0.1;
       khrushchyovka(b, p, cols);
@@ -1554,13 +1579,13 @@ export class World {
     const gp = this.place(238, half + 22);
     gp.y = this.groundMin(gp, 24, 6);
     const garageH = garages(b, gp, 7, r, cols);
-    const sp = this.place(70, -(half + 13));
+    const sp = this.place(TOWN.shop.s, TOWN.shop.lat);
     sp.y = this.groundMin(sp, 10, 8);
     shop(b, sp, cols);
     {
-      // Muha by the shop, smoking beside his 2109. Lamps on this side stand at s = 6, 44, 82…
-      // The old saloon's nose sat in the one at 82, so the nine is parked short of it.
-      const cp = this.place(78, -(half + 2.6), false);
+      // Leave the shop's approach open alongside the parked 2109.
+      const cp = this.place(TOWN.shop.s + 2, 12.4, false);
+      cp.y = g.height(cp.x, cp.z) + 0.045;
       const car = buildDevyatka();
       if (car.lights) car.lights.visible = false;
       car.group.position.set(cp.x, cp.y + 0.02, cp.z);
@@ -1571,7 +1596,7 @@ export class World {
       this.colliders.dynamic.push(carCol);
       this.muhaCar = { group: car.group, col: carCol };
       const muha = new Muha();
-      const mp = this.place(76.5, -(half + 4.4));
+      const mp = this.place(TOWN.shop.muhaS, 15.8);
       muha.group.position.set(mp.x, mp.y, mp.z);
       muha.group.rotation.y = mp.rot;
       this.group.add(muha.group);
@@ -1581,48 +1606,85 @@ export class World {
       this.colliders.dynamic.push(muhaCol);
       this.muhaAt = { x: mp.x, y: mp.y, z: mp.z, rot: mp.rot, col: muhaCol };
     }
-    {
-      // District hospital: staff work inside; the roadside point is only for patient drop-off.
-      const hp = this.place(26, -(half + 19));
-      hp.y = this.groundMin(hp, 18, 11);
-      b.add('plaster', boxGeo(18, 7.4, 11, 2), T(hp, 0, 3.5, 0), '#ebe7de');
-      b.add('flat', boxGeo(18.6, 0.35, 11.6), T(hp, 0, 7.3, 0), '#6a6a66');
-      for (const fy of [1.6, 4.9]) for (const fx of [-7, -4.2, -1.4, 4.2, 7]) b.add('flat', boxGeo(1.3, 1.4, 0.06), T(hp, fx, fy, 5.53), '#3a4a5a');
-      b.add('flat', boxGeo(2.2, 2.4, 0.08), T(hp, 1.4, 1.2, 5.54), '#5a6a74');
-      b.add('flat', boxGeo(3.2, 0.12, 1.6), T(hp, 1.4, 2.6, 6.2), '#b8b4aa');
-      const sign = paint(192, 48, (c, w, h2) => {
-        c.fillStyle = '#f2f0ea'; c.fillRect(0, 0, w, h2);
-        c.fillStyle = '#c4281e'; c.fillRect(14, 12, 24, 8); c.fillRect(22, 4, 8, 24);
-        c.fillStyle = '#1f2a3a'; c.font = 'bold 20px "PT Sans Narrow", "Arial Narrow", sans-serif'; c.textBaseline = 'middle';
-        c.fillText('РАЙБОЛЬНИЦА', 50, h2 / 2 + 1, w - 58);
-      }, { repeat: false });
-      b.add(this.signMat(sign), planeGeo(4.6, 1.15), T(hp, 1.4, 3.4, 5.6));
-      cols.push(boxCollider(hp, 0, 0, 18, 11));
-      this.exclusions.push({ x: hp.x, z: hp.z, r: 15 });
-      const np = this.place(26, -(half + 3.2));
-      this.hospital = { pos: new THREE.Vector3(np.x, np.y, np.z), interior: hp };
-    }
-    const bs = this.place(125, half + 3.6);
+    this.buildHospital(b, cols);
+    const bs = this.place(TOWN.bus.s, TOWN.bus.lat);
     busStop(b, bs, cols);
     const bsSign = this.signMat(busSignTex());
-    signPost(b, this.place(131, half + 1.4, false, Math.PI), bsSign, 0.6, 0.6, 2.4, 1);
+    const busSign = this.place(TOWN.bus.s + 4, TOWN.bus.lat - 0.8, false, Math.PI);
+    signPost(b, busSign, bsSign, 0.6, 0.6, 2.4, 1);
+    cols.push(boxCollider(busSign, 0, 0, 0.14, 0.14));
+    const bp = this.place(TOWN.bus.s, 7.9, false);
+    bp.y = g.height(bp.x, bp.z) + 0.045;
+    const paz = this.parked(b, buildVehicle('paz', 'white-blue', 12), bp);
+    cols.push(boxCollider(bp, 0, 0, paz.width, paz.length));
+    this.buildTownLife(b, r, cols, blocks, gp, garageH);
     for (let s = 6; s < m.town; s += 38) {
       for (const side of [-1, 1]) {
-        const p = this.place(s + (side > 0 ? 19 : 0), side * (half + 2.2), false, side > 0 ? -Math.PI / 2 : Math.PI / 2);
+        const ds = s + (side > 0 ? 19 : 0);
+        if (ds >= m.town) continue;
+        const p = this.place(ds, side * (half + 2.2), false, side > 0 ? -Math.PI / 2 : Math.PI / 2);
+        if (this.townDriveAt(p.x, p.z, 1.4) || (side < 0 && Math.abs(ds - TOWN.hospital.signS) < 3)) continue;
         streetLamp(b, p);
         cols.push({ x: p.x, z: p.z, r: 0.25, hw: 0, hd: 0, rot: 0, box: false });
       }
     }
-    this.buildTownLife(b, r, cols, blocks, gp, garageH);
     for (let s = 10; s < m.town - 10; s += 13 + r() * 6) {
       for (const side of [-1, 1]) {
         if (r() < 0.3) continue;
+        if (side > 0 && s > TOWN.post.s - 8 && s < TOWN.bus.s + 13) continue;
         const p = this.place(s, side * (half + 5 + r() * 1.5));
         if (this.exclusions.some((e) => Math.hypot(e.x - p.x, e.z - p.z) < e.r)) continue;
         this.addTree('birch', p.x, p.z, rand(r, 10, 14), r);
       }
     }
     cols.forEach((c) => this.colliders.add(c));
+  }
+
+  private buildHospital(b: Bucket, cols: Collider[]): void {
+    const g = this.ground, h = TOWN.hospital;
+    const hp = this.place(h.turnS, -h.building);
+    hp.y = townPavementHeight(this.townPaving.hospitalCourt, hp.x, hp.z);
+    const sign = this.signMat(blueSign(['ПРИЁМНОЕ ОТДЕЛЕНИЕ'], 256, 32));
+    districtHospital(b, hp, h.receptionX, sign, cols);
+    const walk = localAt(hp, h.receptionX, 6.75, (x, z) => g.terrainAt(x, z));
+    this.drape(b, walk, 3.4, 2.5, 'concrete', '#ccc6b9', 0.09);
+    const fixture = offsetTown(hp, h.receptionX, 6.75);
+    this.receptionLight.position.set(fixture.x, fixture.y + 2.5, fixture.z);
+    this.receptionLight.visible = false;
+    this.group.add(this.receptionLight);
+    this.exclusions.push({ x: hp.x, z: hp.z, r: 15 });
+
+    const drop = offsetTown(townPlace(g.main, h.turnS, -h.drop, 'side'), -h.receptionX, 0);
+    this.hospital = { pos: new THREE.Vector3(drop.x, g.height(drop.x, drop.z), drop.z), interior: hp };
+    const gate = this.place(h.turnS, -h.gate, true, Math.PI);
+    const gy = (x: number, z: number) => g.terrainAt(x, z);
+    const railing = (p: Place, width: number) => {
+      for (const y of [0.35, 1.25]) b.add('flat', boxGeo(width, 0.06, 0.07), T(p, 0, y, 0), '#596960');
+      for (let x = -width / 2; x <= width / 2; x += 0.25) b.add('flat', boxGeo(0.04, 1.2, 0.04), T(p, x, 0.8, 0), '#596960');
+      cols.push(boxCollider(p, 0, 0, width, 0.12));
+    };
+    for (const side of [-1, 1]) {
+      const pillar = localAt(gate, side * 5.55, 0, gy);
+      b.add('brickWhite', boxGeo(0.65, 2.05, 0.65), T(pillar, 0, 1, 0));
+      b.add('concrete', boxGeo(0.77, 0.12, 0.77), T(pillar, 0, 2.08, 0), '#aaa69c');
+      cols.push(boxCollider(pillar, 0, 0, 0.65, 0.65));
+      // Both leaves stand open along the verges. The vehicle clearance between them is 10 m.
+      railing(localAt(gate, side * 5.55, 2.8, gy, Math.PI / 2), 5);
+      railing(localAt(gate, side * 7.05, 0, gy), 2.4);
+    }
+    // Keep the pedestrian verge and both driveways clear of the sign's posts.
+    const turnSign = this.place(h.signS, -9.6, false);
+    const arrow = paint(256, 48, (c, w, h) => {
+      c.fillStyle = '#eceae1'; c.fillRect(0, 0, w, h);
+      c.strokeStyle = '#292a26'; c.lineWidth = 2; c.strokeRect(3, 3, w - 6, h - 6);
+      c.fillStyle = '#22231f'; c.font = 'bold 26px "PT Sans Narrow", "Arial Narrow", sans-serif';
+      c.textBaseline = 'middle'; c.fillText('Районная больница', 10, h / 2 + 1, 198);
+      c.fillRect(219, 22, 18, 4);
+      c.beginPath(); c.moveTo(236, 15); c.lineTo(247, 24); c.lineTo(236, 33); c.fill();
+    }, { repeat: false });
+    const width = 3.4;
+    signPost(b, turnSign, this.signMat(arrow), width, 0.64, 2.25, 2);
+    for (const dx of [-width * 0.35, width * 0.35]) cols.push(boxCollider(turnSign, dx, -0.04, 0.14, 0.14));
   }
 
   /**
@@ -1661,60 +1723,48 @@ export class World {
     return car;
   }
 
-  /** Road-distance span of the post-office forecourt, so the pavement can stop either side of the mouth. */
-  private postLotSpan(): [number, number] {
-    const g = this.ground, po = this.place(40, 3.5 + 14);
-    const gy = (x: number, z: number) => g.terrainAt(x, z);
-    let lo = Infinity, hi = -Infinity;
-    for (const lx of [-POST_LOT.halfX, POST_LOT.halfX]) for (const lz of [POST_LOT.z0, POST_LOT.z1]) {
-      const q = localAt(po, lx, lz, gy);
-      const s = g.main.nearestS(q.x, q.z);
-      lo = Math.min(lo, s); hi = Math.max(hi, s);
+  private buildTownPaving(b: Bucket, cols: Collider[], pave: string, drive: string): void {
+    const g = this.ground, road = g.main, { post, bus, square } = TOWN;
+    const { post: pocket, hospitalCourt } = this.townPaving;
+    for (const pad of Object.values(this.townPaving)) {
+      const geo = new THREE.PlaneGeometry(pad.width, pad.depth);
+      geo.rotateX(-Math.PI / 2);
+      const pos = geo.attributes.position, uv = geo.attributes.uv;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), z = pos.getZ(i), q = offsetTown(pad.at, x, z);
+        pos.setXYZ(i, q.x, pad.at.y + pad.grade.x * x + pad.grade.z * z + 0.045, q.z);
+        uv.setXY(i, x / 4, z / 4);
+      }
+      geo.computeVertexNormals();
+      b.add('asphalt', geo, undefined, drive);
     }
-    return [lo - 0.6, hi + 0.6];
-  }
+    const line = (pad: TownPavement, x: number, z: number, w: number, d: number) => {
+      const p = offsetTown(pad.at, x, z);
+      b.add('flat', boxGeo(w, 0.014, d), T(p, 0, pad.grade.x * x + pad.grade.z * z + 0.065, 0,
+        -Math.atan(pad.grade.z), 0, Math.atan(pad.grade.x)), '#dedbd0');
+    };
+    const stall = post.parkingLat - pocket.lateral;
+    for (const x of [-1.55, 1.55]) line(pocket, x, stall, 0.09, 5.7);
+    line(pocket, 0, stall + 2.85, 3.1, 0.09);
+    // The drop-off box is close to the reception doors. The rest of the court is free to turn in.
+    const dropX = -TOWN.hospital.receptionX, dropZ = TOWN.hospital.drop - hospitalCourt.lateral;
+    for (const x of [dropX - 1.55, dropX + 1.55]) line(hospitalCourt, x, dropZ, 0.09, 5.7);
+    line(hospitalCourt, dropX, dropZ + 2.85, 3.1, 0.09);
 
-  /**
-   * Asphalt apron in front of the post office, open onto the street across its whole width.
-   * Same surface as the yard drives (asphalt, the pale drive tint) and the same kerb and bay
-   * paint as the filling station. Four nose-in bays; the outer left one keeps a Zhiguli, the
-   * three by the door are free. A concrete path, like the other door paths, runs to the steps.
-   */
-  private buildPostOfficeYard(b: Bucket, cols: Collider[], pave: string, drive: string): void {
-    const g = this.ground, po = this.place(40, 3.5 + 14);
-    const gy = (x: number, z: number) => g.terrainAt(x, z);
-    const at = (lx: number, lz: number, turn = 0) => localAt(po, lx, lz, gy, turn);
-    const { halfX, apronZ0, z1 } = POST_LOT;
-    // a slab, not a sheet: the road's grass shoulder is a mesh of its own and would otherwise
-    // lie across the mouth. Top sits a few centimetres over that shoulder and the carriageway edge.
-    const apron = at(0, (apronZ0 + z1) / 2);
-    b.add('asphalt', boxGeo(halfX * 2, 0.22, z1 - apronZ0, 4), T(apron, 0, -0.04, 0), drive);
-    // the path up the middle, over the asphalt, meeting the steps
-    const wz0 = 6.55, wz1 = 14.1;
-    const walk = at(0, (wz0 + wz1) / 2);
-    b.add('concrete', boxGeo(3.2, 0.06, wz1 - wz0, 2), T(walk, 0, 0.08, 0), pave);
-    const line = (lx: number, lz: number, w: number, d: number) => {
-      b.add('flat', boxGeo(w, 0.02, d), T(at(lx, lz), 0, 0.1, 0), '#e8e4d0');
-    };
-    const kerb = (lx: number, lz: number, w: number, d: number) => {
-      b.add('concrete', boxGeo(w, 0.16, d), T(at(lx, lz), 0, 0.16, 0), '#b4b0a6');
-    };
-    const zHead = 6.95, zTail = 11.85, depth = zTail - zHead, bayW = 2.6;
-    for (const cx of [-7.55, -4.55, 4.55, 7.55]) {
-      line(cx - bayW / 2, (zHead + zTail) / 2, 0.1, depth);
-      line(cx + bayW / 2, (zHead + zTail) / 2, 0.1, depth);
-      line(cx, zHead, bayW, 0.1);
+    // The forecourt of the House of Culture remains pedestrian, with a path round the parking pocket.
+    this.strip(b, road, square.from, square.to, 8.2, 26.5, 'concrete', '#c8c4b8');
+    this.strip(b, road, 68.9, 69.8, 19.3, post.pocketEnd + 0.2, 'concrete', pave);
+    this.strip(b, road, 68.9, square.from, post.pocketEnd + 0.2, 26.5, 'concrete', pave);
+    this.strip(b, road, square.to, bus.s - 8, 14.9, 16.6, 'concrete', pave);
+    this.strip(b, road, bus.s - 11, bus.s + 13, 10.2, 14.9, 'concrete', pave);
+    const po = this.postBuilding();
+    const walk = localAt(po, 0, 7.6, (x, z) => g.terrainAt(x, z));
+    this.drape(b, walk, 3.4, 2.5, 'concrete', pave, 0.1);
+    for (const lat of [11.5, 16.7, 21.9, 24.2]) {
+      const p = this.place(square.from + 1, lat);
+      b.add('concrete', boxGeo(0.3, 0.55, 0.3), T(p, 0, 0.26, 0), '#aaa79d');
+      cols.push(boxCollider(p, 0, 0, 0.3, 0.3));
     }
-    const kz0 = zHead, kz1 = z1 - 0.35;
-    kerb(-halfX - 0.12, (kz0 + kz1) / 2, 0.22, kz1 - kz0);
-    kerb(halfX + 0.12, (kz0 + kz1) / 2, 0.22, kz1 - kz0);
-    // one car in the outer bay, nose to the building, so the stalls by the door stay open
-    const stall = at(-7.55, (zHead + zTail) / 2, Math.PI);
-    stall.y += 0.06;
-    const car = this.parked(b, buildSoviet('vaz2106', 'blue'), stall);
-    cols.push(boxCollider(stall, 0, 0, car.width, car.length));
-    const mid = at(0, (apronZ0 + z1) / 2);
-    this.exclusions.push({ x: mid.x, z: mid.z, r: 11 });
   }
 
   /**
@@ -1737,21 +1787,25 @@ export class World {
     const tree = (kind: TreeKind, p: { x: number; z: number }, h: number) => this.addTree(kind, p.x, p.z, h, r, true);
     const seat = (at: Place, who: 'babka' | 'man') => this.townSeats.push({ at, who });
 
-    // ---- pavements both sides of the main street, broken on the post-office side for the forecourt
-    // concrete slabs, lighter than the road (the asphalt texture would read as more roadway)
+    // The pavement stops at each driveway, leaving a flush crossing for pedestrians and wheels.
     const PAVE = '#bcb8b0', DRIVE = '#d4d0c8';
-    const [lot0, lot1] = this.postLotSpan();
+    this.buildTownPaving(b, cols, PAVE, DRIVE);
     for (const side of [-1, 1]) {
-      const lat0 = side * (half + 2.7), lat1 = side * (half + 4.7);
-      if (side < 0) this.strip(b, g.main, 0, m.town, lat0, lat1, 'concrete', PAVE);
-      else {
-        this.strip(b, g.main, 0, lot0, lat0, lat1, 'concrete', PAVE);
-        this.strip(b, g.main, lot1, m.town, lat0, lat1, 'concrete', PAVE);
+      const mouths = side < 0 ? [this.townPaving.hospitalLane]
+        : [this.townPaving.post, this.townPaving.shop, this.townPaving.bus];
+      const ranges = mouths.map(pad => {
+        const ends = [-1, 1].map(dir => {
+          const q = offsetTown(pad.at, dir * pad.width / 2, -pad.depth / 2);
+          return g.main.nearestS(q.x, q.z);
+        });
+        return [Math.min(...ends) - 0.6, Math.max(...ends) + 0.6];
+      });
+      let from = 0;
+      for (const [start, end] of [...ranges, [m.town, m.town]]) {
+        this.strip(b, g.main, from, start, side * (half + 2.7), side * (half + 4.7), 'concrete', PAVE);
+        from = end;
       }
     }
-    this.buildPostOfficeYard(b, cols, PAVE, DRIVE);
-    this.strip(b, g.main, 26.2, 28.6, -(half + 4.6), -(half + 13.6), 'concrete', PAVE);
-    this.strip(b, g.main, 65.9, 68.9, -(half + 4.6), -(half + 9.1), 'concrete', PAVE);
 
     // ---- the panel blocks and their yards
     const carpet = tex(64, 48, (c, w, h) => {
@@ -1812,7 +1866,7 @@ export class World {
 
     // ---- the House of Culture on its square, Lenin before it
     {
-      const dk = this.place(85, half + 30);
+      const dk = this.place(TOWN.square.s, TOWN.square.lat);
       dk.y = this.groundMin(dk, 26, 16);
       const name = tex(256, 32, (c, w, h) => {
         c.fillStyle = '#f2eee2'; c.fillRect(0, 0, w, h);
@@ -1830,21 +1884,20 @@ export class World {
         c.fillStyle = '#3a6a3a'; c.fillText('вход 2000 р.', w / 2, 86, w - 4);
       });
       houseOfCulture(b, dk, name, poster, cols);
-      const sq = 33.5 - (half + 4.4) - 7;
-      this.drape(b, loc(dk, 0, 7 + sq / 2), 27, sq, 'concrete', '#c8c4b8');
+      this.drape(b, loc(dk, 0, 9), 25, 4, 'concrete', '#c8c4b8');
       this.exclusions.push({ x: dk.x, z: dk.z, r: 22 }, { ...loc(dk, 0, 16), r: 14 });
-      lenin(b, loc(dk, 0, 18), cols);
+      lenin(b, loc(dk, 0, 15), cols);
       for (const x of [-7.5, 7.5]) porchBench(b, loc(dk, x, 17.5), cols);
       for (const x of [-11, 11]) tree('spruce', loc(dk, x, 11), rand(r, 9, 12));
-      for (const [x, z] of [[-2.2, 20.4], [2.2, 20.4], [-2.2, 15.6], [2.2, 15.6]]) tree('bush', loc(dk, x, z), 1.3);
+      for (const [x, z] of [[-2.4, 18.2], [2.4, 18.2], [-2.4, 13.5], [2.4, 13.5]]) tree('bush', loc(dk, x, z), 1.3);
     }
 
     // ---- the war memorial on the left, between the blocks
     {
-      const op = this.place(152, -(half + 13));
+      const op = this.place(205, -(half + 13));
       this.drape(b, op, 9, 9, 'concrete', '#c8c4b8');
       obelisk(b, op, cols);
-      this.strip(b, g.main, 150.6, 153.4, -(half + 4.6), -(half + 8.6), 'concrete', '#c8c4b8');
+      this.strip(b, g.main, 203.6, 206.4, -(half + 4.6), -(half + 8.6), 'concrete', '#c8c4b8');
       for (const x of [-4, 4]) tree('spruce', loc(op, x, -2.5), rand(r, 8, 11));
       this.exclusions.push({ x: op.x, z: op.z, r: 9 });
     }
@@ -1877,8 +1930,8 @@ export class World {
         c.fillStyle = 'rgba(255,255,255,0.85)'; c.fillRect(w - 26, 2, 24, 9);
         c.fillStyle = '#c82a20'; c.font = `bold 8px ${NARROW}`; c.fillText('Сникерс', w - 25, 9);
       });
-      kiosk(b, this.place(113, half + 6.6), k24, goods, '#8a9aa8', cols);
-      kiosk(b, this.place(138, half + 6.6), kBeer, goods, '#a88a6a', cols);
+      kiosk(b, this.place(TOWN.bus.s - 6, 16), k24, goods, '#8a9aa8', cols);
+      kiosk(b, this.place(TOWN.bus.s + 9, 15.9), kBeer, goods, '#a88a6a', cols);
       const notes = tex(64, 40, (c, w, h) => {
         c.fillStyle = '#6a5a48'; c.fillRect(0, 0, w, h);
         const papers: [number, number, number, number][] = [[2, 2, 18, 14], [22, 3, 16, 12], [40, 2, 22, 16], [3, 20, 14, 17], [19, 18, 20, 18], [42, 21, 19, 16]];
@@ -1890,17 +1943,17 @@ export class World {
         });
         c.fillStyle = '#c82a20'; c.fillRect(41, 3, 20, 3);
       });
-      noticeBoard(b, this.place(118.6, half + 5.6), notes, cols);
+      noticeBoard(b, this.place(TOWN.bus.s - 9, 13.3), notes, cols);
       // the seed seller on her crate behind the stop's sign: a sack open beside her, the glass measure on top
-      const ss = this.place(133.6, half + 5.4);
+      const ss = this.place(TOWN.bus.s + 4.2, 13.2);
       b.add('boards', boxGeo(0.5, 0.42, 0.4), T(ss, 0, 0.21, 0), '#9a7a52');
       b.add('flat', new THREE.CylinderGeometry(0.2, 0.24, 0.45, 7), T(ss, 0.55, 0.22, 0.15), '#c8b890');
       b.add('flat', new THREE.CylinderGeometry(0.19, 0.19, 0.04, 7), T(ss, 0.55, 0.45, 0.15), '#2a2622');
       b.add('flat', new THREE.CylinderGeometry(0.04, 0.035, 0.1, 6), T(ss, 0.55, 0.52, 0.15), '#b8c8c8');
       cols.push({ x: ss.x, z: ss.z, r: 0.5, hw: 0, hd: 0, rot: 0, box: false });
       seat(ss, 'babka');
-      payphone(b, this.place(54, half + 5.1), cols);
-      perchedPigeons(b, this.place(125, half + 3.6), -1.8, 1.8, 2.75, -0.2, r);
+      payphone(b, this.place(71.5, 26.4), cols);
+      perchedPigeons(b, this.place(TOWN.bus.s, TOWN.bus.lat), -1.8, 1.8, 2.75, -0.2, r);
     }
 
     // ---- the kvass barrel, out from May to August
@@ -1910,7 +1963,7 @@ export class World {
         c.fillStyle = '#8a2a1a'; c.font = `bold 16px ${NARROW}`; c.textAlign = 'center'; c.textBaseline = 'middle';
         c.fillText('КВАС', w / 2, h / 2 + 1, w - 4);
       }, { repeat: false });
-      const kp = this.place(50, -(half + 6.8));
+      const kp = this.place(94, 11.3);
       this.kvass = kvassBarrel(kv);
       this.kvass.position.set(kp.x, kp.y, kp.z);
       this.kvass.rotation.y = kp.rot;
@@ -2384,6 +2437,7 @@ export class World {
 
   private addTree(kind: TreeKind, x: number, z: number, h: number, r: RNG, force = false): void {
     if (this.rail && this.rail.dist(x, z) < (kind === 'reeds' || kind === 'bush' ? 5 : 9)) return;
+    if (this.townDriveAt(x, z, 2)) return;
     if (!force && this.exclusions.some((e) => Math.abs(e.x - x) < e.r && Math.abs(e.z - z) < e.r && Math.hypot(e.x - x, e.z - z) < e.r)) return;
     const aspect = kind === 'spruce' ? 0.46 : kind === 'bush' ? 1.1 : kind === 'reeds' ? 0.9 : 0.52;
     const y = this.ground.terrainAt(x, z) - 0.25;
@@ -2876,6 +2930,8 @@ export class World {
     this.wetNow = wet;
     this.darkNow = darkness;
     for (const { m, k } of this.litMats) m.emissiveIntensity = glow * k;
+    this.receptionLight.visible = glow > 0;
+    this.receptionLight.intensity = 34 * glow;
     const w = lerp(1, 0.62, clamp(wet, 0, 1));
     for (const m of this.wetMats) m.color.setScalar(w);
     // muddy water mirroring a grey sky; sheets rise in the rain and sink as roads dry
@@ -3009,11 +3065,6 @@ const CELL = 240;
  */
 const PROP_CELL = 480;
 const PAVEMENT_LIFT = 0.07;
-/**
- * Post-office forecourt in the building frame (+z toward the road). The pad (z0…z1) levels
- * the ground up to the wall; the visible apron starts past the steps (apronZ0) and runs onto the carriageway.
- */
-const POST_LOT = { halfX: 9.5, z0: 5.15, apronZ0: 6.7, z1: 15.6 };
 /** Beyond this, metres, people are not drawn or animated: past the thickest fog's far end, a few pixels at most. */
 const PEOPLE_FAR = 420;
 /** Ambient townsfolk (sitters, loiterers) are not drawn past this. */

@@ -19,6 +19,20 @@ export function localAt(p: Place, lx: number, lz: number, ground: (x: number, z:
   return { x, y: ground(x, z), z, rot: p.rot + turn };
 }
 
+export function districtHospital(b: Bucket, p: Place, doorX: number, sign: string, cols: Collider[]): void {
+  b.add('plaster', boxGeo(18, 7.4, 11, 2), T(p, 0, 3.5, 0), '#ebe7de');
+  b.add('flat', boxGeo(18.6, 0.35, 11.6), T(p, 0, 7.3, 0), '#6a6a66');
+  for (const y of [1.6, 4.9]) {
+    for (const x of [-7, -4.2, -1.4, 4.2, 7]) b.add('bigWinLit', planeGeo(1.3, 1.4), T(p, x, y, 5.53));
+  }
+  b.add('flat', boxGeo(2.2, 2.4, 0.08), T(p, doorX, 1.2, 5.54), '#5a6a74');
+  b.add('bigWinLit', planeGeo(1.7, 0.64), T(p, doorX, 1.65, 5.59));
+  b.add('concrete', boxGeo(3.4, 0.17, 1.8), T(p, doorX, 2.75, 6.25), '#b8b4aa');
+  b.add('lamp', boxGeo(0.45, 0.12, 0.24), T(p, doorX, 2.61, 6.42));
+  b.add(sign, planeGeo(5.4, 0.73), T(p, doorX, 3.35, 5.6));
+  cols.push(boxCollider(p, 0, 0, 18, 11));
+}
+
 const PASTEL = ['#9fb6c8', '#a8c094', '#d6c48e', '#c8a090', '#b8b4ac', '#86a0b8'];
 const WASH = ['#f0ece4', '#e8d8a8', '#9ab8d8', '#d88a7a', '#8ab08a', '#e8e4f0', '#c84a3a', '#4a6a9a'];
 

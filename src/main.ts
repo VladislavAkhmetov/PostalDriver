@@ -5,6 +5,7 @@ import { clamp, damp } from './core/math';
 import { Input, Action } from './core/Input';
 import { Ground } from './world/Ground';
 import { World } from './world/World';
+import { TOWN } from './world/TownLayout';
 import { Atmosphere, WINTER } from './world/Atmosphere';
 import { H0, Vehicle } from './vehicle/Vehicle';
 import { Cabin, EYE, EYE_PITCH, HotspotId } from './vehicle/Cabin';
@@ -868,7 +869,7 @@ async function boot(): Promise<void> {
         ui.choice(who, line, ['Поехали — до почты своим ходом', 'Сразу к почте'], (i) => {
           if (!morning) return;
           if (i === 1) { reset(); vehicle.handbrake = true; atPostDoor(); return; }
-          ui.hint('morning', 'Почта — в Ключевске: по улице и лесом до трассы, там направо — мимо поста ГАИ, в посёлок. Заезжай на стоянку у дверей и затяни ручник — там путевой лист.', 'Пробел');
+          ui.hint('morning', 'По улице и лесом до трассы, там направо, мимо поста ГАИ до площади с Домом культуры. Почта на углу слева. Встань в кармане у крыльца и затяни ручник.', 'Пробел');
         });
       };
       const mc = morningCase(day, profile.cases);
@@ -906,20 +907,20 @@ async function boot(): Promise<void> {
       }
     });
   };
-  /** The drive to the district hospital, across from the post office: in at the door, then on to the post. */
+  /** At reception, hand the patient over and resume the morning drive. */
   const birthUpdate = (dt: number) => {
     const b = birth!, R = b.mc.ride!;
     b.t += dt; b.cool -= dt;
     if (!b.hurried && b.t > 140) { b.hurried = true; ui.dialogue('Зульфия', R.hurry, null); }
     const h = world.hospital.pos;
-    if (Math.hypot(h.x - vehicle.x, h.z - vehicle.z) < 26 && Math.abs(vehicle.speedKmh) < 2) {
+    if (Math.hypot(h.x - vehicle.x, h.z - vehicle.z) < 12 && Math.abs(vehicle.speedKmh) < 2) {
       birth = null;
       ui.clearHint('birth');
       if (!receiveAtHospital(R.arrive[0], R.arrive[1])) ui.dialogue(R.arrive[0], R.arrive[1], null);
       audio.chime();
       // a smooth ride is remembered (the bumps are counted)
       morningExtra = [R.label, R.money, Math.max(2, R.trust - Math.floor(b.bumps / 2))];
-      setTimeout(() => ui.hint('morning', 'Теперь — к почте, через дорогу. Заезжай на стоянку у дверей и затяни ручник.', 'Пробел'), 3000);
+      setTimeout(() => ui.hint('morning', 'Вернись на главную, поверни направо к площади. Почта слева, за Домом культуры. Встань в кармане у крыльца и затяни ручник.', 'Пробел'), 3000);
     }
   };
   /**
@@ -1083,15 +1084,22 @@ async function boot(): Promise<void> {
       const places: [string, string][] = [['start', 'Ключевск'], ['junction', 'Развилка'], ['sosnovka', 'Сосновка'], ['bridge', 'Мост через Серебрянку'], ['zarechye', 'Заречье']];
       for (const d of ground.detours) places.push([`d:${d.road.id}`, d.name[0].toUpperCase() + d.name.slice(1)]);
       ui.setSandbox(true, places);
+      const townApproach = () => {
+        const f = ground.main.frame(TOWN.approachS);
+        vehicle.place(f.x - f.rx * 1.65, f.z - f.rz * 1.65, Math.atan2(f.tx, f.tz), ground);
+      };
+      townApproach();
       ui.onTeleport = (id) => {
+        if (id === 'start') { townApproach(); ui.toast('Перенесло на место'); return; }
         const m2 = ground.marks;
         let road = ground.main;
-        let sPos = 22;
+        let sPos: number;
         if (id === 'junction') sPos = m2.junction - 10;
         else if (id === 'sosnovka') sPos = m2.sosStop - 20;
         else if (id === 'bridge') sPos = m2.bridge - 40;
         else if (id === 'zarechye') sPos = m2.zarStart + 10;
         else if (id.startsWith('d:')) { road = ground.detours.find((d) => `d:${d.road.id}` === id)!.road; sPos = 30; }
+        else return;
         const f = road.frame(sPos);
         vehicle.place(f.x + f.rx * 1.2, f.z + f.rz * 1.2, Math.atan2(-f.tx, -f.tz), ground);
         ui.toast('Перенесло на место');
@@ -1538,7 +1546,7 @@ async function boot(): Promise<void> {
       if (!sandbox && !narrative.active && !ui.paused) aliaRide?.update(dt, vehicle);
       if (eveningReturn && !aliaRide?.riding && !aliaRide?.busy && vehicle.handbrake && Math.abs(vehicle.speedKmh) < 1 && Math.hypot(vehicle.x-world.homePose.x,vehicle.z-world.homePose.z)<18) finishEvening();
       bees.update(dt, beeLevel);
-      if (morning && !birth && !aliaRide?.riding && !aliaRide?.busy && !ui.boardOpen && (!first || first.atDoor) && vehicle.handbrake && Math.abs(vehicle.speedKmh) < 1 && Math.hypot(world.postDoor.x - vehicle.x, world.postDoor.z - vehicle.z) < (first ? 22 : 16)) atPostDoor();
+      if (morning && !birth && !aliaRide?.riding && !aliaRide?.busy && !ui.boardOpen && (!first || first.atDoor) && vehicle.handbrake && Math.abs(vehicle.speedKmh) < 1 && Math.hypot(world.postDoor.x - vehicle.x, world.postDoor.z - vehicle.z) < TOWN.post.arrivalRadius) atPostDoor();
       // the autosave on the road, every so often
       saveT -= dt;
       if (saveT < 0) { saveT = 20; checkpoint(); }
@@ -1559,10 +1567,19 @@ async function boot(): Promise<void> {
         const next = mission.nextStop;
         const len = ground.main.length;
         const sv = ground.main.nearestS(vehicle.x, vehicle.z);
-        const homeHit = eveningReturn ? ground.nearestRoad(vehicle.x,vehicle.z,40) : null;
-        const homeLeft = homeHit?.sample.road === ground.homeRoad ? ground.homeRoad.length-homeHit.s : Math.abs(sv-ground.marks.home)+ground.homeRoad.length;
+        const localRoad = morning || eveningReturn ? ground.nearestRoad(vehicle.x, vehicle.z, 40) : null;
+        const onHomeRoad = localRoad?.sample.road === ground.homeRoad;
+        const homeLeft = onHomeRoad ? ground.homeRoad.length - localRoad.s : Math.abs(sv - ground.marks.home) + ground.homeRoad.length;
+        const morningTarget = birth ? world.hospital.pos : world.postDoor;
+        const townLeft = Math.hypot(vehicle.x - morningTarget.x, vehicle.z - morningTarget.z);
+        const turnS = birth ? TOWN.hospital.turnS : TOWN.post.parkingS;
+        const fromTurn = birth ? TOWN.hospital.drop : TOWN.post.parkingLat;
+        let morningLeft = townLeft;
+        if (onHomeRoad) morningLeft = localRoad.s + ground.marks.home - turnS + fromTurn;
+        else if (localRoad?.sample.road === ground.main && Math.abs(localRoad.lat) < 3.5) morningLeft = Math.abs(sv - turnS) + fromTurn;
         ui.setRoute({
-          next: eveningReturn ? 'дома в Урманлы' : morning ? (departure ? 'почты, с картатаем' : 'почты, за путевым листом') : next?.name ?? null, dist: eveningReturn ? Math.max(0,homeLeft) : morning ? Math.max(0, mission.routeS - 40) : next ? next.s - mission.routeS : 0, progress: mission.routeS / len,
+          next: eveningReturn ? 'дома в Урманлы' : morning ? (birth ? 'приёмного отделения' : departure ? 'почты, с картатаем' : 'почты, за путевым листом') : next?.name ?? null,
+          dist: eveningReturn ? Math.max(0,homeLeft) : morning ? morningLeft : next ? next.s - mission.routeS : 0, progress: mission.routeS / len,
           stops: mission.stops.map((st) => ({ at: st.s / len, done: st.done })),
           left: mission.dueLeft, urgent: mission.urgentLabel, cargo: mission.fragileAboard ? mission.cargo : null,
           kmh: vehicle.speedKmh, limit: (sv > m.town + 170 && sv < m.town + 490) || world.hamlets.some(([a, b]) => sv > a - 20 && sv < b + 20) ? 60 : null,

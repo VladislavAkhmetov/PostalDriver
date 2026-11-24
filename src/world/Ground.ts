@@ -690,22 +690,28 @@ export class Ground {
     }
   }
 
-  /** Level, paved ground (a filling station's forecourt): the terrain grid is flattened to it and the van drives on its top. */
-  readonly pads: { x: number; z: number; c: number; s: number; r: number; hw: number; hd: number; y: number; surface: Surface }[] = [];
+  /** Graded ground such as a forecourt. Paved pads also supply wheel support and grip. */
+  readonly pads: { x: number; z: number; c: number; s: number; r: number; hw: number; hd: number; y: number;
+    surface: Surface | null; grade: { x: number; z: number } }[] = [];
 
-  /** Level a rectangle of terrain to height y (local axes turned by rot, as `Place`), easing back to the hills beyond `blend` metres; nodes beyond local z = clipZ (the road side) are left alone. */
-  addPad(x: number, z: number, rot: number, hw: number, hd: number, y: number, blend = 14, clipZ = Infinity, surface: Surface = 'asphalt'): void {
+  /** Grade a terrain rectangle in its local frame and blend its edges back into the surrounding ground. */
+  addPad(x: number, z: number, rot: number, hw: number, hd: number, y: number, blend = 14, clipZ = Infinity,
+    surface: Surface | null = 'asphalt', grade = { x: 0, z: 0 }): void {
     const c = Math.cos(rot), s = Math.sin(rot);
-    this.pads.push({ x, z, c, s, r: Math.hypot(hw, hd), hw, hd, y, surface });
-    for (let iz = 0; iz < this.nz; iz++) {
-      for (let ix = 0; ix < this.nx; ix++) {
+    const r = Math.hypot(hw, hd);
+    this.pads.push({ x, z, c, s, r, hw, hd, y, surface, grade });
+    const ix0 = Math.max(0, Math.floor((x - r - blend - this.minX) / this.step));
+    const ix1 = Math.min(this.nx - 1, Math.ceil((x + r + blend - this.minX) / this.step));
+    const iz0 = Math.max(0, Math.floor((z - r - blend - this.minZ) / this.step));
+    const iz1 = Math.min(this.nz - 1, Math.ceil((z + r + blend - this.minZ) / this.step));
+    for (let iz = iz0; iz <= iz1; iz++) {
+      for (let ix = ix0; ix <= ix1; ix++) {
         const wx = this.minX + ix * this.step - x, wz = this.minZ + iz * this.step - z;
-        if (Math.abs(wx) > hw + blend + 20 && Math.abs(wz) > hd + blend + 20) continue;
         const lx = wx * c - wz * s, lz = wx * s + wz * c;
         const d = Math.hypot(Math.max(0, Math.abs(lx) - hw), Math.max(0, Math.abs(lz) - hd));
         if (d >= blend || lz > clipZ) continue;
         const i = iz * this.nx + ix;
-        this.heights[i] = lerp(y - 0.03, this.heights[i], d <= 0 ? 0 : smoothstep(0, blend, d));
+        this.heights[i] = lerp(y + grade.x * lx + grade.z * lz - 0.03, this.heights[i], smoothstep(0, blend, d));
       }
     }
   }
@@ -1018,10 +1024,15 @@ export class Ground {
     }
     let onPad = false;
     for (const pad of this.pads) {
+      if (!pad.surface) continue;
       const dx = x - pad.x, dz = z - pad.z;
       if (dx * dx + dz * dz > pad.r * pad.r) continue;
       const lx = dx * pad.c - dz * pad.s, lz = dx * pad.s + dz * pad.c;
-      if (Math.abs(lx) <= pad.hw && Math.abs(lz) <= pad.hd) { out.height = pad.y; surf = pad.surface; onPad = true; }
+      if (Math.abs(lx) <= pad.hw && Math.abs(lz) <= pad.hd) {
+        out.height = pad.y + pad.grade.x * lx + pad.grade.z * lz;
+        surf = pad.surface;
+        onPad = true;
+      }
     }
     if (this.railSupportAt) {
       out.height = this.railSupportAt(x, z, tH, out.height, out.onRoad && !onPad);

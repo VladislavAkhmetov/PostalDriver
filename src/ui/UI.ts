@@ -2,6 +2,7 @@ import './ui.css';
 import { calendar, CAPACITY, destName, destWho, type DayInfo, type Reckoning } from '../game/Career';
 import type { Ground } from '../world/Ground';
 import type { Stop } from '../world/World';
+import { TOWN, townPlace } from '../world/TownLayout';
 import type { Input, Action } from '../core/Input';
 import type { RitualStep, RunStats } from '../game/Mission';
 import { needsRepair, type Profile, type RepairKind } from '../game/Profile';
@@ -1022,6 +1023,12 @@ export class UI {
 
     drawRoad(ground.stub);
 
+    const hospitalTurn = ground.main.frame(TOWN.hospital.turnS);
+    const hospitalCourt = townPlace(ground.main, TOWN.hospital.turnS, -TOWN.hospital.court);
+    g.strokeStyle = MAP_GRAPHITE; g.lineWidth = 1.3;
+    g.beginPath(); g.moveTo(...P(hospitalTurn.x, hospitalTurn.z));
+    g.lineTo(...P(hospitalCourt.x, hospitalCourt.z)); g.stroke();
+
     // Back roads & spurs: quiet dashed trails
     g.strokeStyle = MAP_GRAPHITE; g.lineWidth = 1.2; g.setLineDash([3, 4]);
     for (const road of [...ground.sideRoads, ...ground.branchSpurs, ground.homeRoad]) {
@@ -1137,7 +1144,7 @@ export class UI {
         placeLabel(ctx, name, ...P(point.x, point.z), offsets, occupied);
       };
       if (portrait) ctx.font = `bold 14px ${labelFont}`;
-      roadLabel('Ключевск', 40, [-14, 20, -36]);
+      roadLabel('Ключевск', TOWN.square.s, [-14, 20, -36]);
       if (portrait) ctx.font = `11px ${labelFont}`;
       roadLabel('развилка', m.junction, [22, -14, 44, -36]);
       roadLabel('мост', m.bridge, [-14, 22, -36, 44]);

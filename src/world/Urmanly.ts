@@ -14,31 +14,160 @@ import { boxCollider, Collider, fence, Place, T } from './Props';
 /** Material keys of one paint scheme (World makes one set per FOLK_SCHEMES entry). */
 export interface FolkMats { gate: string; win: string; winLit: string; gable: string; base: string; trim: string }
 
-/** Rafail's new house: two brick floors and an attic, no interior or new mechanics. */
-export function brickMansion(b: Bucket, p: Place, cols: Collider[]): void {
-  const w = 11, d = 10, base = .65, wall = 6.2;
-  b.add('concrete', boxGeo(w + .5, 3, d + .5), T(p, 0, base - 1.5, 0), '#99938a');
-  b.add('brickRed', boxGeo(w, wall, d, 2), T(p, 0, base + wall / 2, 0));
-  for (const y of [base, base + 3.1, base + wall])
-    b.add('concrete', boxGeo(w + .18, .16, d + .18), T(p, 0, y, 0), '#dfcfb7');
-  const roof = gableRoof(w, d, 3.5, .55);
-  b.add('metalRoof', roof.roof, T(p, 0, base + wall, 0), '#633b36');
-  b.add('brickRed', roof.gables, T(p, 0, base + wall, 0));
-  for (const y of [base + 1.65, base + 4.65]) {
-    for (const x of [-3.6, 0, 3.6]) {
-      if (x === 0 && y < 3) continue;
-      b.add('winWhite', planeGeo(1.7, 2.1), T(p, x, y, d / 2 + .04));
+/** Roof sides from eave to ridge. The lower rings give the hips and tents their flared eaves. */
+function mansionRoof(rings: THREE.Vector3[][]): THREE.BufferGeometry {
+  const positions: number[] = [], uvs: number[] = [];
+  const eave = rings[0];
+  const vertex = (point: THREE.Vector3, u: number, v: number) => {
+    positions.push(point.x, point.y, point.z);
+    uvs.push(u / 2.3, v / .88);
+  };
+  let u = 0;
+  for (let i = 0; i < eave.length; i++) {
+    const j = (i + 1) % eave.length;
+    const eaveWidth = eave[i].distanceTo(eave[j]);
+    const midU = u + eaveWidth / 2;
+    let v = 0;
+    for (let k = 1; k < rings.length; k++) {
+      const a = rings[k - 1][i], b = rings[k - 1][j], c = rings[k][j], d = rings[k][i];
+      const lowerWidth = a.distanceTo(b), upperWidth = d.distanceTo(c);
+      const nextV = v + Math.hypot((d.x + c.x - a.x - b.x) / 2, d.y - a.y, (d.z + c.z - a.z - b.z) / 2);
+      vertex(a, midU - lowerWidth / 2, v);
+      vertex(b, midU + lowerWidth / 2, v);
+      vertex(c, midU + upperWidth / 2, nextV);
+      if (upperWidth > 0) {
+        vertex(a, midU - lowerWidth / 2, v);
+        vertex(c, midU + upperWidth / 2, nextV);
+        vertex(d, midU - upperWidth / 2, nextV);
+      }
+      v = nextV;
     }
-    for (const side of [-1, 1]) for (const z of [-2.8, 1.8])
-      b.add('winWhite', planeGeo(1.6, 2), T(p, side * (w / 2 + .04), y, z, 0, side * Math.PI / 2));
+    u += eaveWidth;
   }
-  b.add('door', planeGeo(1.5, 2.4), T(p, 0, base + 1.2, d / 2 + .05));
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+function mansionHip(hw: number, hd: number, rise: number, ridgeX: number, ridgeZ: number): THREE.BufferGeometry {
+  const ring = (x: number, y: number, z: number) => [
+    new THREE.Vector3(-x, y, z), new THREE.Vector3(x, y, z),
+    new THREE.Vector3(x, y, -z), new THREE.Vector3(-x, y, -z),
+  ];
+  return mansionRoof([
+    ring(hw, 0, hd), ring(hw - .50, .25, hd - .50), ring(hw - .92, .67, hd - .92),
+    ring(ridgeX, rise, ridgeZ),
+  ]);
+}
+
+function mansionTent(radius: number, rise: number, sides: number): THREE.BufferGeometry {
+  return mansionRoof([[radius, 0], [radius * .82, rise * .08], [radius * .63, rise * .22], [0, rise]]
+    .map(([r, y]) => Array.from({ length: sides }, (_, i) => {
+      const angle = i * Math.PI * 2 / sides;
+      return new THREE.Vector3(r * Math.sin(angle), y, r * Math.cos(angle));
+    })));
+}
+
+function mansionDrum(radius: number, height: number, sides: number): THREE.BufferGeometry {
+  const geometry = new THREE.CylinderGeometry(radius, radius, height, sides);
+  const uv = geometry.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * Math.PI * radius, uv.getY(i) * height / 2);
+  return geometry;
+}
+
+/** A projecting brick surround, with the rectangular panes set back behind the face of the arch. */
+function mansionWindows(b: Bucket, p: Place, y: number, width: number, height: number, paired: boolean): void {
+  const half = width / 2, rise = paired ? .38 : .25, rim = paired ? .15 : .10;
+  const spring = height + .12;
+  const outline = new THREE.Shape();
+  outline.moveTo(-half, 0);
+  outline.lineTo(-half, spring);
+  outline.quadraticCurveTo(0, spring + 2 * rise, half, spring);
+  outline.lineTo(half, 0);
+  outline.lineTo(half - rim, 0);
+  outline.lineTo(half - rim, spring);
+  outline.quadraticCurveTo(0, spring + 2 * (rise - rim), rim - half, spring);
+  outline.lineTo(rim - half, 0);
+  outline.closePath();
+  const arch = new THREE.ExtrudeGeometry(outline, { depth: .24, bevelEnabled: false, curveSegments: 10 });
+  const uv = arch.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 2, uv.getY(i) / 2);
+  b.add('brickRed', arch, T(p, 0, y, 0), '#f4dbce');
+
+  const glass = paired ? width * .34 : width - 2 * rim - .06;
+  if (paired) b.add('brickRed', boxGeo(.17, spring + rise - .15, .14, 2), T(p, 0, y + (spring + rise - .15) / 2, .07), '#e2c4b7');
+  for (const x of paired ? [-width * .21, width * .21] : [0]) {
+    b.add('flat', planeGeo(glass + .08, height + .08), T(p, x, y + height / 2, .035), '#422e29');
+    b.add('bigWin', planeGeo(glass, height), T(p, x, y + height / 2, .047), '#ddd8d1');
+    b.add('concrete', boxGeo(glass + .17, .09, .25), T(p, x, y - .025, .125), '#bcb1a6');
+  }
+}
+
+/** Rafail's two-storey brick house. The street front is local +z and the gate is off to local −x. */
+export function brickMansion(b: Bucket, p: Place, cols: Collider[]): void {
+  const base = .68, eave = 7.10, belt = 3.76;
+  const x = .30, z = -.30, w = 10.30, d = 9.40;
+  const front = z + d / 2, left = x - w / 2, right = x + w / 2;
+  const plinth = '#514c4b', roof = '#a44942', fascia = '#aa9382';
+  const face = (lx: number, lz: number, turn = 0): Place => {
+    const pos = new THREE.Vector3().setFromMatrixPosition(T(p, lx, 0, lz));
+    return { x: pos.x, y: pos.y, z: pos.z, rot: p.rot + turn };
+  };
+
+  b.add('concrete', boxGeo(w + .5, 3, d + .5), T(p, x, base - 1.5, z), plinth);
+  b.add('brickRed', boxGeo(w, eave - base, d, 2), T(p, x, (base + eave) / 2, z));
+  b.add('brickRed', boxGeo(w + .26, .18, d + .26, 2), T(p, x, belt, z), '#d1ada0');
+  b.add('brickRed', boxGeo(w + .18, .10, d + .18, 2), T(p, x, belt + .15, z), '#e8cabc');
+  b.add('brickRed', boxGeo(w + .32, .23, d + .32, 2), T(p, x, eave - .19, z), '#d1ada0');
+  b.add('flat', boxGeo(w + 1.08, .14, d + 1.08), T(p, x, eave - .065, z), fascia);
+  b.add('slate', mansionHip(w / 2 + .58, d / 2 + .58, 5.95, 2.15, 0), T(p, x, eave, z), roof);
+  // The cross hip penetrates the main slope and lifts the silhouette at the back corner.
+  b.add('slate', mansionHip(2.25, 3.40, 5.59, 0, .55), T(p, -3.15, eave + .11, -1.75), roof);
+  b.add('brickRed', boxGeo(.66, 3.05, .66, 2), T(p, -2.45, 11.47, -1.96));
+  b.add('concrete', boxGeo(.84, .14, .84), T(p, -2.45, 13.04, -1.96), '#75675e');
+
+  for (const sill of [1.22, 4.24]) {
+    for (const lx of [-2.59, 3.44]) mansionWindows(b, face(lx, front + .012), sill, 2.23, 1.68, true);
+    for (const lz of [-2.34, 1.75]) mansionWindows(b, face(right + .012, lz, Math.PI / 2), sill, 2.21, 1.68, true);
+    for (const lx of [-2.31, 2.91]) mansionWindows(b, face(lx, z - d / 2 - .012, Math.PI), sill, 2.18, 1.58, true);
+  }
+  for (const lz of [-2.12, 2.57]) mansionWindows(b, face(left - .012, lz, -Math.PI / 2), 4.24, 2.19, 1.68, true);
+
+  const projections = [
+    { x: .34, z: 4.26, r: 1.61, eave: 8.14, rise: 4.99, sides: 12, windowFaces: [-2, -1, 0, 1], upper: true },
+    { x: -4.78, z: 2.17, r: 1.66, eave: 3.83, rise: 2.45, sides: 10, windowFaces: [-3, -2, -1], upper: false },
+  ];
+  cols.push(boxCollider(p, x, z, w + .5, d + .5));
+  for (const drum of projections) {
+    const { x: lx, z: lz, r, eave: top, rise, sides } = drum;
+    b.add('concrete', mansionDrum(r + .13, 3, sides), T(p, lx, base - 1.49, lz), plinth);
+    b.add('brickRed', mansionDrum(r, top - base, sides), T(p, lx, (top + base) / 2, lz));
+    if (drum.upper) {
+      b.add('brickRed', mansionDrum(r + .13, .16, sides), T(p, lx, belt, lz), '#d1ada0');
+      b.add('brickRed', mansionDrum(r + .09, .08, sides), T(p, lx, belt + .15, lz), '#e8cabc');
+    }
+    b.add('brickRed', mansionDrum(r + .18, .20, sides), T(p, lx, top - .20, lz), '#d1ada0');
+    b.add('flat', mansionDrum(r + .37, .14, sides), T(p, lx, top - .065, lz), fascia);
+    b.add('slate', mansionTent(r + .41, rise, sides), T(p, lx, top, lz), roof);
+    for (const panel of drum.windowFaces) {
+      const angle = (panel + .5) * Math.PI * 2 / sides;
+      const apothem = r * Math.cos(Math.PI / sides) + .012;
+      const pf = face(lx + apothem * Math.sin(angle), lz + apothem * Math.cos(angle), angle);
+      const width = 2 * r * Math.sin(Math.PI / sides) - .10;
+      mansionWindows(b, pf, 1.22, width, 1.58, false);
+      if (drum.upper) mansionWindows(b, pf, 4.24, width, 1.79, false);
+    }
+    cols.push({ ...boxCollider(p, lx, lz, 0, 0), r: r + .13, box: false });
+  }
+
+  const entry = face(left, -2.12, -Math.PI / 2);
+  b.add('brickRed', boxGeo(1.92, 2.69, .27, 2), T(entry, 0, base + 1.26, .10), '#d1ada0');
+  b.add('door', planeGeo(1.44, 2.33), T(entry, 0, base + 1.165, .24));
   for (let step = 0; step < 3; step++)
-    b.add('concrete', boxGeo(2.6, .22, 1.8 - step * .45), T(p, 0, .11 + step * .22, d / 2 + .8 - step * .22), '#b8afa0');
-  b.add('metalRoof', boxGeo(2.9, .12, 1.9), T(p, 0, base + 2.65, d / 2 + .65, .12), '#633b36');
-  b.add('winWhite', planeGeo(1.6, 1.8), T(p, 0, base + wall + 1.1, d / 2 + .05));
-  b.add('brickRed', boxGeo(.8, 2, .8), T(p, -2.8, base + wall + 2.2, -2));
-  cols.push(boxCollider(p, 0, 0, w + .5, d + .5), boxCollider(p, 0, d / 2 + .8, 2.6, 1.8));
+    b.add('concrete', boxGeo(2.22, .23, 1.74 - step * .46), T(entry, 0, .115 + step * .23, .77 - step * .23), '#999081');
+  cols.push(boxCollider(p, left - .77, -2.12, 1.74, 2.22));
 }
 
 /** Oversized solid metal gates, local +z facing the street. */
