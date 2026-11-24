@@ -344,9 +344,10 @@ async function boot(): Promise<void> {
   world.onAnimalHit = (kind, sp) => {
     audio.impact(sp * 0.6); shake = Math.min(1.4, shake + 0.6); mission.crash(sp * 0.8);
     ui.toast(kind === 'cow' ? 'Вы сбили корову!' : kind === 'horse' ? 'Вы сбили лошадь!' : kind === 'dog' ? 'Собаке не повезло…' : 'Вы сбили животное!', 3);
-    audio.animal(kind === 'cow' ? 'cow' : 'dog');
+    if (kind === 'cow' || kind === 'dog') audio.animal(kind);
   };
   world.onBark = () => audio.animal('dog');
+  world.onGooseCall = (distance) => audio.gooseCall(distance);
   let eventN = 0;
   world.onEvent = (text) => ui.hint(`event${eventN++}`, text);
   country.onEvent = (text) => { if (started && !morning) ui.hint('herd', text); };

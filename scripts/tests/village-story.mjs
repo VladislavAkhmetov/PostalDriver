@@ -151,9 +151,13 @@ assert(stats.top>10);assert(shapes.some(c=>c.hw>5));assert(shapes.some(c=>c.hw>4
 let samples=0;
 for(const seed of [1,42,1998,9001]) {
   const world=Object.create(World.prototype);
+  const birds=[];
   Object.assign(world,{ground,colliders:{add:()=>{}},group:new T.Group(),villageHomes:[],exclusions:[],benches:[],folk:[{gate:'flat',win:'flat',winLit:'flat',gable:'flat',base:'#777',trim:'#ddd'}],mats:{},signCount:0,
+    spawnAnimal:(kind,x,z)=>birds.push({kind,x,z}),
     addTree:()=>{}, homePose:ground.homeRoad.frame(ground.homeRoad.length),postDoor:town.postDoor,gai:{post:ground.main.frame(ground.marks.home-80),sPost:ground.marks.home-80}});
   const colliders=[]; world.buildUrmanly(bucket,mulberry32(seed),colliders);
+  assert.equal(birds.length,8);
+  assert(birds.every(b=>b.kind==='goose' && Number.isFinite(b.x) && Number.isFinite(b.z)));
   assert.deepEqual(world.villageHomes.map(h=>h.id).sort(),['alia','mityai','rafail','rinat']);
   for(const speed of [15,20,25]) {
     let distance=0;const heard=[],hints=[];const cab={lights:false,wipers:false,map:false,horn:false,lookYaw:0,lookBack:false};

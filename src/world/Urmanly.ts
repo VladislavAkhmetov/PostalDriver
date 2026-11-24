@@ -516,16 +516,6 @@ export function zirat(b: Bucket, p: Place, r: RNG, cols: Collider[], ground: (x:
   return free;
 }
 
-/** A goose on the grass, white or grey, its neck up, facing local +z. */
-export function goose(b: Bucket, p: Place, grey: boolean, peck = false): void {
-  const c = grey ? '#8a8a84' : '#f2f0e6';
-  b.add('flat', new THREE.SphereGeometry(0.2, 6, 4), T(p, 0, 0.3, 0, 0, 0, 0, 0.95, 0.8, 1.5), c);
-  b.add('flat', new THREE.CylinderGeometry(0.035, 0.05, 0.32, 5), T(p, 0, peck ? 0.3 : 0.5, peck ? 0.32 : 0.2, peck ? 1.3 : 0.25, 0, 0), c);
-  b.add('flat', new THREE.SphereGeometry(0.06, 5, 4), T(p, 0, peck ? 0.18 : 0.66, peck ? 0.45 : 0.25), c);
-  b.add('flat', boxGeo(0.04, 0.035, 0.09), T(p, 0, peck ? 0.13 : 0.65, peck ? 0.51 : 0.33), '#e08a2a');
-  for (const x of [-0.06, 0.06]) b.add('flat', boxGeo(0.025, 0.16, 0.025), T(p, x, 0.08, 0), '#e08a2a');
-}
-
 /** A starling house on a tall pole. */
 export function birdhouse(b: Bucket, p: Place): void {
   b.add('flat', new THREE.CylinderGeometry(0.04, 0.07, 6.5, 5), T(p, 0, 3.25, 0, 0.03, 0, 0), '#6a5a48');

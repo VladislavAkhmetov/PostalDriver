@@ -23,8 +23,8 @@ import { SawmillBlock } from './Sawmill';
 import { snowCover, snowy } from './Snow';
 import { makeMan, makePerson, Person } from './People';
 import { Villagers } from './Villagers';
-import { Animal, AnimalKind } from './Animals';
-import { barn, birdhouse, brickMansion, mansionGate, neighbourMotorcycle, neighbourCot, folkGate, folkHouse, FolkMats, goose, hives, mosque, munca, shadoof, spring, zirat } from './Urmanly';
+import { Animal, type AnimalKind, type AnimalOptions } from './Animals';
+import { barn, birdhouse, brickMansion, mansionGate, neighbourMotorcycle, neighbourCot, folkGate, folkHouse, FolkMats, hives, mosque, munca, shadoof, spring, zirat } from './Urmanly';
 import {
   bins, carpetRack, clothesLines, districtHospital, dominoTable, dovecote, hen, houseOfCulture, kiosk, kvassBarrel, lenin, localAt, milkStand, noticeBoard, obelisk,
   panelLife, payphone, perchedPigeons, playground, porchBench, roadsideSale,
@@ -172,13 +172,16 @@ export class World {
   private bushMat: THREE.MeshLambertMaterial | null = null;
   private exclusions: { x: number; z: number; r: number }[] = [];
   private townPaving!: ReturnType<typeof townPavements>;
+  private townSupport?: Map<string, THREE.Triangle[]>;
   /** Stretches of road lined with private houses (villages, hamlets, town outskirts). */
   readonly hamlets: [number, number][] = [];
-  /** Cows, horses, sheep, pigs and dogs. */
+  /** Cows, horses, sheep, pigs, dogs and geese. */
   readonly fauna: Animal[] = [];
-  /** Set by the game: animal hit / dog barking / road events worth a line on screen. */
+  private dogCount = 0;
+  private gooseCallT = 0;
   onAnimalHit?: (kind: AnimalKind, speed: number) => void;
   onBark?: () => void;
+  onGooseCall?: (distance: number) => void;
   onEvent?: (text: string) => void;
   private events: RoadEvent[] = [];
   private signCount = 0;
@@ -1244,9 +1247,10 @@ export class World {
     b.add('flat', new THREE.CylinderGeometry(0.14, 0.11, 0.32, 8), T(at(-0.8, -3.4), 0, 0.16, 0), '#3b6a8a');
     cols.push({ x: wb.x, z: wb.z, r: 0.4, hw: 0, hd: 0, rot: 0, box: false });
 
-    // geese pecking in the yard
-    goose(b, at(-3.2, 4.2), false, true);
-    goose(b, at(-4.0, 4.8), true, false);
+    // Keep the geese on the grass between the van's lane and the path to the house.
+    const pecking = at(-3.2, 4.2), watching = at(-4.0, 4.8);
+    this.spawnAnimal('goose', pecking.x, pecking.z, pecking.rot, 1.4, { peck: true });
+    this.spawnAnimal('goose', watching.x, watching.z, watching.rot, 1.4);
 
     // the garage: a corrugated-iron box with a pitched roof, its doors to the yard
     const gp = at(7.5, -5.5);
@@ -1518,7 +1522,11 @@ export class World {
       clear(sp, 8);
       for (const [ds, lat] of [[-6, 5.5], [9, 6.5]] as [number, number][]) tree('birch', on(springS + ds, -(half + lat + 4)), rand(r, 12, 15));
       tree('bush', on(springS + 4, -(half + 12)), 3.4);
-      for (let k = 0; k < 8; k++) goose(b, on(springS + rand(r, -9, 11), -(half + rand(r, 3.6, 7)), false, r() * 6), r() < 0.25, r() < 0.4);
+      for (let k = 0; k < 8; k++) {
+        const p = on(springS + rand(r, -9, 11), -(half + rand(r, 3.6, 7)), false, r() * 6);
+        const leash = r() < 0.25 ? 1.4 : 1.9; // Use the former plumage draw for patrol range.
+        this.spawnAnimal('goose', p.x, p.z, p.rot, leash, { peck: r() < 0.4 });
+      }
     }
     // the shadoof on the right-hand verge, its beam along the street
     {
@@ -1576,6 +1584,8 @@ export class World {
     }
     geo.computeVertexNormals();
     b.add(key, geo, undefined, tint);
+    // Asphalt and concrete drapes are the town's yards and paths.
+    if (key === 'asphalt' || key === 'concrete') this.addTownSupport(geo);
   }
 
   /** A strip of surface along a road (a pavement), from s0 to s1 between lat0 and lat1, draped over the ground. */
@@ -1598,6 +1608,56 @@ export class World {
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     geo.computeVertexNormals();
     b.add(key, geo, undefined, tint);
+    this.addTownSupport(geo);
+  }
+
+  /** Index the same triangles drawn for the town's walkable overlays. */
+  private addTownSupport(geo: THREE.BufferGeometry): void {
+    const cells = this.townSupport ??= new Map();
+    const pos = geo.attributes.position, index = geo.getIndex();
+    const size = TOWN_SUPPORT_CELL;
+    for (let i = 0; i < (index?.count ?? pos.count); i += 3) {
+      const triangle = new THREE.Triangle();
+      const { a, b, c } = triangle;
+      a.fromBufferAttribute(pos, index?.getX(i) ?? i);
+      b.fromBufferAttribute(pos, index?.getX(i + 1) ?? i + 1);
+      c.fromBufferAttribute(pos, index?.getX(i + 2) ?? i + 2);
+      const minX = Math.floor(Math.min(a.x, b.x, c.x) / size) * size;
+      const minZ = Math.floor(Math.min(a.z, b.z, c.z) / size) * size;
+      const maxX = Math.max(a.x, b.x, c.x), maxZ = Math.max(a.z, b.z, c.z);
+      for (let x = minX; x <= maxX; x += size) {
+        for (let z = minZ; z <= maxZ; z += size) {
+          const key = cellKey(x, z, size);
+          let list = cells.get(key);
+          if (!list) { list = []; cells.set(key, list); }
+          list.push(triangle);
+        }
+      }
+    }
+  }
+
+  private supportTownDog(a: Animal): void {
+    const triangles = this.townSupport?.get(cellKey(a.x, a.z, TOWN_SUPPORT_CELL));
+    let support: THREE.Triangle | undefined;
+    if (triangles) {
+      let y = this.ground.height(a.x, a.z);
+      pawRay.origin.set(a.x, y, a.z);
+      for (const triangle of triangles) {
+        if (pawRay.intersectTriangle(triangle.a, triangle.b, triangle.c, false, pawHit) && pawHit.y > y) {
+          y = pawHit.y;
+          support = triangle;
+        }
+      }
+      a.group.position.y = y;
+    }
+    if (support) {
+      support.getNormal(pawNormal);
+      if (pawNormal.y < 0) pawNormal.negate();
+      a.group.quaternion.setFromUnitVectors(pawRay.direction, pawNormal)
+        .multiply(pawYaw.setFromAxisAngle(pawRay.direction, a.yaw));
+    } else if (a.group.rotation.x || a.group.rotation.z) {
+      a.group.rotation.set(0, a.yaw, 0);
+    }
   }
 
   /** Urmanly's mosque on its lot (s0…s1, one side of the street): a green picket fence open to the street, birches, a bench. */
@@ -1887,6 +1947,7 @@ export class World {
       }
       geo.computeVertexNormals();
       b.add('asphalt', geo, undefined, drive);
+      this.addTownSupport(geo);
     }
     const line = (pad: TownPavement, x: number, z: number, w: number, d: number) => {
       const p = offsetTown(pad.at, x, z);
@@ -2672,18 +2733,32 @@ export class World {
     this.trees.clear();
   }
 
-  /** Farm animals out (grazing season) or in the byres (late autumn to spring). Dogs stay out. */
+  /** Farm animals out (grazing season) or in the byres (late autumn to spring). */
   setGrazing(on: boolean): void {
-    for (const a of this.fauna) if (a.kind !== 'dog') a.stabled = !on;
+    for (const a of this.fauna) if (a.kind !== 'dog' && a.kind !== 'goose') a.stabled = !on;
   }
 
-  /** A farm animal put into the world later (the herd that crosses the village street). */
-  spawnAnimal(kind: AnimalKind, x: number, z: number, yaw: number, leash = 10): Animal {
-    const a = new Animal(kind, x, z, yaw, this.ground, leash);
-    a.onHit = (an, sp) => { this.onAnimalHit?.(an.kind, sp); };
+  spawnAnimal(kind: AnimalKind, x: number, z: number, yaw: number, leash = 10, options: AnimalOptions = {}): Animal {
+    if (kind === 'dog') {
+      // Cycle through all four combinations without consuming the map's RNG.
+      const i = this.dogCount++ % 4;
+      options = { dogModel: i % 2 === 0 ? 'dog1' : 'dog2', temperament: i < 2 ? 'excitable' : 'calm', ...options };
+    }
+    const a = new Animal(kind, x, z, yaw, this.ground, leash, options);
+    if (kind === 'goose') {
+      // The flocks are ambient like the original birds. Space out calls from nearby flockmates.
+      a.onGooseCall = distance => {
+        if (this.gooseCallT > 0 || !this.onGooseCall) return;
+        this.gooseCallT = 0.9;
+        this.onGooseCall(distance);
+      };
+    } else {
+      a.onHit = (an, sp) => { this.onAnimalHit?.(an.kind, sp); };
+      this.colliders.dynamic.push(a.col);
+    }
+    if (kind === 'dog') a.onBark = () => this.onBark?.();
     this.group.add(a.group);
     this.fauna.push(a);
-    this.colliders.dynamic.push(a.col);
     return a;
   }
 
@@ -2700,14 +2775,8 @@ export class World {
   private buildFauna(r: RNG): void {
     const g = this.ground, m = g.marks;
     const add = (kind: AnimalKind, p: Place, leash = 14, block = false, dir?: { x: number; z: number }) => {
-      const a = new Animal(kind, p.x, p.z, p.rot + r() * 6, g, leash);
-      a.onHit = (an, sp) => { this.onAnimalHit?.(an.kind, sp); };
-      a.onBark = () => this.onBark?.();
+      const a = this.spawnAnimal(kind, p.x, p.z, p.rot + r() * 6, leash);
       if (block) { a.roadDir = dir; a.block(); }
-      this.group.add(a.group);
-      this.fauna.push(a);
-      this.colliders.dynamic.push(a.col);
-      return a;
     };
     const herd = (kind: AnimalKind, s: number, lat: number, n: number, spread = 40, leash = 18, road?: Road) => {
       for (let i = 0; i < n; i++) {
@@ -3059,7 +3128,11 @@ export class World {
     this.pigeons?.update(dt, { x: px, z: pz }, dark, this.rainNow);
     const van = { x: px, z: pz, vx: pvx, vz: pvz, honk: this.honk };
     this.villagers.update(dt, t, van, { rain: this.rainNow, dark: this.darkNow, watch: this.watch });
-    for (const a of this.fauna) a.update(dt, van);
+    this.gooseCallT = Math.max(0, this.gooseCallT - dt);
+    for (const a of this.fauna) {
+      a.update(dt, van);
+      if (a.kind === 'dog' && a.group.visible) this.supportTownDog(a);
+    }
     this.updateEvents(dt, van, this.honk && !this.honkWas);
     this.honkWas = this.honk;
     const traffic = this.traffic.update(dt, t, px, pz, pvx, pvz, this.wetNow, pyaw);
@@ -3212,6 +3285,10 @@ const CELL = 240;
  */
 const PROP_CELL = 480;
 const PAVEMENT_LIFT = 0.07;
+const TOWN_SUPPORT_CELL = 12;
+const pawRay = new THREE.Ray(new THREE.Vector3(), new THREE.Vector3(0, 1, 0));
+const pawHit = new THREE.Vector3(), pawNormal = new THREE.Vector3();
+const pawYaw = new THREE.Quaternion();
 /** Beyond this, metres, people are not drawn or animated: past the thickest fog's far end, a few pixels at most. */
 const PEOPLE_FAR = 420;
 /** Ambient townsfolk (sitters, loiterers) are not drawn past this. */

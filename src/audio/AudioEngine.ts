@@ -1085,8 +1085,12 @@ export class AudioEngine {
   }
   private bees: { g: GainNode; oscs: OscillatorNode[] } | null = null;
 
+  gooseCall(distance: number): void {
+    if (!this.muted && !this.radioOnly) this.villageAmbience?.playGooseCall(distance, this.world);
+  }
+
   animal(kind: 'dog' | 'rooster' | 'cow' | 'sheep'): void {
-    if (kind === 'dog') this.villageAmbience?.triggerDogs();
-    else if (kind === 'rooster') this.villageAmbience?.playRooster();
+    if (kind === 'dog' && !this.muted && !this.radioOnly) this.villageAmbience?.playBark(this.world);
+    if (kind === 'rooster') this.villageAmbience?.playRooster();
   }
 }
