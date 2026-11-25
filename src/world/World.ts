@@ -22,7 +22,8 @@ import { SawmillBlock } from './Sawmill';
 import { snowCover, snowy } from './Snow';
 import { makeMan, makePerson, Person } from './People';
 import { Villagers } from './Villagers';
-import { Animal, AnimalKind } from './Animals';
+import { Animal, AnimalKind, type CowModel } from './Animals';
+import { CowPats } from './CowPats';
 import { barn, birdhouse, brickMansion, mansionGate, neighbourMotorcycle, neighbourCot, folkGate, folkHouse, FolkMats, goose, hives, mosque, munca, shadoof, spring, zirat } from './Urmanly';
 import {
   bins, carpetRack, clothesLines, dominoTable, dovecote, hen, houseOfCulture, kiosk, kvassBarrel, lenin, localAt, milkStand, noticeBoard, obelisk,
@@ -172,6 +173,11 @@ export class World {
   readonly hamlets: [number, number][] = [];
   /** Cows, horses, sheep, pigs and dogs. */
   readonly fauna: Animal[] = [];
+  private readonly cowPats: CowPats;
+  private readonly patSurfacePositions = new Map<string, Float32Array[]>();
+  private readonly patSurfaceCells = new Map<string, number[]>();
+  private cowsSpawned = 0;
+  private grazing = true;
   /** Set by the game: animal hit / dog barking / road events worth a line on screen. */
   onAnimalHit?: (kind: AnimalKind, speed: number) => void;
   onBark?: () => void;
@@ -201,6 +207,8 @@ export class World {
 
   constructor(readonly ground: Ground, private T: Textures) {
     this.makeMaterials();
+    this.cowPats = new CowPats((x, z) => this.cowPatHeight(x, z));
+    this.group.add(this.cowPats.group);
     // translucent: the dark mud floor shows through a dull sky reflection
     this.puddleMat = new THREE.MeshBasicMaterial({ color: 0x8a949a, side: THREE.DoubleSide, transparent: true, opacity: 0.62, depthWrite: false });
     this.waterTex = T.water.clone();
@@ -240,7 +248,7 @@ export class World {
     this.buildStops(b);
     this.buildHome(b, r);
     const railCols: Collider[] = [];
-    this.rail.buildStatic(b, railCols, (t) => this.signMat(t));
+    this.buildRailStatic(b, railCols);
     railCols.forEach((c) => this.colliders.add(c));
     this.group.add(this.rail.group);
     this.buildRoadside(b, r);
@@ -398,16 +406,91 @@ export class World {
       }
     }
     for (const [k, v] of Object.entries(buf)) {
+      const [surface, cell] = k.split('@');
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(v.p, 3));
+      const pos = new THREE.Float32BufferAttribute(v.p, 3);
+      geo.setAttribute('position', pos);
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(v.u, 2));
       geo.setAttribute('color', new THREE.Float32BufferAttribute(v.c, 3));
       geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, this.mats[k.split('@')[0]]);
+      const mesh = new THREE.Mesh(geo, this.mats[surface]);
       mesh.name = `road:${k}`;
       this.group.add(mesh);
+      this.addCowPatSurface(cell, pos);
     }
     this.buildDecals();
+  }
+
+  private buildRailStatic(b: Bucket, cols: Collider[]): void {
+    const rail = this.rail;
+    const bounds = new THREE.Box3(), center = new THREE.Vector3();
+    const indexSurface = (pos: THREE.BufferAttribute) => this.addCowPatSurface(cellKey(center.x, center.z, CELL), pos);
+    const railBucket = new class extends Bucket {
+      override addPrepared(key: string, geo: THREE.BufferGeometry): void {
+        b.addPrepared(key, geo);
+        if (key !== 'gravel' && key !== 'planks' && key !== 'flat') return;
+        const pos = geo.attributes.position as THREE.BufferAttribute;
+        bounds.setFromBufferAttribute(pos).getCenter(center);
+        // The bank, ballast, decks, sleepers and rails are centred on the track.
+        if (rail.dist(center.x, center.z) <= 1) indexSurface(pos);
+      }
+    }();
+    rail.buildStatic(railBucket, cols, (t) => this.signMat(t));
+  }
+
+  private addCowPatSurface(cell: string, pos: THREE.BufferAttribute): void {
+    const positions = this.patSurfacePositions.get(cell) ?? [];
+    positions.push(pos.array as Float32Array);
+    this.patSurfacePositions.set(cell, positions);
+  }
+
+  private cowPatHeight(x: number, z: number): number {
+    const key = cellKey(x, z, PAT_SURFACE_CELL);
+    let triangles = this.patSurfaceCells.get(key);
+    if (!triangles) {
+      const bx = Math.floor(x / PAT_SURFACE_CELL) * PAT_SURFACE_CELL;
+      const bz = Math.floor(z / PAT_SURFACE_CELL) * PAT_SURFACE_CELL;
+      triangles = this.cowPatSurfaceTriangles(bx, bz);
+      if (this.patSurfaceCells.size >= 16) {
+        const oldest = this.patSurfaceCells.keys().next().value;
+        if (oldest !== undefined) this.patSurfaceCells.delete(oldest);
+      }
+      this.patSurfaceCells.set(key, triangles);
+    }
+    // Sample visible triangles so the footprint follows the terrain, raised roads and wheel ruts.
+    let y = this.ground.terrainAt(x, z);
+    for (let i = 0; i < triangles.length; i += 9) {
+      const ax = triangles[i], ay = triangles[i + 1], az = triangles[i + 2];
+      const ux = triangles[i + 3] - ax, uz = triangles[i + 5] - az;
+      const vx = triangles[i + 6] - ax, vz = triangles[i + 8] - az;
+      const area = ux * vz - uz * vx;
+      if (area >= 0) continue;
+      const u = ((x - ax) * vz - (z - az) * vx) / area;
+      const v = (ux * (z - az) - uz * (x - ax)) / area;
+      if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
+      y = Math.max(y, ay + u * (triangles[i + 4] - ay) + v * (triangles[i + 7] - ay));
+    }
+    return y;
+  }
+
+  private cowPatSurfaceTriangles(x: number, z: number): number[] {
+    const triangles: number[] = [];
+    const x1 = x + PAT_SURFACE_CELL, z1 = z + PAT_SURFACE_CELL;
+    // Include triangles from roads and railway segments that cross a chunk boundary.
+    for (let iz = Math.floor((z - PAT_SURFACE_MARGIN) / CELL); iz <= Math.floor((z1 + PAT_SURFACE_MARGIN) / CELL); iz++) {
+      for (let ix = Math.floor((x - PAT_SURFACE_MARGIN) / CELL); ix <= Math.floor((x1 + PAT_SURFACE_MARGIN) / CELL); ix++) {
+        const strips = this.patSurfacePositions.get(`${ix},${iz}`);
+        if (!strips) continue;
+        for (const p of strips) for (let i = 0; i < p.length; i += 9) {
+          const ax = p[i], bx = p[i + 3], cx = p[i + 6];
+          const az = p[i + 2], bz = p[i + 5], cz = p[i + 8];
+          if (Math.max(ax, bx, cx) < x || Math.min(ax, bx, cx) > x1 ||
+              Math.max(az, bz, cz) < z || Math.min(az, bz, cz) > z1) continue;
+          for (let j = i; j < i + 9; j++) triangles.push(p[j]);
+        }
+      }
+    }
+    return triangles;
   }
 
   private buildDecals(): void {
@@ -2451,13 +2534,18 @@ export class World {
 
   /** Farm animals out (grazing season) or in the byres (late autumn to spring). Dogs stay out. */
   setGrazing(on: boolean): void {
+    this.grazing = on;
     for (const a of this.fauna) if (a.kind !== 'dog') a.stabled = !on;
   }
 
   /** A farm animal put into the world later (the herd that crosses the village street). */
   spawnAnimal(kind: AnimalKind, x: number, z: number, yaw: number, leash = 10): Animal {
-    const a = new Animal(kind, x, z, yaw, this.ground, leash);
+    const cowModel: CowModel | undefined = kind === 'cow' ? (this.cowsSpawned++ % 2 === 0 ? 'cow1' : 'cow2') : undefined;
+    const a = new Animal(kind, x, z, yaw, this.ground, leash, cowModel);
+    a.stabled = kind !== 'dog' && !this.grazing;
     a.onHit = (an, sp) => { this.onAnimalHit?.(an.kind, sp); };
+    a.onBark = () => this.onBark?.();
+    if (kind === 'cow') a.onCowPat = (origin, vx, vz) => this.cowPats.release(origin, vx, vz);
     this.group.add(a.group);
     this.fauna.push(a);
     this.colliders.dynamic.push(a.col);
@@ -2477,14 +2565,8 @@ export class World {
   private buildFauna(r: RNG): void {
     const g = this.ground, m = g.marks;
     const add = (kind: AnimalKind, p: Place, leash = 14, block = false, dir?: { x: number; z: number }) => {
-      const a = new Animal(kind, p.x, p.z, p.rot + r() * 6, g, leash);
-      a.onHit = (an, sp) => { this.onAnimalHit?.(an.kind, sp); };
-      a.onBark = () => this.onBark?.();
+      const a = this.spawnAnimal(kind, p.x, p.z, p.rot + r() * 6, leash);
       if (block) { a.roadDir = dir; a.block(); }
-      this.group.add(a.group);
-      this.fauna.push(a);
-      this.colliders.dynamic.push(a.col);
-      return a;
     };
     const herd = (kind: AnimalKind, s: number, lat: number, n: number, spread = 40, leash = 18, road?: Road) => {
       for (let i = 0; i < n; i++) {
@@ -2837,6 +2919,7 @@ export class World {
     const van = { x: px, z: pz, vx: pvx, vz: pvz, honk: this.honk };
     this.villagers.update(dt, t, van, { rain: this.rainNow, dark: this.darkNow, watch: this.watch });
     for (const a of this.fauna) a.update(dt, van);
+    this.cowPats.update(dt);
     this.updateEvents(dt, van, this.honk && !this.honkWas);
     this.honkWas = this.honk;
     const traffic = this.traffic.update(dt, t, px, pz, pvx, pvz, this.wetNow, pyaw);
@@ -2984,6 +3067,8 @@ function main(g: Ground): Road { return g.main; }
 /** Where the family's yard is, metres past the town limit along the main road. */
 /** Size of the ground cells the roads are split into for culling, metres (as the terrain chunks). */
 const CELL = 240;
+const PAT_SURFACE_CELL = 4;
+const PAT_SURFACE_MARGIN = 8;
 /**
  * Cells for buildings, props and trees: coarser, since they come in many materials and every
  * material in a cell is a draw call of its own.
