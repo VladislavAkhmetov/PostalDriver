@@ -207,7 +207,28 @@ export interface HouseOpts {
   d?: number;
   /** Force the TV aerial on the roof (most houses have one anyway). */
   aerial?: boolean;
+  /** An anonymous, occupied lot. Omit for authored houses and the empty yard. */
+  variant?: UrmanlyHouseVariant;
+  /** Centre and street-facing rotation of the wicket, plus the yard's terrain sampler. */
+  approach?: { wicket: Place; terrainAt: (x: number, z: number) => number };
 }
+
+const HOUSE_VARIANTS = {
+  'slate-veranda': {
+    rise: .46, roof: 'slate', roofTint: '#a6a8a3', wall: 'logs', wallTint: '#aa9b86',
+    gable: '#a69883', trim: '#ded4bf', annex: '#b7b19a', windows: 3, glazing: 4, width: 2.25, depth: .54,
+  },
+  'metal-seni': {
+    rise: .24, roof: 'metalRoof', roofTint: '#64796a', wall: 'boards', wallTint: '#b7bda8',
+    gable: '#b4b6a0', trim: '#ddd9cb', annex: '#a2ab97', windows: 2, glazing: 1, width: 1.90, depth: .34,
+  },
+  'hip-porch': {
+    rise: .34, roof: 'metalRoof', roofTint: '#79635d', wall: 'logs', wallTint: '#998d7d',
+    gable: '#998a78', trim: '#c9b9a7', annex: '#95816a', windows: 2, glazing: 0, width: 1.85, depth: .29,
+  },
+} as const;
+
+export type UrmanlyHouseVariant = keyof typeof HOUSE_VARIANTS;
 
 /**
  * A Bashkir log house (бура өй), gable-end to the street (local +z): on a stone plinth, three
@@ -216,22 +237,30 @@ export interface HouseOpts {
  */
 export function folkHouse(b: Bucket, p: Place, r: RNG, m: FolkMats, cols: Collider[], o: HouseOpts): { w: number; d: number } {
   const w = o.w ?? rand(r, 6.4, 7.2), d = o.d ?? rand(r, 7.6, 9), hw = rand(r, 2.7, 3.0), base = 0.6;
+  // Keep the original draws even when the variant uses a fixed finish. The street's RNG also lays out later lots.
   const painted = !o.abandoned && r() < 0.22;
+  const wallTint = painted ? pick(r, PAINTED) : o.abandoned ? '#8a7e6e' : pick(r, LOGS);
+  const rise = w * rand(r, 0.42, 0.52);
+  const iron = !o.abandoned && r() < 0.6;
+  const roofTint = iron ? pick(r, IRON) : o.abandoned ? '#8e8e86' : pick(r, SLATE);
+  const aerial = !o.abandoned && (o.aerial ?? r() < 0.7);
+  if (o.variant && !o.abandoned) {
+    anonymousHouse(b, p, cols, o, o.variant, w, d, hw, base, aerial);
+    return { w, d };
+  }
   // Deep concrete foundation plinth extending 2.4m down into the earth (no gaps under any terrain slope)
   b.add('concrete', boxGeo(w + 0.36, 2.4, d + 0.36), T(p, 0, base - 1.2, 0), o.abandoned ? '#8a867c' : '#948e82');
   // Rustic zavalinka skirting along the base of the log walls
   b.add('boards', boxGeo(w + 0.54, 0.44, d + 0.54), T(p, 0, base - 0.22, 0), o.abandoned ? '#726452' : '#645442');
-  b.add(painted ? 'boards' : 'logs', boxGeo(w, hw, d, 2), T(p, 0, base + hw / 2, 0), painted ? pick(r, PAINTED) : o.abandoned ? '#8a7e6e' : pick(r, LOGS));
+  b.add(painted ? 'boards' : 'logs', boxGeo(w, hw, d, 2), T(p, 0, base + hw / 2, 0), wallTint);
   if (!painted) for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.add('woodEnds', boxGeo(0.34, hw, 0.34, 0.6), T(p, sx * (w / 2 + 0.07), base + hw / 2, sz * (d / 2 + 0.07)), '#b0a084');
   // the frieze under the eaves in the carving's white; a board-clad house has white corner boards too
   if (!o.abandoned) {
     b.add('flat', boxGeo(w + 0.5, 0.22, 0.06), T(p, 0, base + hw - 0.08, d / 2 + 0.12), m.trim);
     if (painted) for (const sx of [-1, 1]) b.add('flat', boxGeo(0.16, hw, 0.16), T(p, sx * (w / 2 + 0.03), base + hw / 2, d / 2 + 0.03), m.trim);
   }
-  const rise = w * rand(r, 0.42, 0.52);
   const { roof, gables } = gableRoof(w, d, rise, 0.55);
-  const iron = !o.abandoned && r() < 0.6;
-  b.add(iron ? 'metalRoof' : 'slate', roof, T(p, 0, base + hw, 0), iron ? pick(r, IRON) : o.abandoned ? '#8e8e86' : pick(r, SLATE));
+  b.add(iron ? 'metalRoof' : 'slate', roof, T(p, 0, base + hw, 0), roofTint);
   b.add('boards', gables, T(p, 0, base + hw, 0), o.abandoned ? '#8a7e6e' : '#b8a888');
   if (!o.abandoned) b.add(m.gable, triangle(w, rise), T(p, 0, base + hw, d / 2 + 0.04));
   // the street windows
@@ -250,7 +279,7 @@ export function folkHouse(b: Bucket, p: Place, r: RNG, m: FolkMats, cols: Collid
   }
   // the chimney, and on most roofs the aerial
   b.add('brickRed', boxGeo(0.55, 1.5, 0.55), T(p, -o.yard * w * 0.16, base + hw + rise * 0.6, -d * 0.1), o.abandoned ? '#8a6a5a' : undefined);
-  if (!o.abandoned && (o.aerial ?? r() < 0.7)) {
+  if (aerial) {
     const top = base + hw + rise;
     b.add('flat', boxGeo(0.05, 2.8, 0.05), T(p, o.yard * w * 0.12, top + 0.7, d * 0.18), '#4a4a4a');
     for (let i = 0; i < 4; i++) b.add('flat', boxGeo(1.1 - i * 0.18, 0.03, 0.03), T(p, o.yard * w * 0.12, top + 1.2 + i * 0.35, d * 0.18), '#4a4a4a');
@@ -279,6 +308,152 @@ export function folkHouse(b: Bucket, p: Place, r: RNG, m: FolkMats, cols: Collid
   for (let bi = 0; bi < 3; bi++) b.add('flat', boxGeo(0.04, 0.7, 0.04), T(p, vx + o.yard * 0.7, base + 0.38, vz + vd / 2 + 0.35 + bi * 0.38), m.trim);
   cols.push(boxCollider(p, 0, 0, w + 0.4, d + 0.4), boxCollider(p, vx, vz + 0.6, vw, vd + 1.4));
   return { w, d };
+}
+
+function anonymousRoof(b: Bucket, p: Place, w: number, d: number, eave: number, variant: UrmanlyHouseVariant): number {
+  const style = HOUSE_VARIANTS[variant];
+  const rise = w * style.rise, over = .36, drop = over * rise / (w / 2);
+  const at = T(p, 0, eave, 0);
+  if (variant === 'hip-porch') {
+    const ring = (x: number, y: number, z: number) => [
+      new THREE.Vector3(-x, y, z), new THREE.Vector3(x, y, z),
+      new THREE.Vector3(x, y, -z), new THREE.Vector3(-x, y, -z),
+    ];
+    const roof = mansionRoof([
+      ring(w / 2 + over, -drop, d / 2 + over), ring(w / 2, 0, d / 2), ring(0, rise, d / 2 - w * .38),
+    ]);
+    b.add(style.roof, roof, at, style.roofTint);
+    b.add('boards', boxGeo(w + .44, .13, d + .44), T(p, 0, eave - .15, 0), style.gable);
+    return eave + rise;
+  }
+
+  const { roof, gables } = gableRoof(w, d, rise, over);
+  // Continue the pitch down past the walls so the windboards and gable meet the roof.
+  const pos = roof.attributes.position;
+  for (let i = 0; i < pos.count; i++) if (pos.getY(i) === 0) pos.setY(i, -drop);
+  roof.computeVertexNormals();
+  if (variant === 'metal-seni') {
+    const uv = gables.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i), uv.getX(i));
+  }
+  b.add(style.roof, roof, at, style.roofTint);
+  b.add('boards', gables, at, style.gable);
+  const angle = Math.atan2(rise, w / 2), rake = Math.hypot(w / 2 + over, rise + drop);
+  for (const face of [-1, 1]) for (const side of [-1, 1]) {
+    b.add('boards', boxGeo(rake, .13, .08), T(p, side * (w / 2 + over) / 2, eave + (rise - drop) / 2 - .05,
+      face * (d / 2 + over - .04), 0, 0, -side * angle), style.trim);
+  }
+  const ventY = eave + rise * .40, ventW = variant === 'metal-seni' ? .76 : .46;
+  b.add('flat', planeGeo(ventW, .38), T(p, 0, ventY, d / 2 + .021), '#49453d');
+  for (const y of [-.11, 0, .11]) {
+    b.add('boards', boxGeo(ventW + .05, .035, .06), T(p, 0, ventY + y, d / 2 + .035), style.trim);
+  }
+  return eave + rise;
+}
+
+function plainWindow(b: Bucket, front: THREE.Matrix4, w: number, h: number, tint: string, lit: boolean): void {
+  b.add(lit ? 'bigWinLit' : 'bigWin', planeGeo(w, h), front, tint);
+  b.add('boards', boxGeo(w + .15, .08, .15), front.clone().multiply(new THREE.Matrix4().makeTranslation(0, -h / 2, .037)), tint);
+}
+
+function anonymousHouse(b: Bucket, p: Place, cols: Collider[], o: HouseOpts, variant: UrmanlyHouseVariant,
+  w: number, d: number, height: number, base: number, aerial: boolean): void {
+  const style = HOUSE_VARIANTS[variant], yard = o.yard, eave = base + height;
+  const skirt = variant === 'metal-seni' ? '#787d6c' : '#706153';
+  b.add('concrete', boxGeo(w + .36, 2.4, d + .36), T(p, 0, base - 1.2, 0), '#948e82');
+  b.add('boards', boxGeo(w + .46, .33, d + .46), T(p, 0, base - .165, 0), skirt);
+  b.add(style.wall, boxGeo(w, height, d, 2), T(p, 0, base + height / 2, 0), style.wallTint);
+  for (const side of [-1, 1]) for (const end of [-1, 1]) {
+    const corner = style.wall === 'logs' ? .30 : .14;
+    b.add(style.wall === 'logs' ? 'woodEnds' : 'boards', boxGeo(corner, height, corner, .6),
+      T(p, side * (w / 2 + .035), base + height / 2, end * (d / 2 + .035)), style.wall === 'logs' ? style.wallTint : style.trim);
+  }
+  const top = anonymousRoof(b, p, w, d, eave, variant);
+  b.add('brickRed', boxGeo(.50, 1.62, .50), T(p, -yard * w * .13, top - .40, -d * .19));
+  if (aerial) {
+    b.add('flat', boxGeo(.043, 1.75, .043), T(p, 0, top + .82, d * .12), '#51514c');
+    for (let i = 0; i < 3; i++)
+      b.add('flat', boxGeo(.90 - i * .17, .026, .026), T(p, 0, top + 1.07 + i * .23, d * .12), '#51514c');
+  }
+
+  const wy = base + height * .52, front = d / 2;
+  const offsets = style.windows === 3 ? [-.29, 0, .29] : [-.239, .239];
+  for (const x of offsets) {
+    const repaired = variant === 'hip-porch' && x * yard > 0;
+    plainWindow(b, T(p, x * w, wy, front + .025), style.windows === 3 ? 1.12 : 1.53,
+      variant === 'metal-seni' ? 1.23 : 1.50, repaired ? '#ede6d7' : style.trim, o.lit);
+  }
+  if (variant === 'slate-veranda') {
+    // A short run of recently replaced boards below the end window.
+    b.add('boards', boxGeo(1.43, .28, .048, .82), T(p, -yard * w * .29, base + .17, front + .024), '#aa997c');
+  }
+  for (const z of [-d * .24, d * .23])
+    plainWindow(b, T(p, -yard * (w / 2 + .025), wy, z, 0, -yard * Math.PI / 2), 1.09, 1.28, style.trim, o.lit);
+  cols.push(boxCollider(p, 0, 0, w + .46, d + .46));
+
+  const aw = style.width, ad = style.depth * d, az = d * .15 - ad / 2;
+  const ax = yard * (w / 2 + aw / 2), entryZ = az + ad / 2;
+  const outerTop = base + 2.21, drop = .43, tilt = Math.atan2(drop, aw);
+  const porch = variant === 'hip-porch';
+  b.add('concrete', boxGeo(aw + .26, 2.4, ad + .26), T(p, ax, base - 1.24, az), '#948e82');
+  b.add('boards', boxGeo(aw + .17, .18, ad + .17), T(p, ax, base - .09, az), style.annex);
+  if (porch) {
+    for (const z of [az - ad / 2 + .11, entryZ - .12])
+      b.add('boards', boxGeo(.14, 2.24, .14), T(p, ax + yard * (aw / 2 - .12), base + 1.12, z), style.trim);
+    b.add('boards', boxGeo(.11, .12, ad - .13), T(p, ax + yard * (aw / 2 - .12), base + .91, az), style.annex);
+    b.add('door', planeGeo(1.02, 1.97), T(p, yard * (w / 2 + .023), base + .985, az, 0, yard * Math.PI / 2));
+  } else {
+    const walls = boxGeo(aw, outerTop - base, ad);
+    const pos = walls.attributes.position;
+    for (let i = 0; i < pos.count; i++) if (pos.getY(i) > 0) pos.setY(i, pos.getY(i) + drop * (.5 - yard * pos.getX(i) / aw));
+    walls.computeVertexNormals();
+    b.add('boards', walls, T(p, ax, (outerTop + base) / 2, az), style.annex);
+    const bay = ad / style.glazing;
+    for (let i = 0; i < style.glazing; i++) {
+      plainWindow(b, T(p, ax + yard * (aw / 2 + .023), base + 1.47, az - ad / 2 + bay * (i + .5), 0, yard * Math.PI / 2),
+        Math.min(1.05, bay - .12), style.glazing === 1 ? .58 : .91, style.trim, o.lit);
+    }
+    b.add('flat', planeGeo(1.13, 2.06), T(p, ax, base + 1.03, entryZ + .022), style.trim);
+    b.add('door', planeGeo(.96, 1.95), T(p, ax, base + .975, entryZ + .03));
+  }
+  cols.push(boxCollider(p, ax, az, aw + .18, ad + .18));
+  b.add(style.roof, boxGeo(Math.hypot(aw, drop) + .37, .08, ad + (porch ? .93 : .42)),
+    T(p, ax, outerTop + drop / 2 + .047, az + (porch ? .22 : 0), 0, 0, -yard * tilt), style.roofTint);
+
+  const landing = .48, tread = .31, stepZ = entryZ + landing + 3 * tread;
+  const frame = T(p), foot = new THREE.Vector3(ax, 0, stepZ).applyMatrix4(frame);
+  const ground = Math.min(base - .12, (o.approach?.terrainAt(foot.x, foot.z) ?? p.y) - p.y);
+  const stepBase = Math.min(-1.3, ground);
+  for (let i = 0; i <= 3; i++) {
+    const depth = i === 0 ? landing : tread;
+    const z = i === 0 ? entryZ + landing / 2 : entryZ + landing + (i - .5) * tread;
+    const y = base - (base - ground) * i / 4;
+    b.add(i === 0 ? 'boards' : 'concrete', boxGeo(1.30, y - stepBase, depth),
+      T(p, ax, (y + stepBase) / 2, z), i === 0 ? style.annex : '#9b9284');
+  }
+  cols.push(boxCollider(p, ax, (entryZ + stepZ) / 2, 1.30, stepZ - entryZ));
+  if (o.approach) houseWalk(b, frame, ax, stepZ, o.approach);
+}
+
+/** Continue the wicket wear inside the fence, ending square against the bottom tread. */
+function houseWalk(b: Bucket, frame: THREE.Matrix4, x: number, z: number, approach: NonNullable<HouseOpts['approach']>): void {
+  const { wicket, terrainAt } = approach;
+  const start = new THREE.Vector3(0, 0, -.48).applyMatrix4(T(wicket)).applyMatrix4(frame.clone().invert());
+  if (start.z <= z) return;
+  const length = Math.hypot(start.x - x, start.z - z);
+  const path = new THREE.PlaneGeometry(1, 1, 4, Math.ceil(length / .27));
+  path.rotateX(-Math.PI / 2);
+  const pos = path.attributes.position, uv = path.attributes.uv, point = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    const t = pos.getZ(i) + .5, across = pos.getX(i);
+    const width = .60 + .12 * Math.sin(Math.PI * t) - .16 * t;
+    const center = x + (start.x - x) * t * t * (3 - 2 * t);
+    point.set(center + across * width, 0, z - .035 + (start.z - z + .035) * t).applyMatrix4(frame);
+    pos.setXYZ(i, point.x, terrainAt(point.x, point.z) + .028, point.z);
+    uv.setXY(i, point.x / 2.5, point.z / 2.5);
+  }
+  path.computeVertexNormals();
+  b.add('dirt', path, undefined, '#bdb09b');
 }
 
 /**

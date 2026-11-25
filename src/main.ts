@@ -350,7 +350,6 @@ async function boot(): Promise<void> {
   world.onGooseCall = (distance) => audio.gooseCall(distance);
   let eventN = 0;
   world.onEvent = (text) => ui.hint(`event${eventN++}`, text);
-  country.onEvent = (text) => { if (started && !morning) ui.hint('herd', text); };
   world.villagers.onHit = (sp) => { audio.impact(sp * 0.5); shake = Math.min(1.4, shake + 0.5); ui.toast('Вы сбили человека!', 3); mission.crash(sp); };
 
   let forestAmb = 0;
@@ -414,6 +413,17 @@ async function boot(): Promise<void> {
   let baseFov = 68;
   let sandbox = false;
   let sandboxS = 0;
+  function villageDayPart() {
+    const hour = atmo.fixedHour;
+    if (hour !== null) {
+      if (hour < 5 || hour >= 22) return 'night';
+      if (hour < 10) return 'morning';
+      return hour < 17 ? 'day' : 'evening';
+    }
+    if (eveningReturn) return 'evening';
+    if (sandbox) return 'day';
+    return morning || mission.time < 360 ? 'morning' : 'day';
+  }
   let lastKeyboard = 0;
   let hornTap = 0;
   /** How long I has been held toward the starter this press. */
@@ -444,7 +454,12 @@ async function boot(): Promise<void> {
       case 'stub': cabin.stubOut(); break;
       case 'window': cabin.windWindow(); break;
       case 'vent': cabin.toggleVent(); audio.click(0.65, cabin.ventOn); ui.toast(cabin.ventOn ? 'Обдув стекла включён' : 'Обдув стекла выключен'); ui.clearHint('mist'); break;
-      case 'timeOfDay': if (sandbox) ui.toast(`Время суток: ${atmo.cycleClock()}`); else ui.toast('Время суток меняется только в песочнице'); break;
+      case 'timeOfDay':
+        if (sandbox) {
+          ui.toast(`Время суток: ${atmo.cycleClock()}`);
+          country.alignHerd(villageDayPart());
+        } else ui.toast('Время суток меняется только в песочнице');
+        break;
       case 'lights': cabin.toggleLights(); audio.click(0.65, cabin.lightsOn); ui.clearHint('lights'); break;
       case 'wipers': cabin.toggleWipers(); audio.click(0.65, cabin.wipersOn); ui.clearHint('wipers'); break;
       case 'horn': hornTap = 0.25; break;
@@ -663,7 +678,7 @@ async function boot(): Promise<void> {
       v: 1, day: profile.day, runs: profile.runs, at: Date.now(), planned: mission.planned, ...m,
       extras: m.extras.filter(([label]) => !replayedExtra(label)),
       van: { x: vehicle.x, z: vehicle.z, yaw: vehicle.yaw, fuel: vehicle.fuel, damage: vehicle.damage, steer: vehicle.steerWear, rad: vehicle.radWear, pull: vehicle.pullDir, flat: vehicle.flat, coolant: vehicle.coolant, odometer: vehicle.odometer },
-      roadStop: roadStop?.saved, letters: letters?.saved,
+      roadStop: roadStop?.saved, letters: letters?.saved, herd: country.savedHerd,
     });
     saveT = 20;
   };
@@ -1068,6 +1083,7 @@ async function boot(): Promise<void> {
     if (!free) { mission = newMission(orders); atmo.setDayWeather(today.weather); dayWorld(); snowNow = today.snow; if (!quiet) newEncounters(at.resume); else endDaySystems(); if (!quiet && muhaHelps()) mission.grantHeadStart(90); }
     else { atmo.setDayWeather(null); story?.dispose(); story = null; }
     if (at.resume) mission.restore(at.resume);
+    country.alignHerd(at.evening ? 'evening' : villageDayPart(), at.resume?.herd, true);
     policeDay();
     if (!free) seatGrandpa(false);
     // a run starts with the van as the last one left it; the sandbox is always a fresh one
@@ -1252,6 +1268,7 @@ async function boot(): Promise<void> {
     cut.finish();
     atmo.setDayWeather(today.weather); dayWorld();
     snowNow = today.snow;
+    if (home || at === 'post') country.alignHerd('morning', undefined, true);
     vehicle.engine = 'off';
     vehicle.handbrake = true;
     vehicle.fourWD = vehicle.low = false;
@@ -1474,7 +1491,10 @@ async function boot(): Promise<void> {
     world.setAtmosphere(atmo.state.dark, atmo.state.wet, atmo.state.skyColor, atmo.state.fogColor);
     world.setSnow(snowNow);
     world.update(dt, t, camWorld);
-    country.update(narrative.active ? 0 : dt, started ? { x: vehicle.x, z: vehicle.z, speed: Math.abs(vehicle.vx) } : { x: camWorld.x, z: camWorld.z, speed: 0 }, { rain: atmo.state.rain, dark: atmo.state.dark, snow: snowNow });
+    const villagePhase = villageDayPart();
+    const observer = started ? { x: vehicle.x, z: vehicle.z, yaw: vehicle.yaw, speed: Math.abs(vehicle.vx) } : { x: camWorld.x, z: camWorld.z, speed: 0 };
+    world.laundry.update(t, observer, { phase: villagePhase, wind: atmo.state.wind, rain: Math.max(atmo.state.rain, snowNow), dark: atmo.state.dark });
+    country.update(narrative.active ? 0 : dt, observer, { phase: villagePhase, rain: atmo.state.rain, dark: atmo.state.dark, snow: snowNow });
     const life = world.updateLife(narrative.active ? 0 : dt, t, vehicle.x, vehicle.z, pvx, pvz, atmo.state.dark, vehicle.yaw);
     // falling snow melts on the warm glass: the wipers have work in winter too
     const onGlass = Math.max(atmo.state.rain, atmo.state.snow * 0.5);

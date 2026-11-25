@@ -30,6 +30,9 @@ import {
   panelLife, payphone, perchedPigeons, playground, porchBench, roadsideSale,
 } from './Town';
 import { Pigeons } from './Pigeons';
+import { TownLaundry } from './TownLaundry';
+import { buildHorseScenes } from './HorseScenes';
+import { buildTownRoadWear } from './TownRoadWear';
 import { buildSoviet } from './Soviet';
 import { PostOfficeInterior } from './PostOfficeInterior';
 import { offsetTown, TOWN, townPavementContains, townPavementHeight, townPavements, townPlace, type TownPavement } from './TownLayout';
@@ -119,6 +122,9 @@ export class World {
   lakeFisher: Person | null = null;
   /** The benches by the gates in the villages (Countryside seats the old women on some). */
   readonly benches: Place[] = [];
+  /** Centres of the walk-through openings in Sosnovka's street fences. */
+  readonly sosGates: Place[] = [];
+  laundry!: TownLaundry;
   /** The filling station's origin: a van parked in its pump bays is refuelled. */
   fuelBay: { x: number; z: number; rot: number } | null = null;
   readonly startPose: { x: number; z: number; yaw: number };
@@ -241,6 +247,7 @@ export class World {
     this.planTown();
     this.buildRiver(b);
     this.buildTown(b, mulberry32(1997));
+    buildTownRoadWear(b, ground);
     // Original world generator state after building Klyuchevsk. Village addresses in saved games
     // must stay in place when the number of trees or props inside the town changes.
     const r = mulberry32(3301300635);
@@ -265,6 +272,7 @@ export class World {
     this.buildSigns(b);
     this.buildVegetation(r);
     this.buildFauna(r);
+    this.group.add(buildHorseScenes(ground));
     this.group.add(b.build(this.mats, 'static'));
 
     // the horizon: the Ural foothills round the map, a nearer wooded ridge and a paler one behind it
@@ -463,6 +471,7 @@ export class World {
     for (const h of main.holes) {
       const zone = main.zoneAt(h.s);
       // broken-tarmac decals only make sense on sealed and gravel roads
+      if (zone.tag === 'town') continue; // TownRoadWear draws the chipped lip here.
       if (zone.surface !== 'asphalt' && zone.surface !== 'gravel') continue;
       const R = h.r * 1.25, N = 3;
       const grid: number[][][] = [];
@@ -1441,9 +1450,15 @@ export class World {
         hp.y = this.groundMin(hp, w + 3, d);
         // the veranda faces the gates: along the road +s is the house's local −x on the right, +x on the left
         const yard = ((gs > hs ? 1 : -1) * -side) as 1 | -1;
-        folkHouse(b, hp, r, m, cols, { yard, lit: r() < 0.6, abandoned, w, d });
         const mityaiHome = side > 0 && s <= L - 115 && s + plotW > L - 115;
         const rinatHome = side < 0 && s <= L - 185 && s + plotW > L - 185;
+        const gate = on(gs, side * FL);
+        const terrainAt = (x: number, z: number) => g.terrainAt(x, z);
+        // The painted wicket occupies the leftmost 56 pixels of the 256-pixel gate.
+        const wicket = localAt(gate, 4.6 * (28 / 256 - 0.5), 0, terrainAt);
+        const forms = ['slate-veranda', undefined, 'hip-porch', 'metal-seni'] as const;
+        const variant = abandoned || aliaHome || mityaiHome || rinatHome ? undefined : forms[i % forms.length];
+        folkHouse(b, hp, r, m, cols, { yard, lit: r() < 0.6, abandoned, w, d, variant, approach: { wicket, terrainAt } });
         if (mityaiHome) {
           this.villageHomes.push({ id: 'mityai', s: gs, side });
           neighbourMotorcycle(b, on(gs, side * (FL + 2.8)), cols);
@@ -1469,14 +1484,11 @@ export class World {
         this.fenceAlong(b, p0, p1, side * FL, r, false, road);
         if (abandoned) this.fenceAlong(b, g0, g1, side * FL, r, true, road);
         else {
-          const gate = on(gs, side * FL);
           const open = mityaiHome || rinatHome;
           folkGate(b, gate, m, cols, open);
           if (open) this.streetApproach(gs, side, gate, 'drive', rinatHome ? 4.9 : 5.9);
           else if (aliaHome) this.streetApproach(gs, side, gate, 'closedDrive', 0.12);
           else {
-            // The wicket occupies the left 56 pixels of the gate's 256-pixel painted face.
-            const wicket = localAt(gate, 4.6 * (28 / 256 - 0.5), 0, (x, z) => g.terrainAt(x, z));
             this.streetApproach(gs, side, wicket, 'wicket', 0.12);
           }
         }
@@ -2061,7 +2073,8 @@ export class World {
         playground(b, loc(p, -8, 19), gy, cols);
         carpetRack(b, loc(p, 14, 18.5), carpet, cols);
       } else if (i === 1) {
-        clothesLines(b, loc(p, -12, 19.5), r, cols);
+        this.laundry = new TownLaundry(b, loc(p, -12, 19.5), r, cols, gy);
+        this.group.add(this.laundry.group);
         playground(b, loc(p, 8, 20), gy, cols);
       } else {
         const tp = loc(p, -12, 19);
@@ -2257,6 +2270,9 @@ export class World {
           if (r() < 0.65) this.gardenBed(b, back(rand(r, 17, 20), rand(r, -2, 2)), rand(r, 10, 14), 8);
           if (r() < 0.3) haystack(b, back(rand(r, 25, 29), rand(r, -6, 6)), r, cols);
           const fl = side * (half + 6.6);
+          if (road === this.ground.main && stopS === this.ground.marks.sosStop && !nearStop) {
+            this.sosGates.push(at(c, fl));
+          }
           if (folk) {
             // board fences and the broad painted gates beside the house
             const gs = c + 5.2, m = this.folk[Math.floor(r() * this.folk.length)];

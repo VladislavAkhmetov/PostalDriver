@@ -102,19 +102,39 @@ export function carpetRack(b: Bucket, p: Place, carpet: string, cols: Collider[]
   cols.push(boxCollider(p, 0, 0, 3.4, 0.2));
 }
 
-/** T-posts and lines across the yard, sheets out. */
-export function clothesLines(b: Bucket, p: Place, r: RNG, cols: Collider[]): void {
-  for (const x of [-3.5, 3.5]) {
+export const CLOTHES_LINE_HALF_SPAN = 3.5;
+
+export function clothesLineHeight(x: number): number {
+  return 2.02 - 0.19 * (1 - (x / CLOTHES_LINE_HALF_SPAN) ** 2);
+}
+
+/** T-posts and lines across the yard. A live load supplies its own fabric. */
+export function clothesLines(b: Bucket, p: Place, r: RNG, cols: Collider[], live = false): void {
+  const half = CLOTHES_LINE_HALF_SPAN;
+  for (const x of [-half, half]) {
     b.add('flat', new THREE.CylinderGeometry(0.05, 0.05, 2.1, 5), T(p, x, 1.05, 0), '#6a6a62');
     b.add('flat', boxGeo(0.06, 0.06, 1.4), T(p, x, 2.05, 0), '#6a6a62');
     cols.push({ ...boxCollider(p, x, 0, 0.2, 0.2), box: false, r: 0.15 });
   }
   for (const z of [-0.6, 0, 0.6]) {
-    b.add('flat', boxGeo(7, 0.015, 0.015), T(p, 0, 2.02, z), '#3a3a38');
+    if (live) {
+      const segments = 12;
+      for (let i = 0; i < segments; i++) {
+        const x0 = -half + 2 * half * i / segments, x1 = -half + 2 * half * (i + 1) / segments;
+        const y0 = clothesLineHeight(x0), y1 = clothesLineHeight(x1);
+        const angle = Math.atan2(y1 - y0, x1 - x0);
+        b.add('flat', boxGeo(Math.hypot(x1 - x0, y1 - y0) + 0.013, 0.018, 0.018),
+          T(p, (x0 + x1) / 2, (y0 + y1) / 2, z, 0, 0, angle), '#3a3a38');
+      }
+    } else {
+      b.add('flat', boxGeo(2 * half, 0.015, 0.015), T(p, 0, 2.02, z), '#3a3a38');
+    }
+    // Roll the original load at both sites so replacing its meshes keeps the town RNG in step.
     for (let x = -3.1; x < 2.8; x += rand(r, 0.9, 1.6)) {
       const w = rand(r, 0.7, 1.4), h = rand(r, 0.6, 1.1);
       if (x + w > 3.2) break;
-      b.add('flat', boxGeo(w, h, 0.02), T(p, x + w / 2, 2.0 - h / 2, z), r() < 0.6 ? '#f2efe8' : pick(r, WASH));
+      const tint = r() < 0.6 ? '#f2efe8' : pick(r, WASH);
+      if (!live) b.add('flat', boxGeo(w, h, 0.02), T(p, x + w / 2, 2.0 - h / 2, z), tint);
     }
   }
 }
@@ -376,6 +396,10 @@ export function kvassBarrel(sign: THREE.Texture): THREE.Group {
   kb.add('flat', boxGeo(0.8, 0.05, 0.5), T(P, 0.4, 0.8, 1.15), '#d8d4c8');
   kb.add('flat', boxGeo(0.06, 0.8, 0.06), T(P, 0.4, 0.4, 1.15), '#6a6a66');
   for (let k = 0; k < 3; k++) kb.add('flat', new THREE.CylinderGeometry(0.04, 0.04, 0.12, 6), T(P, 0.2 + k * 0.15, 0.89, 1.15), '#d8c890');
+  kb.add('flat', boxGeo(0.17, 0.018, 0.21), T(P, 0.67, 0.832, 1.00), '#898c83');
+  kb.add('flat', new THREE.CylinderGeometry(0.029, 0.029, 0.4, 6), T(P, 0.67, 1.01, 0.8, Math.PI / 2), '#9f8149');
+  kb.add('flat', boxGeo(0.051, 0.105, 0.057), T(P, 0.67, 0.978, 0.994), '#9f8149');
+  kb.add('flat', boxGeo(0.12, 0.021, 0.036), T(P, 0.67, 1.077, 0.925), '#493d31');
   kb.add('sign', planeGeo(1.4, 0.45), T(P, 0, 1.2, 0.63));
   return kb.build({ flat: new THREE.MeshLambertMaterial({ vertexColors: true }), sign: new THREE.MeshLambertMaterial({ map: sign }) }, 'kvass');
 }

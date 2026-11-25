@@ -4,13 +4,15 @@ import type { Animal } from './Animals';
 import type { Effects } from './Effects';
 import type { Ground, Road } from './Ground';
 import { makeMan, makePerson, type Person } from './People';
+import type { Collider } from './Props';
 import { buildVehicle, rollWheels, type VehicleModel } from './Vehicles';
 import type { World } from './World';
+import type { HerdSave } from '../game/Autosave';
 
 /**
  * The life of the district around the road, by the calendar and the weather (docs/design.md,
- * «Деревня живёт»): old women on the benches by the gates, a boy driving the cows across the village
- * street, a tractor ploughing, combines far off on the stubble with a lorry waiting at the edge,
+ * «Деревня живёт»): old women on the benches by the gates, the Sosnovka herd going out to pasture,
+ * a tractor ploughing, combines far off on the stubble with a lorry waiting at the edge,
  * fishermen on the ice of the lake, Sabantuy on its Saturday in June. Nothing here asks anything of
  * the driver; it is there, or it isn't, as the season has it.
  */
@@ -28,7 +30,82 @@ const within = (m: number, d: number, from: [number, number], to: [number, numbe
   return a <= b ? k >= a && k <= b : k >= a || k <= b;
 };
 
-export interface CountryEnv { rain: number; dark: number; snow: number }
+export interface CountryEnv { phase: 'morning' | 'day' | 'evening' | 'night'; rain: number; dark: number; snow: number }
+
+type Point = { x: number; z: number };
+type Observer = Point & { speed: number; yaw?: number };
+interface Conversation { people: Person[]; rot: number; time: number }
+interface Gate { at: THREE.Vector3; s: number; side: number }
+interface Yard { gate: THREE.Vector3; inside: THREE.Vector3; home: THREE.Vector3 }
+interface VergeStep { point: THREE.Vector3; prev: VergeStep | null; cost: number }
+
+const HERD_PACE = 0.86;
+const HERD_SPACING = 6;
+const COW_CLEARANCE = 1.15;
+const OFF_MAP = 1e9;
+
+/** A route measured in metres, shared by animals travelling at the same pace. */
+class HerdTrack {
+  readonly length: number;
+  private readonly ends: number[] = [0];
+
+  constructor(readonly points: THREE.Vector3[]) {
+    for (let i = 1; i < points.length; i++) this.ends.push(this.ends[i - 1] + points[i - 1].distanceTo(points[i]));
+    this.length = this.ends[this.ends.length - 1];
+  }
+
+  at(distance: number, out: THREE.Vector3): THREE.Vector3 {
+    if (distance <= 0) return out.copy(this.points[0]);
+    if (distance >= this.length) return out.copy(this.points[this.points.length - 1]);
+    let lo = 1, hi = this.ends.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.ends[mid] < distance) lo = mid + 1;
+      else hi = mid;
+    }
+    return out.lerpVectors(this.points[lo - 1], this.points[lo], (distance - this.ends[lo - 1]) / (this.ends[lo] - this.ends[lo - 1]));
+  }
+}
+
+interface Walker {
+  track: HerdTrack;
+  delay: number;
+  pauses?: { at: number; length: number }[];
+}
+
+function walkerDistance(walker: Walker, progress: number): number {
+  let metres = progress - walker.delay;
+  for (const pause of walker.pauses ?? []) metres -= THREE.MathUtils.clamp(metres - pause.at, 0, pause.length);
+  return metres;
+}
+
+interface Trip {
+  tracks: Walker[];
+  length: number;
+}
+
+interface Herd {
+  cows: Animal[];
+  keeper: Person;
+  keeperCol: Collider;
+  keeperDown: number;
+  morning: Trip;
+  evening: Trip;
+  grazing: THREE.Vector3[];
+  next: THREE.Vector3[];
+  stage: 'unplaced' | 'home' | 'out' | 'meadow' | 'in' | 'returned';
+  progress: number;
+  grazeTime: number;
+  gathering: boolean;
+}
+
+function colliderDistance(x: number, z: number, c: Collider): number {
+  const dx = x - c.x, dz = z - c.z;
+  if (!c.box) return Math.hypot(dx, dz) - c.r;
+  const cs = Math.cos(c.rot), sn = Math.sin(c.rot);
+  const lx = Math.abs(dx * cs - dz * sn) - c.hw, lz = Math.abs(dx * sn + dz * cs) - c.hd;
+  return Math.hypot(Math.max(0, lx), Math.max(0, lz)) + Math.min(0, Math.max(lx, lz));
+}
 
 /** A machine working a field: up one furrow, over, and back down the next. */
 interface Machine {
@@ -50,6 +127,10 @@ interface Machine {
 export class Countryside {
   private sitters: { p: Person; waved: boolean }[] = [];
   private sittersOut = true;
+  private conversations: Conversation[] = [];
+  private conversationsOut = false;
+  private readonly wrist = new THREE.Vector3();
+  private readonly elbow = new THREE.Vector3(1, -1, 0);
   /** Where the fields were found (for tests). */
   readonly found: string[] = [];
   private fishers: THREE.Object3D[] = [];
@@ -58,19 +139,21 @@ export class Countryside {
   private lorry: THREE.Group | null = null;
   private maidan: THREE.Group | null = null;
   private crowd: Person[] = [];
-  private herd: { cows: Animal[]; boy: Person; from: THREE.Vector3[]; to: THREE.Vector3[]; boyFrom: THREE.Vector3; boyTo: THREE.Vector3; state: 'wait' | 'cross' | 'done'; t: number } | null = null;
+  private herd: Herd | null = null;
+  private herdDate = -1;
+  private herdObserver: Point | undefined;
+  private pendingHerdPhase?: CountryEnv['phase'];
   private benchSeason = false;
   private grazing = false;
+  private pastureSnowedIn = false;
   private plough = false;
   private harvest = false;
   private ice = false;
   private sabantuy = false;
-  /** The herd is starting across the street ahead: a word to the driver. */
-  onEvent: ((text: string) => void) | null = null;
-
   constructor(private world: World, private ground: Ground, private fx: Effects) {
     const r = mulberry32(4242);
     this.buildSitters(r);
+    this.buildConversations(mulberry32(199806));
     this.buildMachines();
     this.buildHerd();
     this.buildIce(r);
@@ -89,6 +172,7 @@ export class Countryside {
     // the second Saturday of June (13 June 1998): the maidan in Sosnovka for the day
     this.sabantuy = m === 5 && d >= 12 && d <= 14;
     this.world.setGrazing(this.grazing);
+    this.pastureSnowedIn = false;
     if (this.tractor) this.tractor.group.visible = this.plough;
     for (const c of this.combines) c.group.visible = this.harvest;
     if (this.lorry) this.lorry.visible = this.harvest;
@@ -96,14 +180,14 @@ export class Countryside {
     if (this.world.lakeFisher) this.world.setAway(this.world.lakeFisher, this.ice);
     if (this.maidan) this.maidan.visible = this.sabantuy;
     for (const p of this.crowd) this.world.setAway(p, !this.sabantuy);
-    // the herd starts the day on the far side of the street
     const h = this.herd;
-    if (h) {
-      h.state = this.grazing ? 'wait' : 'done';
-      h.t = 0;
-      h.cows.forEach((c, i) => c.setPosition(h.from[i].x, h.from[i].z));
-      h.boy.group.position.copy(h.boyFrom);
-      this.world.setAway(h.boy, !this.grazing);
+    if (h && this.herdDate !== m * 32 + d) {
+      this.herdDate = m * 32 + d;
+      this.pendingHerdPhase = undefined;
+      h.stage = 'unplaced';
+      h.keeperDown = 0;
+      h.keeperCol.x = h.keeperCol.z = OFF_MAP;
+      this.world.setAway(h.keeper, true);
     }
   }
 
@@ -115,29 +199,10 @@ export class Countryside {
     return p;
   }
 
-  /** Two or so old women on a bench by a gate in each village; a few benches stay empty. */
+  /** Fixed seats around town and the roadside sellers. */
   private buildSitters(r: () => number): void {
     const coats = ['#6a4a5a', '#4a5a6a', '#5a5a3a', '#7a5a4a', '#4a4a5a', '#6a3a3a'];
     const scarves = ['#c8452e', '#e0c050', '#3a6a8a', '#e8e0d0', '#8a3a6a', '#4a8a5a'];
-    const stops = this.world.stops.map((s) => s.pos);
-    const benches = this.world.benches.filter((b) => stops.every((p) => Math.hypot(p.x - b.x, p.z - b.z) > 30));
-    let n = 0;
-    for (const b of benches) {
-      if (n >= 9 || r() > 0.55) continue;
-      n++;
-      const two = r() < 0.55;
-      for (const lx of two ? [-0.42, 0.42] : [0]) {
-        const p = sit(makePerson(coats[Math.floor(r() * coats.length)], scarves[Math.floor(r() * scarves.length)], r() < 0.5, 'dress'));
-        const c = Math.cos(b.rot), s = Math.sin(b.rot);
-        // the bench's seat runs along its local x; she sits on it facing the street
-        const x = b.x + lx * c, z = b.z - lx * s;
-        p.group.position.set(x, this.ground.terrainAt(x, z), z);
-        p.group.rotation.y = b.rot;
-        this.person(p);
-        this.world.nearOnly(p, 200);
-        this.sitters.push({ p, waved: false });
-      }
-    }
     // the fixed seats (World.townSeats): the old women at the panel blocks' entrances and the seed
     // seller, the domino players in the yard, the roadside sellers in the villages
     const shirts = ['#5a5a4a', '#4a5a6a', '#6a5a4a', '#3a4a3a', '#7a7a6a'];
@@ -150,6 +215,40 @@ export class Countryside {
       this.person(p);
       this.world.nearOnly(p);
       this.sitters.push({ p, waved: false });
+    }
+  }
+
+  private buildConversations(r: () => number): void {
+    const g = this.ground, m = g.marks, b = g.branch;
+    const villages: [Road, number, number][] = [
+      [g.main, m.sosStart, m.sosEnd], [g.main, m.zarStart, m.zarEnd],
+      [g.stub, b.kaiStart, b.end], [g.homeRoad, g.homeMarks.village, g.homeRoad.length],
+    ];
+    const coats = ['#6a4a5a', '#4a5a6a', '#5a5a3a', '#7a5a4a', '#4a4a5a', '#6a3a3a'];
+    const scarves = ['#b55242', '#c8a460', '#537283', '#d4c9b0', '#865e7e', '#638362'];
+    const story = this.world.stops.map(s => s.pos);
+    for (const [road, start, end] of villages) {
+      const benches = this.world.benches.filter(p => {
+        const at = g.nearestRoad(p.x, p.z, 14);
+        return at?.sample.road === road && at.s >= start && at.s <= end
+          && story.every(s => Math.hypot(s.x - p.x, s.z - p.z) > 30);
+      });
+      if (!benches.length) continue;
+      const first = Math.floor(r() * benches.length);
+      const second = (first + Math.floor(benches.length / 2)) % benches.length;
+      for (const i of new Set([first, second])) {
+        const seat = benches[i];
+        const people = (r() < 0.45 ? [-0.60, 0, 0.60] : [-0.44, 0.44]).map(lx => {
+          const p = sit(makePerson(coats[Math.floor(r() * coats.length)], scarves[Math.floor(r() * scarves.length)], r() < 0.5));
+          p.group.position.set(seat.x + lx * Math.cos(seat.rot), seat.y, seat.z - lx * Math.sin(seat.rot));
+          p.group.rotation.y = seat.rot - Math.sign(lx) * 0.53;
+          this.person(p);
+          this.world.nearOnly(p, 150);
+          this.world.setAway(p, true);
+          return p;
+        });
+        this.conversations.push({ people, rot: seat.rot, time: r() * people.length * 5 });
+      }
     }
   }
 
@@ -229,29 +328,191 @@ export class Countryside {
     }
   }
 
-  /** Sosnovka's cows on the far side of the street in the morning, and the boy who drives them over. */
   private buildHerd(): void {
-    const g = this.ground, m = g.marks, main = g.main;
-    const s = m.sosStart + 70;
-    const half = main.zoneAt(s).width / 2;
-    const f = main.frame(s);
-    const at = (lat: number, along: number) => new THREE.Vector3(f.x + f.rx * lat + f.tx * along, 0, f.z + f.rz * lat + f.tz * along);
-    const from: THREE.Vector3[] = [], to: THREE.Vector3[] = [];
-    const cows: Animal[] = [];
-    for (let i = 0; i < 4; i++) {
-      const a = at(-(half + 9 + (i % 2) * 3), -6 + i * 4);
-      const b = at(half + 14 + (i % 2) * 4, -8 + i * 5);
-      from.push(a); to.push(b);
-      cows.push(this.world.spawnAnimal('cow', a.x, a.z, Math.atan2(f.rx, f.rz), 4));
+    const layout = this.herdLayout();
+    if (!layout) return;
+    const { yards, streets, meadow, grazing, keeperYard, keeperMeadow } = layout;
+    const outward = yards.map((yard, i) => {
+      const street = [...streets[i]].reverse();
+      const toMeadow = new HerdTrack([yard.home, yard.inside, yard.gate, ...street, meadow]);
+      return { track: new HerdTrack([...toMeadow.points, grazing[i]]), rally: toMeadow.length };
+    });
+    const first = Math.max(...outward.map(({ rally }, i) => rally + i * HERD_SPACING));
+    const morning: Walker[] = outward.map(({ track, rally }, i) => ({ track, delay: first - rally - i * HERD_SPACING }));
+    const returning = outward.map(({ track }) => new HerdTrack([...track.points].reverse()));
+    const evening = returning.map((track, i) => ({ track, delay: Math.max(0, i * HERD_SPACING + grazing[0].distanceTo(meadow) - grazing[i].distanceTo(meadow)) }));
+
+    // Start behind the first cow, then wait before each opening to let its cow join ahead.
+    const last = yards.length - 1;
+    const firstStep = keeperYard.distanceTo(yards[last].home);
+    const pauses = streets.slice(0, -1).reverse().map(street => ({
+      at: firstStep + outward[last].rally - new HerdTrack(street).length - street[0].distanceTo(meadow) - 2.8,
+      length: HERD_SPACING,
+    }));
+    morning.push({
+      track: new HerdTrack([keeperYard, ...morning[last].track.points.slice(0, -1), ...keeperMeadow]),
+      delay: morning[last].delay + Math.max(0, 3.3 - firstStep),
+      pauses,
+    });
+    // After the last cow peels off on the way home, the stockman stops by its gate.
+    const keeperRest = keeperMeadow[keeperMeadow.length - 1];
+    evening.push({
+      track: new HerdTrack([keeperRest, ...returning[last].points.slice(0, -3)]),
+      delay: evening[last].delay + Math.max(0, 3.3 - keeperRest.distanceTo(grazing[last])),
+    });
+
+    const trip = (tracks: Walker[]): Trip => ({
+      tracks,
+      length: Math.max(...tracks.map(({ track, delay, pauses }) => track.length + delay + (pauses?.reduce((sum, p) => sum + p.length, 0) ?? 0))),
+    });
+    const cows = yards.map(({ home }) => {
+      const c = this.world.spawnAnimal('cow', home.x, home.z, 0);
+      c.joinHerd();
+      return c;
+    });
+    const keeper = this.person(makeMan('#57634b', '#343a3f', '#564732'));
+    this.world.nearOnly(keeper, 170);
+    this.world.setAway(keeper, true);
+    const keeperCol: Collider = { x: OFF_MAP, z: OFF_MAP, r: 0.4, hw: 0, hd: 0, rot: 0, box: false, mass: 80, soft: true };
+    const herd: Herd = {
+      cows, keeper, keeperCol, keeperDown: 0, morning: trip(morning), evening: trip(evening),
+      grazing, stage: 'unplaced', progress: 0, grazeTime: 0, gathering: false,
+      next: morning.map(() => new THREE.Vector3()),
+    };
+    keeperCol.hit = (_nx, _nz, _impulse, speed) => {
+      if (speed < 2.2 || herd.keeperDown > 0) return;
+      herd.keeperDown = 15;
+      keeperCol.x = keeperCol.z = OFF_MAP;
+      keeper.human.play('Death', { once: true, fade: 0.15 });
+      this.world.villagers.onHit?.(speed);
+    };
+    this.world.colliders.dynamic.push(keeperCol);
+    this.herd = herd;
+  }
+
+  /** Reserve a continuous path on one verge and four real openings off it. */
+  private herdLayout(): {
+    yards: Yard[]; streets: THREE.Vector3[][]; meadow: THREE.Vector3; grazing: THREE.Vector3[];
+    keeperYard: THREE.Vector3; keeperMeadow: THREE.Vector3[];
+  } | null {
+    const g = this.ground, road = g.main, { sosStart, sosEnd } = g.marks;
+    const dynamic = new Set(this.world.colliders.dynamic);
+    const open = (p: Point, radius: number) => {
+      const near = g.nearestRoad(p.x, p.z, 12);
+      if (near && Math.abs(near.lat) < near.sample.road.zoneAt(near.s).width / 2 + radius + 0.25) return false;
+      return this.world.colliders.query(p.x, p.z, radius).every(c => dynamic.has(c) || colliderDistance(p.x, p.z, c) >= radius);
+    };
+    const clear = (a: THREE.Vector3, b: THREE.Vector3, radius = COW_CLEARANCE) => {
+      const n = Math.max(1, Math.ceil(a.distanceTo(b) / 0.45));
+      const p = new THREE.Vector3();
+      for (let i = 0; i <= n; i++) if (!open(p.lerpVectors(a, b, i / n), radius)) return false;
+      return true;
+    };
+    const gates: Gate[] = this.world.sosGates.map(p => {
+      const s0 = road.nearestS(p.x, p.z), f = road.frame(s0);
+      const x = p.x - f.x, z = p.z - f.z;
+      return { at: new THREE.Vector3(p.x, 0, p.z), s: s0 + x * f.tx + z * f.tz, side: Math.sign(x * f.rx + z * f.rz) };
+    });
+    const along = (s: number, lat: number) => {
+      const f = road.frame(s);
+      return new THREE.Vector3(f.x + f.rx * lat, 0, f.z + f.rz * lat);
+    };
+    const exits = [sosStart, sosEnd].flatMap(exit => [-1, 1].map(side => {
+      const dir = exit === sosStart ? 1 : -1;
+      const candidates = gates.filter(gate => gate.side === side && (gate.s - exit) * dir > 0)
+        .sort((a, b) => (a.s - b.s) * dir);
+      return { exit, side, dir, candidates, span: Math.abs((candidates[3]?.s ?? Infinity) - exit) };
+    })).sort((a, b) => a.span - b.span);
+
+    for (const { exit, side, dir, candidates } of exits) {
+      if (candidates.length < 4) continue;
+      for (const outside of [12, 22, 34]) {
+        const entry = exit - dir * outside;
+        const f = road.frame(entry);
+        const outward = new THREE.Vector3(side * f.rx, 0, side * f.rz);
+        const cross = new THREE.Vector3(f.tx, 0, f.tz);
+        for (const margin of [2.2, 2.65, 3.15, 1.65]) {
+          const verge = (s: number) => along(s, side * (road.zoneAt(s).width / 2 + margin));
+          const start = verge(entry);
+          const meadow = start.clone().addScaledVector(outward, 14);
+          const grazing = [0, 1, 2, 3].map(i => meadow.clone().addScaledVector(outward, 5.5 + i * 4));
+          const tail = grazing[3];
+          if (!clear(start, tail) || grazing.some(p => !open(p, COW_CLEARANCE + 1.45) || g.nearestRoad(p.x, p.z, 12) || this.world.fieldKind(p.x, p.z))) continue;
+          const rest = tail.clone().addScaledVector(outward, 3.3);
+          const keeperMeadow = [1, -1].map(sign => {
+            const turn = meadow.clone().addScaledVector(cross, sign * 3.5);
+            const end = rest.clone().addScaledVector(cross, sign * 3.5);
+            return [meadow, turn, end, rest];
+          }).find(points => points.slice(1).every((p, i) => clear(points[i], p, 0.45)) && clear(rest, tail, 0.45));
+          if (!keeperMeadow) continue;
+          const yards: Yard[] = [], streets: THREE.Vector3[][] = [];
+          const street = [start];
+          let s = entry;
+          let keeperYard: THREE.Vector3 | undefined;
+          for (const gate of candidates) {
+            const vergeSteps = this.herdVerge(street[street.length - 1], s, gate.s, side, along, clear);
+            if (!vergeSteps.length) break;
+            let endpoint = vergeSteps[0], yard: Yard | null = null;
+            for (const step of vergeSteps) {
+              yard = this.herdYard(gate, step.point, clear);
+              if (yard) { endpoint = step; break; }
+            }
+            const steps = [];
+            for (let step = endpoint; step.prev; step = step.prev) steps.push(step.point);
+            street.push(...steps.reverse());
+            s = gate.s;
+            if (!yard) continue;
+            if (yards.length === 3) {
+              const frame = road.frame(gate.s);
+              keeperYard = [1, -1].map(sign => yard.home.clone().addScaledVector(new THREE.Vector3(frame.tx, 0, frame.tz), sign * 2.6))
+                .find(p => clear(yard.home, p, 0.45));
+              if (!keeperYard) continue;
+            }
+            yards.push(yard);
+            streets.push([...street]);
+            if (yards.length === 4 && keeperYard) return { yards, streets, meadow, grazing, keeperYard, keeperMeadow: keeperMeadow.slice(1) };
+          }
+        }
+      }
     }
-    const boy = this.person(makeMan('#c8452e', '#2e3a5a', '#3a2e26'));
-    boy.group.scale.setScalar(0.7);
-    const boyFrom = at(-(half + 14), 2), boyTo = at(half + 10, 2);
-    boyFrom.y = g.terrainAt(boyFrom.x, boyFrom.z);
-    boyTo.y = g.terrainAt(boyTo.x, boyTo.z);
-    boy.group.position.copy(boyFrom);
-    boy.group.rotation.y = Math.atan2(f.rx, f.rz);
-    this.herd = { cows, boy, from, to, boyFrom, boyTo, state: 'done', t: 0 };
+    return null;
+  }
+
+  /** Try several offsets at each station so the verge can wind past wells and signposts. */
+  private herdVerge(start: THREE.Vector3, from: number, to: number, side: number,
+    along: (s: number, lat: number) => THREE.Vector3, clear: (a: THREE.Vector3, b: THREE.Vector3) => boolean): VergeStep[] {
+    const road = this.ground.main;
+    const count = Math.max(1, Math.ceil(Math.abs(to - from) / 1.8));
+    let previous: VergeStep[] = [{ point: start, prev: null, cost: 0 }];
+    for (let i = 1; i <= count && previous.length; i++) {
+      const s = THREE.MathUtils.lerp(from, to, i / count);
+      const half = road.zoneAt(s).width / 2;
+      const next: VergeStep[] = [];
+      for (const margin of [1.55, 1.9, 2.25, 2.65, 3.05, 3.45, 3.85, 4.25, 4.65, 5.05]) {
+        const point = along(s, side * (half + margin));
+        let best: VergeStep | undefined;
+        for (const prev of previous) {
+          const cost = prev.cost + point.distanceTo(prev.point) + Math.abs(margin - 2.8) * 0.11;
+          if ((!best || cost < best.cost) && clear(prev.point, point)) best = { point, prev, cost };
+        }
+        if (best) next.push(best);
+      }
+      previous = next;
+    }
+    return previous.sort((a, b) => a.cost - b.cost);
+  }
+
+  private herdYard(gate: Gate, street: THREE.Vector3, clear: (a: THREE.Vector3, b: THREE.Vector3) => boolean): Yard | null {
+    const f = this.ground.main.frame(gate.s);
+    const outward = new THREE.Vector3(gate.side * f.rx, 0, gate.side * f.rz);
+    const along = new THREE.Vector3(f.tx, 0, f.tz);
+    const inside = gate.at.clone().addScaledVector(outward, 1.65);
+    if (!clear(street, gate.at) || !clear(gate.at, inside)) return null;
+    for (const offset of [0, 2.1, -2.1, 3.2, -3.2]) {
+      const home = inside.clone().addScaledVector(outward, 1.2).addScaledVector(along, offset);
+      if (clear(inside, home)) return { gate: gate.at, inside, home };
+    }
+    return null;
   }
 
   /** Three fishermen on the lake ice, each on his box over a hole. */
@@ -331,8 +592,9 @@ export class Countryside {
 
   // ------------------------------------------------------------ per frame
 
-  update(dt: number, van: { x: number; z: number; speed: number }, env: CountryEnv): void {
-    // the benches empty in the rain, at dusk and in the cold; whoever is out waves to the post van
+  update(dt: number, van: Observer, env: CountryEnv): void {
+    this.herdObserver = van;
+    // Keep the town sitters' weather and greeting behaviour.
     const out = this.benchSeason && env.rain < 0.12 && env.dark < 0.5 && env.snow < 0.2;
     if (out !== this.sittersOut) { this.sittersOut = out; for (const s of this.sitters) this.world.setAway(s.p, !out); }
     if (out) for (const s of this.sitters) {
@@ -340,9 +602,49 @@ export class Countryside {
       if (d < 20 && !s.waved) { s.waved = true; s.p.wave = 2.2; }
       else if (d > 60) s.waved = false;
     }
+    this.converse(dt, van, this.benchSeason && env.phase === 'evening' && env.rain < 0.03 && env.snow < 0.2);
     if (this.tractor && this.plough) this.work(this.tractor, dt, van, env.rain < 0.2);
     if (this.harvest) for (const c of this.combines) this.work(c, dt, van, env.rain < 0.2);
-    this.herdUpdate(dt, van);
+    if (this.herd && this.grazing) {
+      const snowedIn = env.snow > (this.pastureSnowedIn ? 0.2 : 0.4);
+      if (snowedIn !== this.pastureSnowedIn) {
+        this.pastureSnowedIn = snowedIn;
+        for (const cow of this.herd.cows) cow.stabled = snowedIn;
+        this.world.setAway(this.herd.keeper, snowedIn);
+        if (snowedIn) this.herd.keeperCol.x = this.herd.keeperCol.z = OFF_MAP;
+        else this.alignHerd(env.phase, undefined, true);
+      }
+      if (!snowedIn) this.herdUpdate(dt, van, env.phase);
+    }
+  }
+
+  private converse(dt: number, observer: Point, out: boolean): void {
+    if (out !== this.conversationsOut) {
+      this.conversationsOut = out;
+      for (const c of this.conversations) for (const p of c.people) this.world.setAway(p, !out);
+    }
+    if (!out || dt <= 0) return;
+    for (const c of this.conversations) {
+      c.time = (c.time + dt) % (c.people.length * 5);
+      const speaking = Math.floor(c.time / 5), beat = c.time % 5;
+      const target = c.people[speaking === 0 ? 1 : 0].group.position;
+      for (const [i, p] of c.people.entries()) {
+        const at = p.group.position;
+        if (!p.group.visible || Math.hypot(at.x - observer.x, at.z - observer.z) > 80) continue;
+        const other = i === speaking ? target : c.people[speaking].group.position;
+        const turn = Math.atan2(other.x - at.x, other.z - at.z) - c.rot;
+        const side = Math.sign(Math.sin(turn));
+        const base = p.group.rotation.y - c.rot;
+        p.human.look(side * 0.9 - base, Math.sin(c.time * 2 + i) * 0.04);
+        if (i === speaking && beat < 1.6) {
+          p.human.at('PalmR', this.wrist);
+          const rise = Math.sin(Math.PI * beat / 1.6);
+          this.wrist.y += 0.15 * rise;
+          this.wrist.z += 0.09 * rise;
+          p.human.reach('R', this.wrist, this.elbow, 0.65);
+        }
+      }
+    }
   }
 
   private work(mc: Machine, dt: number, van: { x: number; z: number }, dusty: boolean): void {
@@ -371,35 +673,166 @@ export class Countryside {
     }
   }
 
-  private herdUpdate(dt: number, van: { x: number; z: number; speed: number }): void {
+  private herdUpdate(dt: number, van: Observer, phase: CountryEnv['phase']): void {
     const h = this.herd;
-    if (!h || h.state === 'done') return;
-    const b = h.boy.group.position;
-    const d = Math.hypot(b.x - van.x, b.z - van.z);
-    if (h.state === 'wait') {
-      // they start across as the van comes into the village, as if they had been waiting for it
-      if (d < 150 && d > 60) {
-        h.state = 'cross';
-        h.t = 0;
-        h.boy.human.play('Walk', { speed: 0.8 });
-        this.onEvent?.('Стадо переходит улицу, пацан с хворостиной сзади. Подожди — или посигналь, только не гони.');
-      }
+    if (!h || !this.grazing || dt <= 0) return;
+    if (this.pendingHerdPhase === phase) {
+      // A clock change beside the herd must not move it through the fences.
+      if (phase === 'morning' && h.stage === 'returned') this.placeHerd(h, phase);
+      else if (!this.herdInView(h, van)) this.placeHerd(h, phase);
+    }
+    if (h.stage === 'unplaced') this.placeHerd(h, phase);
+    if (h.keeperDown > 0) {
+      h.keeperDown = Math.max(0, h.keeperDown - dt);
+      if (h.keeperDown === 0) h.keeper.human.play('Idle', { fade: 0.25 });
+    }
+    if (h.stage === 'home') {
+      // Finish the walk even if daylight or the return shift arrives before the last gate.
+      h.stage = 'out';
+      h.progress = 0;
+    }
+    if (h.stage === 'meadow') {
+      h.gathering ||= phase === 'evening' || phase === 'night';
+      if (!this.grazeHerd(h, dt, van) || !h.gathering) return;
+      h.stage = 'in';
+      h.progress = 0;
       return;
     }
-    h.t += dt;
-    h.cows.forEach((c, i) => { if (h.t > i * 1.2 && h.t - dt <= i * 1.2) c.lead(h.to[i].x, h.to[i].z); });
-    // the boy behind them, at a boy's pace
-    const tx = h.boyTo.x - b.x, tz = h.boyTo.z - b.z, dd = Math.hypot(tx, tz);
-    if (h.t > 3 && dd > 0.3) {
-      const st = Math.min(dd, 0.9 * dt);
-      b.x += (tx / dd) * st; b.z += (tz / dd) * st;
-      b.y = this.ground.terrainAt(b.x, b.z);
-      h.boy.group.rotation.y = damp(h.boy.group.rotation.y, Math.atan2(tx, tz), 6, dt);
-    } else if (dd <= 0.3) {
-      h.state = 'done';
-      h.boy.human.play('Idle', { fade: 0.3 });
-      h.boy.wave = 2.5;
+    if (h.stage === 'out' || h.stage === 'in') {
+      const trip = h.stage === 'out' ? h.morning : h.evening;
+      if (!this.walkHerd(h, trip, dt, van)) return;
+      h.stage = h.stage === 'out' ? 'meadow' : 'returned';
     }
+    if (h.stage === 'returned' && phase === 'night' && !this.world.isAway(h.keeper)) {
+      this.world.setAway(h.keeper, true);
+      h.keeperCol.x = h.keeperCol.z = OFF_MAP;
+    }
+  }
+
+  get savedHerd(): HerdSave | undefined {
+    const h = this.herd;
+    if (!h || h.stage === 'unplaced' || h.stage === 'home') return;
+    return { stage: h.stage, metres: h.progress };
+  }
+
+  private herdInView(h: Herd, observer: Point): boolean {
+    const near = (p: Point) => Math.hypot(p.x - observer.x, p.z - observer.z) < 170;
+    return h.cows.some(near) || near(h.keeper.group.position);
+  }
+
+  /** Restore a saved trip or align an offscreen herd with a new clock. */
+  alignHerd(phase: CountryEnv['phase'], save?: HerdSave, fresh = false): void {
+    const h = this.herd;
+    if (!h || !this.grazing || this.pastureSnowedIn) return;
+    if (!save || !Number.isFinite(save.metres) || !['out', 'in', 'meadow', 'returned'].includes(save.stage)) {
+      const observer = this.herdObserver;
+      if (!fresh && observer && h.stage !== 'unplaced' && this.herdInView(h, observer)) {
+        this.pendingHerdPhase = phase;
+        return;
+      }
+      this.placeHerd(h, phase);
+      return;
+    }
+    const outbound = save.stage === 'out';
+    this.placeHerd(h, outbound ? 'morning' : save.stage === 'returned' ? 'night' : 'day');
+    if (save.stage === 'meadow' || save.stage === 'returned') return;
+    const trip = outbound ? h.morning : h.evening;
+    h.stage = save.stage;
+    h.progress = THREE.MathUtils.clamp(save.metres, 0, trip.length);
+    const heading = new THREE.Vector3();
+    for (const [i, walker] of trip.tracks.entries()) {
+      const track = walker.track;
+      const arc = THREE.MathUtils.clamp(walkerDistance(walker, h.progress), 0, track.length);
+      const p = track.at(arc, h.next[i]);
+      if (arc < track.length) track.at(arc + 0.25, heading).sub(p);
+      else track.at(arc - 0.25, heading).sub(p).negate();
+      const yaw = Math.atan2(heading.x, heading.z);
+      if (i < h.cows.length) h.cows[i].resetHerd(p.x, p.z, yaw);
+      else { h.keeper.group.rotation.y = yaw; this.moveKeeper(h, p, 0); }
+    }
+  }
+
+  private placeHerd(h: Herd, phase: CountryEnv['phase']): void {
+    this.pendingHerdPhase = undefined;
+    h.keeperDown = 0;
+    h.stage = phase === 'morning' ? 'home' : phase === 'night' ? 'returned' : 'meadow';
+    h.progress = h.grazeTime = 0;
+    h.gathering = false;
+    const atHome = h.stage === 'home';
+    const trip = atHome || h.stage === 'meadow' ? h.morning : h.evening;
+    for (const [i, { track }] of trip.tracks.entries()) {
+      const end = atHome ? 0 : track.points.length - 1;
+      const at = track.points[end], towards = track.points[atHome ? 1 : end - 1];
+      const yaw = Math.atan2(towards.x - at.x, towards.z - at.z);
+      if (i < h.cows.length) h.cows[i].resetHerd(at.x, at.z, yaw);
+      else {
+        h.keeper.group.rotation.y = yaw;
+        h.keeper.human.play('Idle', { fade: 0 });
+        this.moveKeeper(h, at, 0);
+      }
+    }
+    this.world.setAway(h.keeper, false);
+  }
+
+  private walkHerd(h: Herd, trip: Trip, dt: number, van: Observer): boolean {
+    const step = Math.min(trip.length, h.progress + HERD_PACE * dt);
+    let clear = h.keeperDown === 0 && h.cows.every(c => !c.down);
+    for (const [i, walker] of trip.tracks.entries()) {
+      const from = h.cows[i] ?? h.keeper.group.position;
+      const p = walker.track.at(walkerDistance(walker, step), h.next[i]);
+      if (clear && this.blockedByVan(from, p, i < h.cows.length ? 0.95 : 0.4, van)) clear = false;
+    }
+    if (clear) h.progress = step;
+    for (const [i, cow] of h.cows.entries()) {
+      const p = clear ? h.next[i] : cow;
+      cow.walkWithHerd(dt, p.x, p.z);
+    }
+    this.moveKeeper(h, clear ? h.next[h.cows.length] : h.keeper.group.position, dt);
+    return h.progress >= trip.length;
+  }
+
+  private grazeHerd(h: Herd, dt: number, van: Observer): boolean {
+    h.grazeTime = (h.grazeTime + dt) % 32;
+    let gathered = h.keeperDown === 0;
+    for (const [i, cow] of h.cows.entries()) {
+      const base = h.grazing[i], t = (h.grazeTime + 4.7 * i) % 32;
+      const drift = h.gathering ? 0 : Math.max(0, Math.min(t - 3, 4, 22 - t)) * 0.31;
+      const angle = 2.4 * i + 0.7;
+      const tx = base.x + Math.cos(angle) * drift, tz = base.z + Math.sin(angle) * drift;
+      const dx = tx - cow.x, dz = tz - cow.z, d = Math.hypot(dx, dz);
+      const k = Math.min(1, 0.58 * dt / Math.max(1e-6, d));
+      const p = k === 1 ? h.next[i].set(tx, 0, tz) : h.next[i].set(cow.x + dx * k, 0, cow.z + dz * k);
+      if (this.blockedByVan(cow, p, 0.95, van)) p.set(cow.x, 0, cow.z);
+      cow.walkWithHerd(dt, p.x, p.z, !h.gathering);
+      if (cow.down || cow.x !== base.x || cow.z !== base.z) gathered = false;
+    }
+    this.moveKeeper(h, h.keeper.group.position, dt);
+    return gathered;
+  }
+
+  private moveKeeper(h: Herd, p: Point, dt: number): void {
+    if (h.keeperDown > 0) return;
+    const g = h.keeper.group, c = h.keeperCol;
+    const dx = p.x - g.position.x, dz = p.z - g.position.z;
+    const moving = dt > 0 && Math.hypot(dx, dz) > dt * 0.025;
+    if (moving) {
+      const angle = Math.atan2(dx, dz) - g.rotation.y;
+      g.rotation.y += Math.atan2(Math.sin(angle), Math.cos(angle)) * Math.min(1, dt * 5);
+    }
+    const clip = moving ? 'Walk' : 'Idle';
+    if (h.keeper.human.clip !== clip) h.keeper.human.play(clip, { fade: 0.25, speed: moving ? HERD_PACE / 1.25 : 1 });
+    if (dx || dz) g.position.set(p.x, this.ground.height(p.x, p.z), p.z);
+    c.x = p.x; c.z = p.z;
+    c.vx = dt > 0 ? dx / dt : 0; c.vz = dt > 0 ? dz / dt : 0;
+  }
+
+  /** A van parked across the verge can hold the cattle up until there is room to pass. */
+  private blockedByVan(from: Point, to: Point, r: number, van: Observer): boolean {
+    if ((from.x === to.x && from.z === to.z) || Math.hypot(to.x - van.x, to.z - van.z) > 5) return false;
+    const f = this.ground.nearestRoad(van.x, van.z, 12)?.sample;
+    const body: Collider = { x: van.x, z: van.z, r: 3, hw: 1.05, hd: 2.5, rot: van.yaw ?? (f ? Math.atan2(f.tx, f.tz) : 0), box: true };
+    const next = colliderDistance(to.x, to.z, body);
+    return next < r + 0.2 && next < colliderDistance(from.x, from.z, body);
   }
 }
 

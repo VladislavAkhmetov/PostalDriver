@@ -100,6 +100,9 @@ export function loadAnimals(): Promise<void> {
 }
 
 const _a = new THREE.Vector3();
+const grazeAxis = new THREE.Vector3();
+const grazeFrame = new THREE.Quaternion();
+const grazeTurn = new THREE.Quaternion();
 
 export interface VanView { x: number; z: number; vx: number; vz: number; honk: boolean }
 
@@ -114,6 +117,8 @@ export class Animal {
   blocker = false;
   /** In the byre for the winter: not in the world at all. */
   stabled = false;
+  private herded = false;
+  private grazingPose?: { neck: THREE.Object3D; base: THREE.Quaternion; dip: number; eating: boolean };
   private readonly home: THREE.Vector3;
   private readonly leash: number;
   private readonly tpl: Template;
@@ -194,7 +199,10 @@ export class Animal {
     if (this.state === 'down' || speed < 2.2) return;
     this.state = 'down';
     this.timer = 18;
-    this.kx = nx * speed * 0.4; this.kz = nz * speed * 0.4;
+    // A herded cow gets up where it fell, so it can resume its route through the gate.
+    this.kx = this.herded ? 0 : nx * speed * 0.4;
+    this.kz = this.herded ? 0 : nz * speed * 0.4;
+    if (this.herded) { this.col.vx = 0; this.col.vz = 0; }
     const down = CLIPS[this.kind]?.down;
     if (down) this.play(down, 0, 1.2);
     else if (this.kind === 'dog') this.idle();
@@ -261,6 +269,19 @@ export class Animal {
     if (this.stabled) {
       this.group.visible = false;
       this.col.x = 1e9; this.col.z = 1e9;
+      return;
+    }
+    if (this.herded) {
+      const d = Math.hypot(van.x - this.x, van.z - this.z);
+      this.group.visible = d < 170;
+      if (d < 120) this.animateHerdCow(dt);
+      if (this.down) {
+        this.timer -= dt;
+        if (this.timer > 0) return;
+        this.state = 'graze';
+        this.idle();
+      }
+      this.col.x = this.x; this.col.z = this.z;
       return;
     }
     const roadDir = this.roadDir;
@@ -431,13 +452,60 @@ export class Animal {
     this.blocker = false;
   }
 
-  /** Walk to (x, z) and graze there — driven along by somebody (the herd boy). */
-  lead(x: number, z: number): void {
+  /** The village herd walks its stockman's route instead of picking its own targets. */
+  joinHerd(): void {
+    this.herded = true;
+    const neck = this.model.getObjectByName('Neck');
+    if (neck) this.grazingPose = { neck, base: neck.quaternion.clone(), dip: 0, eating: false };
+  }
+
+  private animateHerdCow(dt: number): void {
+    const pose = this.grazingPose;
+    if (pose) pose.neck.quaternion.copy(pose.base);
+    this.mixer.update(dt);
+    if (!pose) return;
+    pose.base.copy(pose.neck.quaternion);
+    pose.dip = THREE.MathUtils.damp(pose.dip, pose.eating && !this.down ? 0.96 : 0, 3, dt);
+    if (pose.dip < 0.01) return;
+    // The neck's own axes are rolled in the FBX. Pitch about the cow's lateral axis.
+    this.group.getWorldQuaternion(grazeFrame);
+    grazeAxis.set(1, 0, 0).applyQuaternion(grazeFrame);
+    pose.neck.parent!.getWorldQuaternion(grazeFrame);
+    grazeAxis.applyQuaternion(grazeFrame.invert());
+    pose.neck.quaternion.premultiply(grazeTurn.setFromAxisAngle(grazeAxis, pose.dip));
+  }
+
+  /** Follow a checked point on the herd's route at walking pace. */
+  walkWithHerd(dt: number, x: number, z: number, feeding = false): void {
     if (this.state === 'down') return;
-    this.tx = x; this.tz = z;
-    this.home.set(x, 0, z);
-    this.state = 'walk';
-    this.blocker = false;
+    const dx = x - this.x, dz = z - this.z;
+    const speed = dt > 0 ? Math.hypot(dx, dz) / dt : 0;
+    this.col.vx = dt > 0 ? dx / dt : 0;
+    this.col.vz = dt > 0 ? dz / dt : 0;
+    if (this.grazingPose) this.grazingPose.eating = feeding && speed <= 0.025;
+    if (speed > 0.025) {
+      this.face(dt, dx, dz, 5);
+      this.state = 'walk';
+      this.play(CLIPS.cow!.walk, undefined, clamp(speed / SPEED.cow[0], 0.45, 1.5));
+    } else {
+      this.state = 'graze';
+      this.idle();
+    }
+    if (dx || dz) { this.x = x; this.z = z; this.sync(); }
+  }
+
+  resetHerd(x: number, z: number, yaw: number): void {
+    this.state = 'graze';
+    this.yaw = yaw;
+    this.col.vx = this.col.vz = 0;
+    if (this.grazingPose) {
+      const p = this.grazingPose;
+      p.neck.quaternion.copy(p.base);
+      p.eating = false;
+      p.dip = 0;
+    }
+    this.idle();
+    this.setPosition(x, z);
   }
 
   /** Stand in the track until hooted away. */

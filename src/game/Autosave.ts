@@ -3,6 +3,11 @@ import type { LettersState } from './Letters';
 import type { PoliceLog } from './Mission';
 import type { RoadStopState } from './RoadStop';
 
+export interface HerdSave {
+  stage: 'out' | 'meadow' | 'in' | 'returned';
+  metres: number;
+}
+
 /**
  * The working day in progress, kept apart from the profile (its own storage key) so a half-written
  * or stale checkpoint can never spoil the career itself. Written at the morning's start from the
@@ -35,6 +40,7 @@ export interface DaySave {
   van: { x: number; z: number; yaw: number; fuel: number; damage: number; steer: number; rad: number; pull: -1 | 1; flat: boolean; coolant: number; odometer: number };
   roadStop?: RoadStopState;
   letters?: LettersState;
+  herd?: HerdSave;
 }
 
 const KEY = 'uaz-zarechye-day';

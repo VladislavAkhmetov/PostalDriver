@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { TOWN_PITS } from './TownLayout';
 import { clamp, fbm, lerp, mulberry32, noise2, smoothstep } from '../core/math';
 import { forestJoin, streetRuts, UrmanlyStreet } from './UrmanlyStreet';
 
@@ -590,6 +591,9 @@ export class Ground {
     const m = this.marks;
     const main = this.main;
     // potholes on the rural asphalt, clustered
+    for (const [s, lat, halfLength, r] of TOWN_PITS) {
+      main.holes.push({ s, lat, r, len: halfLength / r, depth: 0.035 });
+    }
     let s = m.potholesFrom;
     while (s < m.potholesTo) {
       const n = 1 + Math.floor(r() * 4);

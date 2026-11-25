@@ -3,6 +3,12 @@ import type { Place } from './Props';
 
 const DRIVE_MOUTH = 2.9;
 
+/** Open potholes in the sealed main street, shared by the wheel surface and the broken edges. */
+export const TOWN_PITS: [s: number, lat: number, halfLength: number, halfWidth: number][] = [
+  [49, -1.75, 0.71, 0.43], [91.5, -1.9, 0.61, 0.52], [145.5, 1.83, 0.94, 0.53],
+  [179, -1.73, 0.82, 0.64], [206, 1.46, 0.98, 0.51],
+];
+
 /** Main-road distances increase out of Klyuchevsk, so the morning drive approaches from higher s. */
 export const TOWN = {
   approachS: 215,
