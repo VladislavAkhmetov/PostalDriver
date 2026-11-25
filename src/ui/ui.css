@@ -215,6 +215,9 @@ body:has(.overlay:not(.out)) .hud,
 
 /* Control buttons: clean typographic list, high contrast, zero panels, zero glowing borders */
 .panel { display: grid; gap: 2px; width: 13.5rem; }
+.driving-controls > summary { width: fit-content; pointer-events: auto; cursor: pointer; color: var(--ui-fg); font: 600 var(--t-sm) var(--ui-font-head); text-transform: uppercase; text-shadow: 0 1px 3px #000; }
+.driving-controls[open] > summary { margin-bottom: var(--s-1); }
+.touch-mode .driving-controls { display: none; }
 .ui .ctl { display: grid; grid-template-columns: 1.4rem 1fr auto; align-items: center; gap: var(--s-2); min-height: 1.75rem; padding: 2px 0; text-align: left;
   background: none; border: 0; border-radius: 0; color: var(--ui-fg-3); text-shadow: 0 1px 3px rgba(0,0,0,0.9);
   transition: color var(--ui-fast), opacity var(--ui-fast); }

@@ -8,7 +8,7 @@ import { Hands, ReachTask } from './Hands';
 import { Smoker } from './Smoking';
 import { Dashboard, DASH_CONTROLS } from './Dashboard';
 import { addCabinDocuments, makeDocumentAtlas } from './CabinDocuments';
-import { addCabinStructure, cabinOutline, cabinCushion, SIDE_WINDOW, makeCabinVinyl, sideWindowPane, WINDSCREEN, windscreenSlantHeight, windscreenZ } from './CabinStructure';
+import { addCabinStructure, cabinOutline, cabinCushion, SIDE_MIRRORS, SIDE_WINDOW, makeCabinVinyl, sideWindowPane, WINDSCREEN, windscreenSlantHeight, windscreenZ } from './CabinStructure';
 import { WindowWinder } from './WindowWinder';
 
 /** Driver eye in vehicle space (y=0 is 0.75 m above ground, forward is -Z). */
@@ -20,6 +20,14 @@ const REGRIP = 0.32;
 const WHEEL_Y = 0.5;
 const WHEEL_R = 0.245;
 const FLOOR = 0.12;
+const GEAR_LEVER_LENGTH = 0.235;
+const GEAR_NEUTRAL = 0.15;
+const GEAR_GRASP_TIME = 0.09;
+const GEAR_ELBOW = new THREE.Vector3(0.65, -0.1, -0.1);
+// Lever angles away from neutral, through the fore/aft and cross-gate slots.
+const GEAR_GATE: Readonly<Record<number, readonly [number, number]>> = {
+  [-1]: [-0.18, -0.14], 0: [0, 0], 1: [-0.18, 0.14], 2: [0.18, 0.14], 3: [-0.18, 0], 4: [0.18, 0],
+};
 const D2R = Math.PI / 180;
 /** Windscreen overlay resolution (per pane) and wiper sweep radius in those pixels. */
 const PW = 192, PH = 144, ARM = 156, ARM_IN = 34;
@@ -138,6 +146,9 @@ export class Cabin {
   private wheelTilt = new THREE.Group();
   private key = new THREE.Group();
   private lastGear = 1;
+  private gearTask: ReachTask | null = null;
+  private gearGripTime = -1;
+  private readonly gearContact = new THREE.Object3D();
   private hornHeld = false;
   private readonly documents: THREE.Group;
   private readonly mapHit: THREE.Mesh;
@@ -275,6 +286,8 @@ export class Cabin {
     const fingers = (side: 'L' | 'R') => () => fingOf[side].copy(radial(side)).multiplyScalar(0.62).addScaledVector(away, 0.78).normalize();
     this.hands.setHome('L', home('L', new THREE.Vector3()), palm('L'), pose('L'), fingers('L'));
     this.hands.setHome('R', home('R', new THREE.Vector3()), palm('R'), pose('R'), fingers('R'));
+    this.gearContact.position.set(0, 0.075, -0.035);
+    this.hands.rigR.group.add(this.gearContact);
     this.smoker = new Smoker(this.group, this.hands, EYE, 0.4955);
     this.addHit('stub', 'Потушить · Y', new THREE.BoxGeometry(0.1, 0.05, 0.1), -0.13, 0.52, -1.715);
     this.addHit('smoke', 'Закурить · J', new THREE.BoxGeometry(0.12, 0.06, 0.12), -0.01, 0.52, -1.7);
@@ -608,21 +621,30 @@ export class Cabin {
     this.addHit('horn', 'Клаксон · H', new THREE.CylinderGeometry(0.08, 0.08, 0.08, 8), 0, 0, 0, tilt).rotation.x = Math.PI / 2;
   }
 
-  private lever(g: THREE.Group, x: number, z: number, len: number, knob: string): void {
+  private lever(g: THREE.Group, x: number, z: number, len: number, knob: string, bootTop = 0): THREE.Mesh {
     g.position.set(x, FLOOR, z);
     const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.013, len, 5), M('#1c1c1c'));
     rod.position.y = len / 2;
     const k = new THREE.Mesh(new THREE.SphereGeometry(0.026, 7, 5), M(knob));
     k.position.y = len;
-    const boot = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.08, 7), M('#262626'));
+    const boot = new THREE.Mesh(new THREE.CylinderGeometry(bootTop, 0.06, 0.08, 7), M('#262626'));
     boot.position.y = 0.04;
     g.add(rod, k, boot);
     this.group.add(g);
+    return boot;
   }
 
   private buildLevers(): void {
-    // long cranked gear lever and the two transfer-case levers rising out of the floor
-    this.lever(this.gearLever, -0.13, -1.4, 0.66, '#151515');
+    // The main lever rises from the sloping nose of the cover, between the driver's
+    // steering arm and the pair of transfer-case levers.
+    const boot = this.lever(this.gearLever, 0.015, -1.44, GEAR_LEVER_LENGTH, '#151515', 0.028);
+    this.gearLever.position.y = 0.382;
+    this.gearLever.rotation.set(GEAR_NEUTRAL + GEAR_GATE[1][0], 0, GEAR_GATE[1][1]);
+    // Seat the rubber boot on the slope while the shaft pivots inside it.
+    boot.position.copy(this.gearLever.position);
+    boot.position.y += 0.038;
+    boot.geometry.applyMatrix4(new THREE.Matrix4().makeShear(0, 0, 0, 0, 0, (0.54 - 0.29) / (1.52 - 1.30)));
+    this.group.add(boot);
     this.lever(this.lever4, .20, -1.56, .30, '#25251f');
     this.lever4.position.y=.235;
     this.lever(this.leverLow, .30, -1.50, .30, '#151515');
@@ -718,22 +740,30 @@ export class Cabin {
 
   private buildMirrors(): void {
     const flip = (rt: THREE.WebGLRenderTarget) => { rt.texture.repeat.set(-1, 1); rt.texture.offset.set(1, 0); return rt.texture; };
-    // Rounded rectangular steel-backed mirrors, as in the primary cabin photo
-    for (const s of [-1, 1]) {
-      const rt = new THREE.WebGLRenderTarget(56, 64, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-      const ry = s < 0 ? 0.25 : -0.35;
+    const halfWidth = .074, halfHeight = .092;
+    const mirrorGeometry = new THREE.ShapeGeometry(cabinOutline(-halfWidth, -halfHeight, halfWidth, halfHeight, .012));
+    // ShapeGeometry faces local +Z and writes UVs in metres. Fit the full render to the glass.
+    const uv = mirrorGeometry.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, .5 + uv.getX(i) / (2 * halfWidth), .5 + uv.getY(i) / (2 * halfHeight));
+    }
+    for (const [x, y, z] of SIDE_MIRRORS) {
+      const rt = new THREE.WebGLRenderTarget(52, 64, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+      const pos = new THREE.Vector3(x, y, z);
+      // Aim just outside the flank and below the horizon, with the hull at the inner edge.
+      const rearward = new THREE.Vector3(Math.sign(x) * .135, -.08, 1).normalize();
+      const normal = EYE.clone().sub(pos).normalize().add(rearward).normalize();
       const head = new THREE.Group();
-      head.position.set(s * 1.2, 0.84, -1.885);
-      head.rotation.y = ry;
+      head.position.copy(pos);
+      head.lookAt(pos.clone().add(normal));
       const shell = new THREE.Mesh(cabinCushion(.17,.21,.035,.018,.004), M('#20241f'));
-      const glass = new THREE.Mesh(new THREE.ShapeGeometry(cabinOutline(-.074,-.092,.074,.092,.012)), new THREE.MeshBasicMaterial({ map: flip(rt), color: '#c8d0d4', fog: false }));
-      glass.position.z = 0.019;
+      shell.position.z = -.019;
+      const glass = new THREE.Mesh(mirrorGeometry, new THREE.MeshBasicMaterial({ map: flip(rt), color: '#c8d0d4', fog: false }));
       head.add(shell, glass);
       this.group.add(head);
-      head.updateMatrix();
-      const pos = new THREE.Vector3(0, 0, 0.019).applyMatrix4(head.matrix);
-      const cam = new THREE.PerspectiveCamera(26, .148/.184, 0.3, 260);
-      this.mirrors.push({ glass, cam, rt, pos, normal: new THREE.Vector3(Math.sin(ry), 0, Math.cos(ry)) });
+      // Keep the world horizon rings in the reflected view.
+      const cam = new THREE.PerspectiveCamera(30, halfWidth / halfHeight, 0.3, 620);
+      this.mirrors.push({ glass, cam, rt, pos, normal });
     }
     // interior mirror on a stalk from the header, angled so the driver sees straight back through the cargo bay
     const pos = new THREE.Vector3(0, 0.99, windscreenZ(0,.99)+.11);
@@ -881,10 +911,6 @@ export class Cabin {
     for (const s of this.spots) s.intensity = this.lightsOn ? 70 : 0;
 
     // levers
-    const gpos: Record<number, [number, number]> = { [-1]: [0.14, -0.16], 0: [0, 0], 1: [-0.14, -0.16], 2: [-0.14, 0.16], 3: [0, -0.16], 4: [0, 0.16] };
-    const gp = gpos[v.gear] ?? [0, 0];
-    this.gearLever.rotation.x = damp(this.gearLever.rotation.x, 0.42 + gp[1], 14, dt);
-    this.gearLever.rotation.z = damp(this.gearLever.rotation.z, -gp[0], 14, dt);
     this.lever4.rotation.x = damp(this.lever4.rotation.x, v.fourWD ? -0.2 : 0.3, 12, dt);
     this.leverLow.rotation.x = damp(this.leverLow.rotation.x, v.low ? -0.2 : 0.3, 12, dt);
     this.handbrake.rotation.x = damp(this.handbrake.rotation.x, v.handbrake ? 0.2 : 0.95, 12, dt);
@@ -911,14 +937,7 @@ export class Cabin {
     const goal = v.engine === 'cranking' ? -0.9 : v.engine === 'running' ? -0.35 : -0.9 * this.keyTurn;
     this.key.rotation.z = damp(this.key.rotation.z, goal, 12, dt);
     this.wheel.updateMatrix();
-    // a gear change takes the right hand off the wheel onto the lever
-    if (v.gear !== this.lastGear) {
-      this.lastGear = v.gear;
-      if (v.engine === 'running' && v.gear !== 0) {
-        const p = new THREE.Vector3();
-        this.hands.reach({ hand: 'R', pose: 'knob', hold: 0.5, target: () => this.tipOf(this.gearLever, 0.66, p), palm: new THREE.Vector3(1, -0.2, -0.3).normalize() });
-      }
-    }
+    this.updateGearLever(dt, v.gear);
     this.regrip(dt);
     this.windowWinder.update(dt, this.hands);
     const windowHit = this.hotspots.find(h => h.id === 'window');
@@ -931,6 +950,42 @@ export class Cabin {
     this.smoker.windowOpening = this.windowOpening;
     this.smoker.ventilation = this.ventOn ? 1 : 0;
     this.smoker.update(dt);
+  }
+
+  private updateGearLever(dt: number, gear: number): void {
+    if (this.gearTask !== this.hands.taskOf('R')) this.gearTask = null;
+    const changed = gear !== this.lastGear;
+    this.lastGear = gear;
+    if (changed && !this.hands.busy('R')) {
+      const point = new THREE.Vector3();
+      this.gearGripTime = -1;
+      this.gearTask = {
+        hand: 'R', approachPose: 'open', pose: 'knob', hold: 0.2, follow: true,
+        target: () => this.tipOf(this.gearLever, GEAR_LEVER_LENGTH, point),
+        palm: new THREE.Vector3(0.28, -1, -0.16).normalize(), elbowPole: GEAR_ELBOW, contact: this.gearContact,
+        onArrive: () => { this.gearGripTime = 0; },
+        until: () => {
+          const [fore, cross] = GEAR_GATE[this.lastGear] ?? GEAR_GATE[0];
+          return this.gearLever.rotation.x !== GEAR_NEUTRAL + fore || this.gearLever.rotation.z !== cross;
+        },
+      };
+      this.hands.reach(this.gearTask);
+    }
+    if (this.gearTask) {
+      if (this.gearGripTime < 0) return;
+      this.gearGripTime += dt;
+      if (this.gearGripTime < GEAR_GRASP_TIME) return;
+    }
+
+    // Track the latest selection, including neutral and shifts made with the engine off.
+    // While changing lanes, pass through the neutral gate before entering the slot.
+    const [fore, cross] = GEAR_GATE[gear] ?? GEAR_GATE[0];
+    const lever = this.gearLever.rotation;
+    const step = 2.8 * dt;
+    const move = (current: number, target: number) => Math.abs(target - current) <= step ? target : current + Math.sign(target - current) * step;
+    if (lever.z === cross) lever.x = move(lever.x, GEAR_NEUTRAL + fore);
+    else if (lever.x === GEAR_NEUTRAL) lever.z = move(lever.z, cross);
+    else lever.x = move(lever.x, GEAR_NEUTRAL);
   }
 
   /**

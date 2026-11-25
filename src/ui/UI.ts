@@ -175,6 +175,8 @@ export class UI {
   private mapCar?: MapCar;
   private touchBtns: Record<string, HTMLButtonElement> = {};
   private speedEl = el('div', 'speedo');
+  private controlsPanel = document.createElement('details');
+  private controlsPinned = false;
   private routeEl = el('div', 'route-strip');
   private helpEl = el('div', 'overlay out');
   private blackEl = el('div', 'blackout out');
@@ -396,7 +398,19 @@ export class UI {
     const keysLink = el('button', 'panel-help', '<span class="kbd">F1</span> все клавиши');
     keysLink.addEventListener('click', (e) => { e.stopPropagation(); this.toggleHelp(true); keysLink.blur(); });
     panel.appendChild(keysLink);
-    dash.append(this.speedEl, panel);
+    const summary = document.createElement('summary');
+    summary.textContent = 'Управление';
+    summary.addEventListener('keydown', (event) => {
+      if (event.code === 'Space' || event.code === 'Enter') event.stopPropagation();
+    });
+    summary.addEventListener('click', (event) => {
+      this.controlsPinned = true;
+      if (event.detail > 0) summary.blur();
+    });
+    this.controlsPanel.className = 'driving-controls';
+    this.controlsPanel.open = true;
+    this.controlsPanel.append(summary, panel);
+    dash.append(this.speedEl, this.controlsPanel);
     this.hud.appendChild(dash);
 
     // route strip: next stop, distance and progress along the waybill
@@ -506,6 +520,10 @@ export class UI {
     al.hidden = !r.alert;
     if (r.alert) al.textContent = r.alert;
     const k = Math.round(Math.abs(r.kmh));
+    if (!this.controlsPinned && !this.volDrag && !this.controlsPanel.contains(document.activeElement)) {
+      if (k >= 5 && this.controlsPanel.open) this.controlsPanel.open = false;
+      if (k === 0 && !this.controlsPanel.open) this.controlsPanel.open = true;
+    }
     this.speedEl.querySelector('b')!.textContent = String(k);
     const lim = this.speedEl.querySelector('.limit') as HTMLElement;
     lim.hidden = r.limit === null;

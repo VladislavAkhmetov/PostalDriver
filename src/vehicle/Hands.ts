@@ -9,6 +9,8 @@ export interface ReachTask {
   /** Cabin-space point to touch (re-read every frame, so it can follow a moving lever). */
   target: () => THREE.Vector3;
   pose: PoseName;
+  /** Optional hand shape on the way to the control, before taking hold. */
+  approachPose?: PoseName;
   /** Seconds to stay on the control once there. */
   hold: number;
   /** Stay while this is true (horn button), in addition to `hold`. */
@@ -21,6 +23,8 @@ export interface ReachTask {
   palm?: THREE.Vector3;
   /** Which way the straightened fingers point (cabin space); by default they carry on along the forearm. */
   fingers?: THREE.Vector3;
+  /** Preferred elbow direction in the seated model's space. */
+  elbowPole?: THREE.Vector3;
   /** Called when the fingers arrive. */
   onArrive?: () => void;
   /** Called when the task is over (completed or timed out). */
@@ -57,8 +61,8 @@ const MITTEN_BONES = ['MiddleHand', 'Fingers', 'Thumb1', 'Thumb2'] as const;
 const RIM_CONTACT = new THREE.Vector3(0, 0.076, -0.032);
 /** Shoulder to wrist of a grown man, metres: the figure's arms are stretched to it. */
 const ARM_LEN = 0.6;
-/** Forward lean of the trunk over the wheel, radians (the trunk itself is never seen). */
-const LEAN = 0.26;
+/** Forward lean of the trunk over the wheel, radians. */
+const LEAN = 0.08;
 /** Wrist to fingertip of the articulated rig (palm + middle finger), metres. */
 const RIG_HAND = 0.193;
 /**
@@ -78,6 +82,8 @@ const MITTEN: Record<PoseName, [number, number, number, number]> = {
 };
 // elbows down and a little out, as at ten to two (group space: +X is the driver's left)
 const POLE = { L: new THREE.Vector3(0.35, -1, -0.35), R: new THREE.Vector3(-0.35, -1, -0.35) };
+// Keep the steering elbow beside the engine cover as the right hand comes down the rim.
+const WHEEL_POLE_R = new THREE.Vector3(0.7, -0.85, -0.5);
 const DOWN = new THREE.Vector3(0, -1, 0);
 
 class Arm {
@@ -127,8 +133,8 @@ class Arm {
     const task = this.task;
     const target = this.target.copy(task ? task.target() : this.home());
     if (task && this.arrived && task.push) target.addScaledVector(task.push, clamp((this.t - 0.1) / Math.max(task.hold * 0.5, 0.05), 0, 1));
-    this.pose = task ? task.pose : this.homePose();
-    const ext = (task ? task.extent ?? EXTENT[task.pose] : EXTENT[this.pose]) * this.size;
+    this.pose = task ? (this.arrived ? task.pose : task.approachPose ?? task.pose) : this.homePose();
+    const ext = (task?.extent ?? EXTENT[task?.pose ?? this.pose]) * this.size;
     this.extent += (ext - this.extent) * Math.min(1, dt * 14);
     const seated = !task && !this.returning;
     this.palmDir.lerp(task?.palm ?? (task ? DOWN : this.homePalm()), seated ? 1 : Math.min(1, dt * 12)).normalize();
@@ -159,9 +165,8 @@ class Arm {
 }
 
 /**
- * The driver: Timur himself, seated — the modelled hero on the people's skeleton, in his tracksuit,
- * with the head, neck and torso cut away because the camera sits inside them (first person, as in a
- * shooter: arms and legs only). His arms are driven by IK to wherever the cab asks them to go. The
+ * Timur's seated first-person body, with the mesh open at the collar below the camera.
+ * His arms are driven by IK to wherever the cab asks them to go. The
  * wrist frame drives the visible Mixamo hand. The invisible rig still carries the pack, lighter
  * and cassette. The cigarette follows the visible knuckle as it closes against the thumb.
  */
@@ -171,6 +176,7 @@ export class Hands {
   readonly human: Human;
   private readonly left: Arm;
   private readonly right: Arm;
+  private readonly rightPole = WHEEL_POLE_R.clone();
   readonly rigL: HandRig;
   readonly rigR: HandRig;
   readonly cigaretteGrip = new THREE.Object3D();
@@ -186,15 +192,14 @@ export class Hands {
 
   /** `hips` is where the driver's pelvis sits in the seat; `eye` the camera, so the figure is fitted to it. */
   constructor(parent: THREE.Object3D, hips: THREE.Vector3, eye: THREE.Vector3) {
-    this.human = new Human('timur', {
-      // first person: arms and legs only — no shoulders, chest or head to be seen
-      // (forearms, not the upper arms, whose sleeves would loom at the edges of the view)
-      keep: /LowerArm|Palm|Hand|Finger|Thumb|UpperLeg|LowerLeg|Foot|Toe/,
-    });
+    this.human = new Human('timur');
     const h = this.human;
-    // the forearm sleeve stops short of the elbow, so its cut edge never shows at the side of the view
-    const elbowX = Math.abs(h.bindAt('LowerArmL').x);
-    h.trim((j, p) => !j.startsWith('LowerArm') || Math.abs(p.x) > elbowX + 0.05);
+    // The neck opening is behind the eyes. Leave the jacket, its shoulders and the elbows connected.
+    const neck = h.bindAt('Neck');
+    h.trim((joint, p) => {
+      const shoulderRise = Math.max(0, Math.abs(p.x - neck.x) - 0.1) * 0.4;
+      return joint !== 'Head' && joint !== 'Neck' && p.y < neck.y + 0.025 + shoulderRise;
+    });
     // his own hands, measured on the model: wrist to the tip of the fingers
     const handLen = h.span('PalmR', ['PalmR', 'MiddleHandR', 'FingersR']);
     const size = clamp(handLen / RIG_HAND, 0.6, 1.2);
@@ -212,9 +217,7 @@ export class Hands {
     groove.position.copy(h.bindAt('PalmR')).addScaledVector(new THREE.Vector3(-0.087, 0.003, 0.011), h.s);
     groove.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), shaft);
     h.attach('FingersR', groove).add(this.cigaretteGrip);
-    // the modelled figure has a long body and short arms for a man of 1.8 m: arms to true length,
-    // all of it in the upper arm (the baggy sleeve stretches out of sight, the cuff in view stays true),
-    // the spine fitted to the seat below
+    // Fit the reach through the upper arms so the forearms and cuffs keep their proportions.
     for (const S of ['L', 'R']) {
       const l1 = h.bindAt(`LowerArm${S}`).distanceTo(h.bindAt(`UpperArm${S}`)), l2 = h.bindAt(`Palm${S}`).distanceTo(h.bindAt(`LowerArm${S}`));
       h.bone(`LowerArm${S}`)?.position.multiplyScalar(clamp((ARM_LEN - l2) / l1, 1, 1.8));
@@ -222,8 +225,7 @@ export class Hands {
     h.seat(SEAT_HIPS_Y);
     h.play('Sitting', { speed: 0 });
     h.tick(0.01);
-    // fit: head centre a little below the camera, hips on the seat; past a sensible build the spine
-    // gives way instead (the torso is cut away, only where the shoulders end up matters)
+    // Fit the seated spine between the pelvis and the head centre just below the camera.
     const rise = h.at('Head').y - SEAT_HIPS_Y;
     this.scale = clamp((eye.y - 0.07 - hips.y) / Math.max(0.3, rise), 0.92, 1.05);
     const want = (eye.y - 0.07 - hips.y) / this.scale;
@@ -235,9 +237,8 @@ export class Hands {
     const head = h.at('Head');
     h.group.scale.setScalar(this.scale);
     h.group.rotation.y = Math.PI;
-    // the figure faces -Z in the cab; put its head under the camera in x/z
-    h.group.position.set(eye.x + head.x * this.scale, hips.y - SEAT_HIPS_Y * this.scale, eye.z + head.z * this.scale);
-    h.hideBones(['Head', 'Neck']);
+    // Eyes sit ahead of the neck. Keep the jacket below and behind the driving view.
+    h.group.position.set(eye.x + head.x * this.scale, hips.y - SEAT_HIPS_Y * this.scale, eye.z + 0.045 + head.z * this.scale);
     const ab = h.bone('Abdomen');
     if (ab) { this.abdomen = ab.quaternion.clone(); this.lean(); }
     // the rigs only steer the modelled hands and carry things; their own skin stays hidden
@@ -332,14 +333,15 @@ export class Hands {
   /** IK the arm to the wrist, then seat the articulated hand on it, palm turned as asked. */
   private arm(a: Arm, rig: HandRig, side: 'L' | 'R', dt: number): void {
     const h = this.human;
-    h.reach(side, this.toGroup(a.wrist, _a), POLE[side], 1);
+    const pole = side === 'L' ? POLE.L : this.rightPole.lerp(a.task ? a.task.elbowPole ?? POLE.R : WHEEL_POLE_R, 1 - Math.exp(-14 * dt));
+    h.reach(side, this.toGroup(a.wrist, _a), pole, 1);
     if (a.task?.follow && !a.task.contact) {
       // Refine the wrist against the solved forearm, so the grip stays on the knob
       // throughout the circle instead of drifting by the length of the fingers.
       for (let i = 0; i < 3; i++) {
         const forward = h.at(`Palm${side}`, _c).sub(h.at(`LowerArm${side}`, _d)).normalize();
         const target = this.toGroup(a.pos, _e).addScaledVector(forward, -a.extent / this.scale);
-        h.reach(side, target, POLE[side], 1);
+        h.reach(side, target, pole, 1);
       }
     }
     this.seatRig(a, rig, side);
@@ -358,7 +360,7 @@ export class Hands {
         contactDistance = point.distanceTo(target) * this.scale;
         if (contactDistance < 0.0005 || i === (contact ? 6 : 2)) break;
         h.at(`Palm${side}`, wrist).add(target).sub(point);
-        h.reach(side, wrist, POLE[side], 1);
+        h.reach(side, wrist, pole, 1);
         this.seatRig(a, rig, side);
         this.poseHand(side, rig);
       }

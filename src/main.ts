@@ -1333,7 +1333,9 @@ async function boot(): Promise<void> {
     const w = window.innerWidth, h = window.innerHeight;
     renderer.resize(w, h);
     camera.aspect = w / h;
-    baseFov = title ? (w / h < 1.3 ? 62 : 46) : w / h < 1.3 ? 78 : 68;
+    // Keep the driver's mirror in the side window on narrower landscape displays.
+    const drivingFov = THREE.MathUtils.radToDeg(2 * Math.atan(1.12 / camera.aspect));
+    baseFov = title ? (camera.aspect < 1.3 ? 62 : 46) : clamp(drivingFov, 68, 80);
     camera.fov = baseFov;
     camera.updateProjectionMatrix();
   };
@@ -1456,6 +1458,12 @@ async function boot(): Promise<void> {
     } else {
       const back = input.lookBack ? 2.6 : 0;
       head.rotation.set(input.lookPitch * (1 - windowLean) + EYE_PITCH + jy * 0.4 - windowLean * .7, damp(head.rotation.y, (input.lookYaw + back) * (1 - windowLean) + windowLean * .9, 10, dt) + sway.x * 0.5, -vehicle.roll * 0.3 + jx * 0.6 + windowLean * .035);
+      // The eyes sweep around the neck when looking over a shoulder.
+      const neckRadius = 0.15;
+      const nod = 0.105 * Math.sin(Math.max(0, -input.lookPitch));
+      const eyeRadius = (neckRadius + nod) * (1 - windowLean);
+      head.position.x -= eyeRadius * Math.sin(head.rotation.y);
+      head.position.z += neckRadius * (1 - windowLean) - eyeRadius * Math.cos(head.rotation.y);
     }
 
     // a scene outside the cab has the camera

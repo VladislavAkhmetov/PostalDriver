@@ -17,6 +17,9 @@ export function makeCabinVinyl(): THREE.CanvasTexture {
 /** Dimensions shared by the steel apertures and their glass, in cabin metres. */
 export const SIDE_WINDOW = { x: .918, front: -1.82, rear: -.70, bottom: .58, top: 1.12, radius: .045, divider: -1.42, rake: .19 };
 
+/** Glass centres aligned with the front quarterlights from the driver's eye. */
+export const SIDE_MIRRORS = [[-1.14, .87, -1.80], [1.14, .87, -1.68]] as const;
+
 /** The windshield and the front quarterlight edge share one rake, not two
  * independently guessed rotations. Positive rake moves the top into the cab. */
 const glassSlope=SIDE_WINDOW.rake/(SIDE_WINDOW.top-SIDE_WINDOW.bottom);
@@ -190,11 +193,13 @@ export function addCabinStructure(b: Bucket): void {
     for(let i=0;i<loop.length-1;i++)bar(new THREE.Vector3(x+loop[i].x,.31,z+loop[i].y),new THREE.Vector3(x+loop[i+1].x,.31,z+loop[i+1].y),.0035,'#484b46');
   }
 
-  // Mirror arms terminate at the back of each housing, with fixed door mounts.
-  for(const s of [-1,1]) {
-    add('flat',boxGeo(.025,.11,.065),s*.944,.75,-1.875,trim);
-    const end=new THREE.Vector3(s*1.2,.84,-1.915);
-    bar(new THREE.Vector3(s*.957,.80,-1.875),end,.009);
-    bar(new THREE.Vector3(s*.957,.70,-1.875),end,.008);
+  // Door plates sit below the glass; the arms meet inside the back of each housing.
+  for (const [x, y, z] of SIDE_MIRRORS) {
+    const s = Math.sign(x);
+    const mountZ = z + .035;
+    add('flat', boxGeo(.026, .09, .075), s * .938, .535, mountZ, trim);
+    const end = new THREE.Vector3(x, y - .05, z - .034);
+    bar(new THREE.Vector3(s * .948, .56, mountZ), end, .009);
+    bar(new THREE.Vector3(s * .948, .51, mountZ), end, .008);
   }
 }
