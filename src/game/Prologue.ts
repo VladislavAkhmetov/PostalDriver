@@ -19,8 +19,11 @@ type Page = PrologueHooks['page'];
 
 const KARTATAY = 'Картатай';
 export const TRAIN_OPENING = {
-  setting: 'Май 1998 · Башкортостан',
-  line: 'Тимуру двадцать. Он едет домой из армии.',
+  setting: 'Башкортостан · Май 1998',
+  lines: [
+    'Тимуру двадцать, он едет домой из армии.',
+    'В июле собирается поступать в Уфу — впереди два месяца до экзаменов.',
+  ],
 };
 /** The film camera's date on the prints: the first working morning. */
 const FIRST_DAY = '’98 5 6';
@@ -69,12 +72,25 @@ export class Prologue {
   /** A player who missed the train caption gets the introduction here. */
   start(sawTrainOpening = false): void {
     const h = this.hooks;
-    const setting = sawTrainOpening ? 'Два дня спустя · Урманлы' : TRAIN_OPENING.setting;
-    const introduction = sawTrainOpening ? '' : 'Тимуру двадцать. Позавчера он вернулся домой из армии. ';
-    h.page(setting, introduction + 'Картатай тридцать лет возит почту по району. Сегодня он уезжает в Уфу. От работы дали путёвку на месяц в санаторий — подлечить ноги и сердце. Потом ещё неделя у сестры. Подменить деда больше некому, и Тимур согласился. Маршрут ему незнакомый, зато дед обещал всё показать. До Ключевска поедут вместе. Там, у почты, картатай сядет на автобус.', {
-      title: 'Сельская почта', image: ART.urmanly,
-      options: ['Утро. Во двор'],
-      pick: () => h.finish(),
+    const setting = sawTrainOpening ? 'Урманлы · Два дня спустя' : TRAIN_OPENING.setting;
+    const intro = sawTrainOpening
+      ? ''
+      : 'Тимуру двадцать, два дня назад он вернулся из армии. В июле собирается поступать в Уфу — впереди два месяца до экзаменов.\n\n';
+    const yardLine =
+      'Картатай тридцать лет возит почту, но сейчас уезжает по путёвке в санаторий.\nПодменить в отделении некого — до экзаменов на маршрут выйдет внук.';
+    const kartatayPage = () => h.page(
+      KARTATAY,
+      '— До Ключевска поведёшь ты, улым.\nПосмотрим, как вездеход держишь.',
+      {
+        image: ART.urmanly,
+        options: ['За руль'],
+        pick: () => h.finish(),
+      },
+    );
+    h.page(setting, intro + yardLine, {
+      image: ART.urmanly,
+      options: ['Дальше'],
+      pick: kartatayPage,
     });
   }
 }

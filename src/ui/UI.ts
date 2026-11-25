@@ -1289,7 +1289,7 @@ export class UI {
   storyPage(eyebrow: string, text: string, opts: { title?: string; speaker?: string; options?: string[]; pick?: (i: number) => void; skip?: () => void; image?: StoryImage; step?: [number, number] } = {}): void {
     this.hud.classList.add('hidden');
     const s = this.storyEl;
-    if (!s.isConnected) this.root.appendChild(s);
+    if (!s.isConnected) { s.classList.add('out'); this.root.appendChild(s); void s.offsetWidth; }
     const options = opts.options ?? ['Дальше'];
     const img = opts.image;
     const url = img ? storyArt(img.id) : null;

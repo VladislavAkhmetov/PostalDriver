@@ -1154,6 +1154,7 @@ async function boot(): Promise<void> {
   // ---- the prologue: home from the army, the drive with the grandfather, the keys
   let prologue: Prologue | null = null;
   let prologueCam = false;
+  let prologueT = 0;
   let prologueVan: VehicleModel | null = null;
   const preparePrologue = () => {
     atmo.setDayWeather(today.weather || 'Золотая осень');
@@ -1177,6 +1178,7 @@ async function boot(): Promise<void> {
     prologueVan.group.visible = true;
 
     prologueCam = true;
+    prologueT = 0;
     audio.startVillage(0.42);
 
     prologue = new Prologue({
@@ -1186,18 +1188,26 @@ async function boot(): Promise<void> {
         profile.prologue = true;
         saveProfile(profile);
         ui.hideStory();
-        prologueCam = false;
 
-        // Clean up exterior prologue van
-        if (prologueVan) {
-          scene.remove(prologueVan.group);
-          prologueVan = null;
-        }
-        audio.music(null, 1.8);
-        audio.stopVillage(2.0);
+        const curtain = document.createElement('div');
+        curtain.style.cssText = 'position:absolute;inset:0;z-index:45;background:#070807;opacity:0;pointer-events:none;transition:opacity 0.45s ease';
+        app.append(curtain);
+        void curtain.offsetWidth;
+        curtain.style.opacity = '1';
 
-        // the next morning, at home: the first working day's drive to the post office
-        toMorning();
+        setTimeout(() => {
+          prologueCam = false;
+          if (prologueVan) {
+            scene.remove(prologueVan.group);
+            prologueVan = null;
+          }
+          audio.music(null, 1.8);
+          audio.stopVillage(2.0);
+          toMorning();
+          curtain.style.transition = 'opacity 0.65s ease';
+          curtain.style.opacity = '0';
+          setTimeout(() => curtain.remove(), 700);
+        }, 460);
       },
     });
     return prologue;
@@ -1443,10 +1453,12 @@ async function boot(): Promise<void> {
     if (!started) {
       titleT += dt;
       if (prologueCam) {
-        // Real in-engine 3D render framing the Bukhanka in the family yard (Angle 1)
-        const cp = world.yardPoint(3.4, 7.6);
+        // Real in-engine 3D render framing the Bukhanka in the family yard with a slow push-in
+        prologueT += dt;
+        const push = Math.min(1, prologueT / 18);
+        const cp = world.yardPoint(3.4 - push * 0.65, 7.6 - push * 0.85);
         const lp = world.yardPoint(-1.6, -1.0);
-        camera.position.set(cp.x + Math.sin(t * 0.12) * 0.08, cp.y + 1.42 + Math.cos(t * 0.16) * 0.03, cp.z);
+        camera.position.set(cp.x, cp.y + 1.42 - push * 0.04, cp.z);
         camera.lookAt(lp.x, lp.y + 1.25, lp.z);
         ui.setTitleFade(0, '#000000');
         audio.updateVillage(dt);

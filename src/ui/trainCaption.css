@@ -1,23 +1,24 @@
 .train-caption {
   position: absolute;
-  left: calc(clamp(1rem, 3vw, 2.5rem) + var(--safe-l, 0px));
-  bottom: calc(clamp(1.1rem, 4vh, 2rem) + var(--safe-b, 0px));
+  left: 50%;
+  top: 71%;
+  transform: translate(-50%, -50%);
   z-index: 1;
   isolation: isolate;
-  max-width: min(30rem, calc(100% - 10rem - var(--safe-l, 0px) - var(--safe-r, 0px)));
-  color: #f5f0e3;
-  text-shadow: 0 1px 3px #12150f, 0 0 8px rgba(15, 19, 13, 0.7);
+  width: min(52rem, calc(100% - 2.5rem - var(--safe-l, 0px) - var(--safe-r, 0px)));
+  text-align: center;
+  color: #f5efe0;
   pointer-events: none;
   opacity: 0;
-  transition: opacity 0.65s ease-in-out;
+  transition: opacity 0.7s ease-in-out;
 }
 
 .train-caption::before {
   content: '';
   position: absolute;
   z-index: -1;
-  inset: -1.5rem -2rem;
-  background: radial-gradient(ellipse, rgba(14, 17, 12, 0.67) 0%, rgba(14, 17, 12, 0.38) 48%, transparent 74%);
+  inset: -2.5rem -4rem;
+  background: radial-gradient(ellipse 64% 56% at 50% 50%, rgba(9, 11, 10, 0.74) 0%, rgba(9, 11, 10, 0.44) 50%, transparent 78%);
 }
 
 .train-caption.is-visible {
@@ -26,32 +27,39 @@
 
 .train-caption-place {
   display: block;
-  margin-bottom: 0.25rem;
-  font: 700 clamp(0.76rem, 1.15vw, 0.9rem) / 1.2 var(--f-narrow);
-  color: #eddbb7;
-  letter-spacing: 0.09em;
+  margin-bottom: 0.55rem;
+  font: 700 clamp(0.78rem, 1.15vw, 0.94rem) / 1.2 var(--f-narrow);
+  color: #e8d7b4;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
+  text-shadow: 0 1px 4px rgba(8, 10, 9, 0.9);
 }
 
 .train-caption-line {
   margin: 0;
-  font: 400 clamp(1rem, 1.75vw, 1.3rem) / 1.32 var(--f-sans);
-  text-wrap: balance;
+  font: 400 clamp(1.05rem, 1.65vw, 1.32rem) / 1.42 var(--f-serif);
+  color: #f5efe0;
+  text-shadow: 0 1px 4px rgba(8, 10, 9, 0.9), 0 0 12px rgba(8, 10, 9, 0.55);
+}
+
+.train-caption-line + .train-caption-line {
+  margin-top: 0.25rem;
 }
 
 @media (max-width: 540px) {
   .train-caption {
-    right: calc(1rem + var(--safe-r, 0px));
-    bottom: calc(4.5rem + var(--safe-b, 0px));
-    max-width: 23rem;
+    top: 68%;
+    width: calc(100% - 2rem - var(--safe-l, 0px) - var(--safe-r, 0px));
+  }
+  .train-caption-line {
+    font-size: clamp(1rem, 4.4vw, 1.2rem);
   }
 }
 
 @media (max-height: 460px) and (orientation: landscape) {
   .train-caption {
-    bottom: calc(0.75rem + var(--safe-b, 0px));
-    right: auto;
-    max-width: calc(100% - 10rem - var(--safe-l, 0px) - var(--safe-r, 0px));
+    top: 64%;
+    width: min(44rem, calc(100% - 4rem - var(--safe-l, 0px) - var(--safe-r, 0px)));
   }
   .train-caption-line {
     font-size: 1rem;

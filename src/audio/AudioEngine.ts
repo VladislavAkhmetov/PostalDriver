@@ -74,8 +74,16 @@ export class AudioEngine {
   private starterBuffer: AudioBuffer | null = null;
   private hornBuffer: AudioBuffer | null = null;
   private trainHornBuffer: AudioBuffer | null = null;
-  private trainRideBuffer: AudioBuffer | null = null;
-  private trainRideSource: AudioBufferSourceNode | null = null;
+  private trainRideGain: GainNode | null = null;
+  private trainRideFading = false;
+  private readonly trainRideTracks: {
+    file: string;
+    buffer: AudioBuffer | null;
+    source: AudioBufferSourceNode | null;
+  }[] = [
+    { file: 'elektrichka-vestibule.mp3', buffer: null, source: null },
+    { file: 'vestibule-announcement.wav', buffer: null, source: null },
+  ];
   private villageScale: number | null = null;
   private handbrakePullBuffer: AudioBuffer | null = null;
   private handbrakeReleaseBuffer: AudioBuffer | null = null;
@@ -143,14 +151,16 @@ export class AudioEngine {
     this.master = ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 0.85;
     this.master.connect(comp).connect(ctx.destination);
-    void fetch(`${import.meta.env.BASE_URL}sound-samples/elektrichka-vestibule.mp3`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.arrayBuffer();
-      })
-      .then((data) => ctx.decodeAudioData(data))
-      .then((buffer) => { this.trainRideBuffer = buffer; })
-      .catch((e) => console.warn('train ride recording unavailable', e));
+    for (const track of this.trainRideTracks) {
+      void fetch(`${import.meta.env.BASE_URL}sound-samples/${track.file}`)
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.arrayBuffer();
+        })
+        .then((data) => ctx.decodeAudioData(data))
+        .then((buffer) => { track.buffer = buffer; })
+        .catch((e) => console.warn('train ride recording unavailable', track.file, e));
+    }
     this.voiceBus = ctx.createGain();
     this.voiceBus.connect(this.master);
     // cabin muffling for exterior sounds
@@ -378,34 +388,57 @@ export class AudioEngine {
   updateTrainRide(elapsed: number, duration: number): void {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running' || elapsed >= duration) {
-      this.stopTrainRide();
+      if (!this.trainRideFading) this.stopTrainRide();
       return;
     }
-    const buffer = this.trainRideBuffer;
-    if (!buffer || this.trainRideSource) return;
-
+    if (this.trainRideFading) return;
+    if (!this.trainRideGain) {
+      this.trainRideGain = ctx.createGain();
+      this.trainRideGain.gain.value = 1;
+      this.trainRideGain.connect(this.master);
+    }
     const offset = Math.max(0, elapsed);
-    const end = Math.min(duration, buffer.duration);
-    if (offset >= end) return;
+    const startTime = ctx.currentTime;
+    for (const track of this.trainRideTracks) {
+      const { buffer } = track;
+      if (!buffer || track.source) continue;
+      const end = Math.min(duration, buffer.duration);
+      if (offset >= end) continue;
 
-    const source = ctx.createBufferSource();
-    source.buffer = buffer;
-    source.connect(this.master);
-    source.onended = () => {
-      if (this.trainRideSource === source) this.trainRideSource = null;
-      source.disconnect();
-    };
-    source.start(0, offset, end - offset);
-    this.trainRideSource = source;
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(this.trainRideGain);
+      source.start(startTime, offset, end - offset);
+      // Keep the source until the scene pauses or ends so it cannot restart at the tail.
+      track.source = source;
+    }
+  }
+
+  fadeOutTrainRide(seconds = 0.9): void {
+    if (this.trainRideFading) return;
+    this.trainRideFading = true;
+    const ctx = this.ctx;
+    const g = this.trainRideGain;
+    if (!ctx || !g) return;
+    const now = ctx.currentTime;
+    g.gain.cancelScheduledValues(now);
+    g.gain.setValueAtTime(g.gain.value, now);
+    g.gain.linearRampToValueAtTime(0, now + Math.max(0.05, seconds));
   }
 
   stopTrainRide(): void {
-    const source = this.trainRideSource;
-    if (!source) return;
-    this.trainRideSource = null;
-    source.onended = null;
-    source.stop();
-    source.disconnect();
+    this.trainRideFading = false;
+    for (const track of this.trainRideTracks) {
+      const { source } = track;
+      if (!source) continue;
+      source.stop();
+      source.disconnect();
+      track.source = null;
+    }
+    if (this.trainRideGain) {
+      this.trainRideGain.disconnect();
+      this.trainRideGain = null;
+    }
   }
 
   /** First tap or key press: wake the audio context and any radio the browser refused to start. */
