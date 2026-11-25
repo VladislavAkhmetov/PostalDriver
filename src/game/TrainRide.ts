@@ -1,7 +1,6 @@
 import type { RetroRenderer } from '../core/Renderer';
 import type { Textures } from '../core/textures';
 import type { AudioEngine } from '../audio/AudioEngine';
-import { createTrainDoor } from '../ui/TrainDoor';
 import { TrainScenery } from '../world/TrainScenery';
 
 const RIDE_SECONDS = 10;
@@ -28,9 +27,8 @@ export class TrainRide {
   ) {
     this.scenery = new TrainScenery(textures);
     this.overlay.style.cssText = 'position:absolute;inset:0;z-index:11;overflow:hidden;isolation:isolate';
-    const door = document.createElement('div');
-    door.style.cssText = 'position:absolute;inset:0;z-index:0;pointer-events:none';
-    door.append(createTrainDoor());
+    this.overlay.setAttribute('role', 'group');
+    this.overlay.setAttribute('aria-label', 'Тамбур электрички. На стекле «НЕ ПРИСЛОНЯТЬСЯ». За окном лес переходит в поле, затем появляются дома.');
     this.fade.style.cssText = 'position:absolute;inset:0;z-index:1;background:#0c1110;pointer-events:none';
 
     const skip = document.createElement('button');
@@ -45,7 +43,7 @@ export class TrainRide {
       e.stopPropagation();
       this.skipped = true;
     }, { signal });
-    this.overlay.append(door, this.fade, skip);
+    this.overlay.append(this.fade, skip);
     parent.append(this.overlay);
     window.addEventListener('keydown', this.onKey, { capture: true, signal });
     document.addEventListener('visibilitychange', this.onVisibility, { signal });

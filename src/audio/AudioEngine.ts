@@ -143,6 +143,14 @@ export class AudioEngine {
     this.master = ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 0.85;
     this.master.connect(comp).connect(ctx.destination);
+    void fetch(`${import.meta.env.BASE_URL}sound-samples/elektrichka-vestibule.mp3`)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.arrayBuffer();
+      })
+      .then((data) => ctx.decodeAudioData(data))
+      .then((buffer) => { this.trainRideBuffer = buffer; })
+      .catch((e) => console.warn('train ride recording unavailable', e));
     this.voiceBus = ctx.createGain();
     this.voiceBus.connect(this.master);
     // cabin muffling for exterior sounds
@@ -369,21 +377,25 @@ export class AudioEngine {
   /** Start or rejoin the vestibule soundtrack at the current visible-time offset. */
   updateTrainRide(elapsed: number, duration: number): void {
     const ctx = this.ctx;
-    if (!ctx || ctx.state !== 'running') {
+    if (!ctx || ctx.state !== 'running' || elapsed >= duration) {
       this.stopTrainRide();
       return;
     }
-    if (this.trainRideSource) return;
+    const buffer = this.trainRideBuffer;
+    if (!buffer || this.trainRideSource) return;
 
-    const startedAt = performance.now();
-    if (this.trainRideBuffer?.duration !== duration) this.trainRideBuffer = this.buildTrainRideBuffer(ctx, duration);
-    const offset = elapsed + (performance.now() - startedAt) / 1000;
-    if (offset >= duration) return;
+    const offset = Math.max(0, elapsed);
+    const end = Math.min(duration, buffer.duration);
+    if (offset >= end) return;
 
     const source = ctx.createBufferSource();
-    source.buffer = this.trainRideBuffer;
+    source.buffer = buffer;
     source.connect(this.master);
-    source.start(0, offset);
+    source.onended = () => {
+      if (this.trainRideSource === source) this.trainRideSource = null;
+      source.disconnect();
+    };
+    source.start(0, offset, end - offset);
     this.trainRideSource = source;
   }
 
@@ -391,60 +403,9 @@ export class AudioEngine {
     const source = this.trainRideSource;
     if (!source) return;
     this.trainRideSource = null;
+    source.onended = null;
     source.stop();
     source.disconnect();
-  }
-
-  private buildTrainRideBuffer(ctx: AudioContext, duration: number): AudioBuffer {
-    const rate = 22050;
-    const buffer = ctx.createBuffer(1, Math.round(duration * rate), rate);
-    const samples = buffer.getChannelData(0);
-    const tau = Math.PI * 2;
-    let low = 0;
-    let mid = 0;
-    for (let i = 0; i < samples.length; i++) {
-      const time = i / rate;
-      const noise = Math.random() * 2 - 1;
-      low += (noise - low) * 0.045;
-      mid += (noise - mid) * 0.17;
-      const flutter = 0.24 * Math.sin(tau * 2.4 * time);
-      const hum = 0.021 * Math.sin(tau * 52 * time + flutter) + 0.009 * Math.sin(tau * 104 * time);
-      samples[i] = (low * 0.26 + mid * 0.065 + hum) * Math.min(1, time / 0.07);
-    }
-
-    const clack = (at: number, strength: number) => {
-      const start = Math.round(at * rate);
-      const length = Math.min(Math.round(0.09 * rate), samples.length - start);
-      let rasp = 0;
-      for (let i = 0; i < length; i++) {
-        const time = i / rate;
-        const noise = Math.random() * 2 - 1;
-        rasp += (noise - rasp) * 0.22;
-        const body = 0.18 * Math.sin(tau * 112 * time) + 0.084 * Math.sin(tau * 288 * time);
-        const strike = (0.17 * rasp + 0.09 * noise) * Math.exp(-time * 125);
-        samples[start + i] += strength * Math.min(1, time / 0.0015) * (body * Math.exp(-time * 57) + strike);
-      }
-    };
-    // Work back from the cut so its last audible accent is the second wheel impact.
-    for (let joint = duration - 0.055; joint > 0.3; joint -= 1.04) {
-      clack(joint - 0.115, 0.83);
-      clack(joint, 1);
-    }
-
-    for (const [at, seconds] of [[2.8, 0.23], [6.5, 0.36]]) {
-      const start = Math.round(at * rate);
-      const length = Math.min(Math.round(seconds * rate), samples.length - start);
-      for (let i = 0; i < length; i++) {
-        const time = i / rate;
-        const envelope = Math.sin(Math.PI * i / length) * (0.7 + 0.3 * Math.sin(tau * 29 * time));
-        const rattle = Math.sin(tau * 139 * time) + 0.45 * Math.sin(tau * 417 * time);
-        samples[start + i] += 0.043 * rattle * envelope;
-      }
-    }
-
-    const release = Math.round(0.008 * rate);
-    for (let i = 0; i < release; i++) samples[samples.length - 1 - i] *= i / release;
-    return buffer;
   }
 
   /** First tap or key press: wake the audio context and any radio the browser refused to start. */

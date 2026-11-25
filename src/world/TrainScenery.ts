@@ -1,48 +1,35 @@
 import * as THREE from 'three';
+import { barn, folkHouse, munca } from './Urmanly';
 import { Atmosphere } from './Atmosphere';
-import { Bucket, boxGeo, crossQuads, gableRoof, planeGeo } from '../core/geom';
-import { paint, type Textures } from '../core/textures';
+import { TrainDoor } from './TrainDoor';
+import { Bucket, boxGeo, crossQuads, planeGeo } from '../core/geom';
+import { FOLK_SCHEMES, folkGableTex, folkWindowTex, paint, type Textures } from '../core/textures';
 import type { RetroRenderer } from '../core/Renderer';
 import { fbm, mulberry32, rand, smoothstep, type RNG } from '../core/math';
 import { T as placeTransform, bench, fence, haystack, pole, well, woodpile, type Collider, type Place } from './Props';
 
-/**
- * Side window of a moving elektrichka, early May, Bashkortostan.
- * The pass fills the renderer's viewport; the shot is composed for a mask
- * covering the margins, leaving the glass at about x 20–83% and y 8–90%.
- *
- * The train runs along +Z. The eye looks along +X.
- *   t = 0       edge of the conifers
- *   t = 1…3     one concrete pole close to the glass
- *   t = 3…6     open pale field (backdrop for dark red type on the glass)
- *   t = 6…9     village edge, weathered blue roof seen through trees
- */
-
+/** Sideways from the train. The last house carries the same carved blue sun as the courtyard. */
 const SPEED = 16;
 const EYE = 2.48;
-const HOUR = 9.5;
+const DOOR_DISTANCE = 0.8;
+const REST_YAW = -Math.PI / 2 - 0.07;
+const REST_PITCH = -0.045;
+const MORNING_ROUTE_S = 560;
 const POLE_X = 5.35;
 const POLE_Z = SPEED * 2;
-const BLUE_X = 34;
-const BLUE_Z = SPEED * 7.55;
+const BLUE_X = 26;
+const BLUE_Z = SPEED * 9.55;
 const SHED_X = 22.5;
 const SHED_Z = SPEED * 6.75;
 const GREY_X = 47;
-const GREY_Z = SPEED * 8.55;
+const GREY_Z = SPEED * 7.4;
 
-const SUN_ELEV = Math.sin(((HOUR - 6) / 12) * Math.PI) * 58 * (Math.PI / 180);
-const SUN_AZ = (90 + HOUR * 15) * (Math.PI / 180);
-const SUN = new THREE.Vector3(
-  Math.cos(SUN_ELEV) * Math.sin(SUN_AZ),
-  Math.sin(SUN_ELEV),
-  -Math.cos(SUN_ELEV) * Math.cos(SUN_AZ),
-);
-
-const PALE = new THREE.Color('#efe4c2');
-const YOUNG = new THREE.Color('#d7e4a4');
-const MEADOW = new THREE.Color('#b9c88e');
+const PALE = new THREE.Color('#d8ca9d');
+const YOUNG = new THREE.Color('#b9c497');
+const MEADOW = new THREE.Color('#97a374');
 const FLOOR = new THREE.Color('#6e7a4a');
 const DAMP = new THREE.Color('#8d9864');
+const STUBBLE = new THREE.Color('#ae906b');
 const YARD = new THREE.Color('#c6bc9a');
 
 type Put = (key: string, g: THREE.BufferGeometry, m?: THREE.Matrix4, color?: THREE.ColorRepresentation) => void;
@@ -83,7 +70,7 @@ function frameFov(aspect: number): number {
   const windowFrac = 0.63;
   const tanHalfH = Math.tan((62 * Math.PI) / 360) / windowFrac;
   const vFov = 2 * Math.atan(tanHalfH / Math.max(0.42, aspect)) * (180 / Math.PI);
-  return THREE.MathUtils.clamp(vFov, 48, 74);
+  return THREE.MathUtils.clamp(vFov * 0.83, 40, 65);
 }
 
 function displace(
@@ -111,8 +98,7 @@ function displace(
   const c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
     tint(pos.getX(i), pos.getZ(i), nrm.getY(i), c);
-    const nd = nrm.getX(i) * SUN.x + nrm.getY(i) * SUN.y + nrm.getZ(i) * SUN.z;
-    c.multiplyScalar((0.88 + 0.18 * THREE.MathUtils.clamp(nd, 0, 1)) * contact(pos.getX(i), pos.getZ(i)));
+    c.multiplyScalar(contact(pos.getX(i), pos.getZ(i)));
     col[i * 3] = c.r;
     col[i * 3 + 1] = c.g;
     col[i * 3 + 2] = c.b;
@@ -126,8 +112,16 @@ function fieldTint(x: number, z: number, _ny: number, out: THREE.Color): void {
   out.copy(MEADOW).lerp(YOUNG, smoothstep(0.38, 0.72, n));
   const wood = smoothstep(30, 10, z) * smoothstep(52, 8, x);
   out.lerp(FLOOR, wood * 0.85);
+  // Pool the low morning light between the trunks, before the meadow opens.
+  const canopy = fbm(x * 0.12 + z * 0.08, z * 0.27, 3, 31);
+  out.multiplyScalar(1 - wood * (0.18 + 0.36 * smoothstep(0.3, 0.63, canopy)));
   const open = smoothstep(34, 48, z) * (1 - smoothstep(98, 112, z)) * smoothstep(11, 18, x) * (1 - smoothstep(78, 118, x));
   out.lerp(PALE, open * (0.72 + 0.28 * n));
+  // Long strips of last year's stubble and turned soil run obliquely away from the track.
+  const cross = x + z * 0.16 + 3 * Math.sin(z * 0.035);
+  const plot = smoothstep(31, 33, cross) * (1 - smoothstep(61, 64, cross));
+  const rows = 0.5 + 0.5 * Math.sin(cross * 0.95);
+  out.lerp(STUBBLE, open * plot * (0.46 + 0.25 * rows));
   const yard = smoothstep(104, 116, z) * (1 - smoothstep(156, 172, z)) * smoothstep(16, 26, x) * (1 - smoothstep(58, 72, x));
   out.lerp(YARD, yard * 0.55);
   if (Math.abs(x - 8.7) < 2.4) out.lerp(DAMP, 0.5 * (1 - Math.abs(x - 8.7) / 2.4));
@@ -204,42 +198,6 @@ function ribbon(samples: { x: number; z: number; half: number }[], lift: number)
   return geo;
 }
 
-function cottage(put: Put, p: Place, o: { w: number; d: number; h: number; roof: string; wall: string; logs: boolean; windows: boolean; aerial: boolean }): void {
-  const { w, d, h: hw } = o;
-  const base = 0.42;
-  const wall = o.logs ? 'logs' : 'boards';
-  put('concrete', boxGeo(w + 0.36, 0.72, d + 0.36), placeTransform(p, 0, base - 0.28, 0), '#9a9488');
-  put(wall, boxGeo(w, hw, d, 1.55), placeTransform(p, 0, base + hw / 2, 0), o.wall);
-  if (o.logs) {
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-      put('woodEnds', boxGeo(0.3, hw, 0.3, 0.55), placeTransform(p, sx * (w / 2 + 0.05), base + hw / 2, sz * (d / 2 + 0.05)), '#c4b496');
-    }
-  }
-  const rise = w * (o.windows ? 0.48 : 0.34);
-  const { roof, gables } = gableRoof(w, d, rise, 0.4, 1.35);
-  put('metalRoof', roof, placeTransform(p, 0, base + hw, 0), o.roof);
-  put('boards', gables, placeTransform(p, 0, base + hw, 0), '#e4dcc8');
-  put('flat', boxGeo(0.16, 0.09, d + 0.85), placeTransform(p, -(w / 2 + 0.1), base + hw + 0.02, 0), '#f5f1e6');
-  put('flat', boxGeo(0.16, 0.09, d + 0.85), placeTransform(p, w / 2 + 0.1, base + hw + 0.02, 0), '#f5f1e6');
-  const face = -Math.PI / 2;
-  if (o.windows) {
-    const wy = base + hw * 0.56;
-    for (const z of [-d * 0.2, d * 0.14]) {
-      put('flat', planeGeo(1.28, 1.66), placeTransform(p, -w / 2 - 0.03, wy, z, 0, face), '#f7f3ea');
-      put('winBlue', planeGeo(1.02, 1.36), placeTransform(p, -w / 2 - 0.055, wy, z, 0, face));
-    }
-    put('door', planeGeo(0.84, 1.86), placeTransform(p, -w / 2 - 0.055, base + 0.96, d * 0.38, 0, face));
-    put('brickRed', boxGeo(0.46, 1.2, 0.46), placeTransform(p, w * 0.16, base + hw + rise * 0.58, -d * 0.06), '#c48472');
-  } else {
-    put('door', planeGeo(0.78, 1.7), placeTransform(p, -w / 2 - 0.04, base + 0.88, 0.15, 0, face));
-  }
-  if (o.aerial) {
-    const top = base + hw + rise;
-    put('flat', boxGeo(0.04, 1.45, 0.04), placeTransform(p, -w * 0.18, top + 0.4, d * 0.1), '#3a3a38');
-    for (let i = 0; i < 3; i++) put('flat', boxGeo(0.64 - i * 0.14, 0.025, 0.025), placeTransform(p, -w * 0.18, top + 0.62 + i * 0.24, d * 0.1), '#3a3a38');
-  }
-}
-
 function plant(list: Sprout[], x: number, z: number, h: number, tint: THREE.ColorRepresentation): void {
   list.push({ x, z, h, tint });
 }
@@ -282,6 +240,8 @@ function openGlass(x: number, z: number): boolean {
 
 export class TrainScenery {
   private readonly scene = new THREE.Scene();
+  private readonly door = new TrainDoor();
+  private readonly reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   private readonly camera = new THREE.PerspectiveCamera(56, 16 / 9, 0.18, 2000);
   private readonly atmo: Atmosphere;
   private readonly tex: THREE.Texture[] = [];
@@ -290,20 +250,18 @@ export class TrainScenery {
 
   constructor(T: Textures) {
     this.camera.rotation.order = 'YXZ';
+    this.door.rotation.set(REST_PITCH, REST_YAW, 0, 'YXZ');
+    this.scene.add(this.door);
     this.atmo = new Atmosphere(this.scene);
-    this.atmo.setDayWeather('Ясно');
-    this.atmo.setClock(HOUR);
-    this.atmo.update(40, 2000, this.camera.position);
+    this.atmo.update(40, MORNING_ROUTE_S, this.camera.position);
     this.atmo.sun.castShadow = false;
-    this.atmo.sun.intensity = 1.85;
-    this.atmo.hemi.intensity = 1.3;
 
     const tuftMap = paint(32, 64, (g, w, h, r) => {
       g.clearRect(0, 0, w, h);
       for (let i = 0; i < 16; i++) {
         const x = Math.floor(4 + r() * (w - 8));
         const top = Math.floor(4 + r() * 28);
-        const lean = (r() - 0.5) * 7;
+        const lean = (r() - 0.5) * 20;
         g.fillStyle = r() < 0.4 ? '#e3ecc0' : r() < 0.75 ? '#c5d892' : '#8fb068';
         for (let y = top; y < h; y++) {
           const blade = x + Math.floor((lean * (h - y)) / Math.max(1, h - top));
@@ -407,9 +365,20 @@ export class TrainScenery {
     this.scene.add(laneMesh);
 
     const at = (x: number, z: number, rot = 0): Place => ({ x, y: landY(x, z), z, rot });
-    cottage(put, at(BLUE_X, BLUE_Z), { w: 8.6, d: 6.6, h: 2.82, roof: '#9ec8e2', wall: '#eadcc6', logs: true, windows: true, aerial: true });
-    cottage(put, at(SHED_X, SHED_Z), { w: 4.4, d: 3.5, h: 2.15, roof: '#a85b42', wall: '#d2c2a8', logs: false, windows: false, aerial: false });
-    cottage(put, at(GREY_X, GREY_Z), { w: 6.4, d: 5.5, h: 2.5, roof: '#c9ccc4', wall: '#dccdb6', logs: true, windows: true, aerial: false });
+    const cols: Collider[] = [];
+    const scheme = FOLK_SCHEMES[1];
+    const gable = folkGableTex(scheme, 321);
+    const window = folkWindowTex(scheme, 311);
+    this.tex.push(gable, window);
+    mats.gable = lambert(gable, { alphaTest: 0.5, side: DS });
+    mats.carving = lambert(window, { alphaTest: 0.5, side: DS });
+    mats.winWhite = lambert(T.winWhite, { alphaTest: 0.5 });
+    mats.rust = lambert(T.rust);
+    const housePaint = { ...scheme, gate: 'boards', win: 'carving', winLit: 'carving', gable: 'gable' };
+    folkHouse(bucket, at(BLUE_X, BLUE_Z, -1.18), mulberry32(23), housePaint, cols,
+      { w: 7.2, d: 8.5, yard: 1, lit: false, aerial: true });
+    barn(bucket, at(SHED_X + 6, SHED_Z, -1.32), mulberry32(52), cols);
+    munca(bucket, at(GREY_X, GREY_Z, -1.9), mulberry32(44), cols);
 
     const yard = at(BLUE_X - 7.5, BLUE_Z + 4.2);
     put('flat', boxGeo(3.4, 0.02, 0.03), placeTransform(yard, 0, 1.65, 0), '#5c5144');
@@ -421,7 +390,6 @@ export class TrainScenery {
     put('dirt', boxGeo(3.2, 0.14, 1.15, 1.2), placeTransform(at(BLUE_X, BLUE_Z), 2.4, 0.05, 4.5), '#a68460');
     put('flat', boxGeo(2.9, 0.04, 0.95), placeTransform(at(BLUE_X, BLUE_Z), 2.4, 0.14, 4.5), '#b7c888');
 
-    const cols: Collider[] = [];
     const propRng = mulberry32(1998);
     pole(bucket, { x: POLE_X, y: landY(POLE_X, POLE_Z) - 0.2, z: POLE_Z, rot: 0 }, mulberry32(11), true);
     fence(bucket, { ...at(18.6, BLUE_Z - 8.5), rot: Math.PI / 2 }, 9, propRng);
@@ -467,13 +435,13 @@ export class TrainScenery {
     plant(lists.bloom, 13.2, BLUE_Z - 10, 3.4, '#f7f8f2');
     plant(lists.bloom, 15.6, BLUE_Z + 12, 2.9, '#f3f6ee');
     plant(lists.bloom, 17.4, GREY_Z - 5, 3.1, '#f6f4ef');
-    scatter(rng, lists.tuft, 70, 4.3, 8.4, -16, 200, 1.25, 0.38, 0.72, '#e7f0c6', () => true);
-    scatter(rng, lists.tuft, 36, 14, 48, 40, 100, 2.4, 0.28, 0.55, '#f3f6d8', (x) => x > 13);
+    scatter(rng, lists.tuft, 95, 4.3, 8.4, -16, 200, 1, 0.19, 0.36, '#e7f0c6', () => true);
+    scatter(rng, lists.tuft, 54, 14, 48, 40, 100, 1.7, 0.13, 0.33, '#f3f6d8', (x) => x > 13);
     scatter(rng, lists.spruce, 420, 134, 222, -110, 260, 4.5, 14, 22, '#b7c3bb', () => true);
     scatter(rng, lists.pine, 120, 140, 216, -105, 260, 5.5, 15, 23, '#c5d0c6', () => true);
     scatter(rng, lists.birch, 60, 125, 188, -100, 250, 6, 12, 18, '#c9d6b4', () => true);
 
-    const aspect: Record<TreeKind, number> = { spruce: 0.46, pine: 0.52, birch: 0.52, bush: 1.05, bloom: 0.95, tuft: 0.72 };
+    const aspect: Record<TreeKind, number> = { spruce: 0.46, pine: 0.52, birch: 0.52, bush: 1.05, bloom: 0.95, tuft: 1.5 };
     const matOf: Record<TreeKind, THREE.Material> = { spruce, pine, birch, bush, bloom, tuft };
     const geoOf: Record<TreeKind, THREE.BufferGeometry> = {
       spruce: crossQuads(3), pine: crossQuads(3), birch: crossQuads(3),
@@ -513,27 +481,35 @@ export class TrainScenery {
     const t = Math.max(0, elapsedSeconds);
     const dt = this.prevT < 0 ? 0.016 : Math.min(0.05, Math.max(0, t - this.prevT));
     this.prevT = t;
-    const joint = Math.sin(t * 10.6) * 0.006;
-    const heave = Math.sin(t * 2.35) * 0.013;
+    // The blue gable draws the passenger's gaze for the last few metres.
+    const motion = this.reducedMotion.matches ? 0 : 1;
+    const following = smoothstep(7.7, 9.9, t) * motion;
+    const bearing = Math.atan2(BLUE_Z - SPEED * t, BLUE_X);
+    const settle = motion * Math.sin(t * 2.04 + 0.48 * Math.sin(t * 0.83));
+    const lift = motion * (Math.sin(t * 2.85 + 0.55) + 0.32 * Math.sin(t * 4.1));
     this.camera.position.set(
-      0.42 + Math.sin(t * 1.55) * 0.017,
-      EYE + joint + heave,
-      SPEED * t,
+      0.42 + settle * 0.016,
+      EYE + lift * 0.009,
+      SPEED * t + settle * 0.015,
     );
     this.camera.rotation.set(
-      -0.092 + Math.sin(t * 1.15) * 0.0025,
-      -Math.PI / 2 + Math.sin(t * 0.55) * 0.006,
-      Math.sin(t * 1.4) * 0.004,
+      REST_PITCH + lift * 0.0017 + following * 0.017,
+      REST_YAW - THREE.MathUtils.clamp(bearing, -0.32, 0.32) * following * 0.18 + settle * 0.002,
+      settle * 0.002,
     );
     this.camera.aspect = width / height;
     this.camera.fov = frameFov(this.camera.aspect);
     this.camera.updateProjectionMatrix();
-    this.atmo.update(dt, 2000, this.camera.position);
-    this.atmo.sun.intensity = 1.85;
-    this.atmo.hemi.intensity = 1.3;
+    const glassHeight = 2 * DOOR_DISTANCE * Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const clearing = smoothstep(1.35, 3.4, t);
+    const shade = (1 - clearing) * (0.13 + 0.15 * Math.sin(3.7 * t + 0.8) ** 2);
+    this.door.light(0.98 - shade);
+    this.door.layout(this.camera.aspect);
+    this.door.scale.set(glassHeight * this.camera.aspect, glassHeight, 1);
+    this.door.position.set(0.42, EYE, SPEED * t);
+    this.door.translateZ(-DOOR_DISTANCE);
+    this.atmo.update(dt, MORNING_ROUTE_S, this.camera.position);
 
-    this.atmo.fog.near = 46;
-    this.atmo.fog.far = 260;
     renderer.setGrade(this.atmo.grade);
     renderer.render(this.scene, this.camera);
   }
@@ -541,6 +517,8 @@ export class TrainScenery {
   dispose(): void {
     if (this.dead) return;
     this.dead = true;
+    this.door.removeFromParent();
+    this.door.dispose();
     const geos = new Set<THREE.BufferGeometry>();
     const mats = new Set<THREE.Material>();
     this.scene.traverse((obj) => {
