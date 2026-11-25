@@ -54,7 +54,7 @@ export class AudioEngine {
   /** The game's own music (the title theme, scored moments): clean, past the dashboard speaker. */
   score: Score | null = null;
   /** The piece meant to be on (asked for before the audio graph is built, it starts once it is). */
-  private piece: Piece | null = null;
+  private piece: { name: Piece; scale: number } | null = null;
   muted = false;
   /** On the title screen only the radio is audible; the engine and the world wait for the drive. */
   private radioOnly = true;
@@ -74,6 +74,9 @@ export class AudioEngine {
   private starterBuffer: AudioBuffer | null = null;
   private hornBuffer: AudioBuffer | null = null;
   private trainHornBuffer: AudioBuffer | null = null;
+  private trainRideBuffer: AudioBuffer | null = null;
+  private trainRideSource: AudioBufferSourceNode | null = null;
+  private villageScale: number | null = null;
   private handbrakePullBuffer: AudioBuffer | null = null;
   private handbrakeReleaseBuffer: AudioBuffer | null = null;
   private switchOnBuffer: AudioBuffer | null = null;
@@ -304,9 +307,10 @@ export class AudioEngine {
     });
     this.tape = new Tape(ctx, this.master, this.buffers.white);
     this.villageAmbience = new VillageAmbience(ctx, this.radioOnly ? this.master : this.world);
+    if (this.villageScale !== null) this.villageAmbience.start(this.villageScale);
     this.score = new Score(ctx, this.master);
     this.score.onEnd = () => { this.piece = null; };
-    if (this.piece) this.score.play(this.piece, 2.5);
+    if (this.piece) this.score.play(this.piece.name, 2.5, this.piece.scale);
     // publish the context last: update() and one-shots key off it being ready
     this.ctx = ctx;
     await ctx.resume();
@@ -324,13 +328,14 @@ export class AudioEngine {
 
   /** Music on (or `null`: off), fading over `fade` seconds, optional `scale` (1 = full). */
   music(p: Piece | null, fade = 2, scale = 1): void {
-    this.piece = p;
+    this.piece = p ? { name: p, scale } : null;
     if (!this.score) return;
     if (p) this.score.play(p, fade, scale); else this.score.stop(fade);
   }
 
   /** Smoothly scale the music volume (e.g. 0.22 for quiet background in the prologue), over `fade` seconds. */
   musicVolume(scale = 1, fade = 2): void {
+    if (this.piece) this.piece.scale = scale;
     this.score?.fadeVolume(scale, fade);
   }
   /** Music is meant to be on but the browser has not let the sound in yet. */
@@ -347,16 +352,99 @@ export class AudioEngine {
 
   /** Village morning soundscape (birds, bee, dogs, rooster, hens, breeze) */
   startVillage(scale = 0.42): void {
+    this.villageScale = scale;
     if (!this.villageAmbience && this.ctx) this.villageAmbience = new VillageAmbience(this.ctx, this.radioOnly ? this.master : this.world);
     this.villageAmbience?.start(scale);
   }
 
   stopVillage(fade = 2): void {
+    this.villageScale = null;
     this.villageAmbience?.stop(fade);
   }
 
   updateVillage(dt: number): void {
     this.villageAmbience?.update(dt);
+  }
+
+  /** Start or rejoin the vestibule soundtrack at the current visible-time offset. */
+  updateTrainRide(elapsed: number, duration: number): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') {
+      this.stopTrainRide();
+      return;
+    }
+    if (this.trainRideSource) return;
+
+    const startedAt = performance.now();
+    if (this.trainRideBuffer?.duration !== duration) this.trainRideBuffer = this.buildTrainRideBuffer(ctx, duration);
+    const offset = elapsed + (performance.now() - startedAt) / 1000;
+    if (offset >= duration) return;
+
+    const source = ctx.createBufferSource();
+    source.buffer = this.trainRideBuffer;
+    source.connect(this.master);
+    source.start(0, offset);
+    this.trainRideSource = source;
+  }
+
+  stopTrainRide(): void {
+    const source = this.trainRideSource;
+    if (!source) return;
+    this.trainRideSource = null;
+    source.stop();
+    source.disconnect();
+  }
+
+  private buildTrainRideBuffer(ctx: AudioContext, duration: number): AudioBuffer {
+    const rate = 22050;
+    const buffer = ctx.createBuffer(1, Math.round(duration * rate), rate);
+    const samples = buffer.getChannelData(0);
+    const tau = Math.PI * 2;
+    let low = 0;
+    let mid = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const time = i / rate;
+      const noise = Math.random() * 2 - 1;
+      low += (noise - low) * 0.045;
+      mid += (noise - mid) * 0.17;
+      const flutter = 0.24 * Math.sin(tau * 2.4 * time);
+      const hum = 0.021 * Math.sin(tau * 52 * time + flutter) + 0.009 * Math.sin(tau * 104 * time);
+      samples[i] = (low * 0.26 + mid * 0.065 + hum) * Math.min(1, time / 0.07);
+    }
+
+    const clack = (at: number, strength: number) => {
+      const start = Math.round(at * rate);
+      const length = Math.min(Math.round(0.09 * rate), samples.length - start);
+      let rasp = 0;
+      for (let i = 0; i < length; i++) {
+        const time = i / rate;
+        const noise = Math.random() * 2 - 1;
+        rasp += (noise - rasp) * 0.22;
+        const body = 0.18 * Math.sin(tau * 112 * time) + 0.084 * Math.sin(tau * 288 * time);
+        const strike = (0.17 * rasp + 0.09 * noise) * Math.exp(-time * 125);
+        samples[start + i] += strength * Math.min(1, time / 0.0015) * (body * Math.exp(-time * 57) + strike);
+      }
+    };
+    // Work back from the cut so its last audible accent is the second wheel impact.
+    for (let joint = duration - 0.055; joint > 0.3; joint -= 1.04) {
+      clack(joint - 0.115, 0.83);
+      clack(joint, 1);
+    }
+
+    for (const [at, seconds] of [[2.8, 0.23], [6.5, 0.36]]) {
+      const start = Math.round(at * rate);
+      const length = Math.min(Math.round(seconds * rate), samples.length - start);
+      for (let i = 0; i < length; i++) {
+        const time = i / rate;
+        const envelope = Math.sin(Math.PI * i / length) * (0.7 + 0.3 * Math.sin(tau * 29 * time));
+        const rattle = Math.sin(tau * 139 * time) + 0.45 * Math.sin(tau * 417 * time);
+        samples[start + i] += 0.043 * rattle * envelope;
+      }
+    }
+
+    const release = Math.round(0.008 * rate);
+    for (let i = 0; i < release; i++) samples[samples.length - 1 - i] *= i / release;
+    return buffer;
   }
 
   /** First tap or key press: wake the audio context and any radio the browser refused to start. */

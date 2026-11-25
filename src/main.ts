@@ -27,6 +27,7 @@ import { MuhaMeeting } from './game/MuhaMeeting';
 import { RoadsideFix } from './game/Roadside';
 import { Cutscene, type CutKind, type CarPose, type VanPose } from './game/Cutscene';
 import { Prologue } from './game/Prologue';
+import { TrainRide } from './game/TrainRide';
 import { PostOfficeHiring } from './game/PostOfficeHiring';
 import { FIRST_SHEET } from './audio/stations';
 import { FirstMorning, KARTATAY, VISIT } from './game/FirstMorning';
@@ -408,6 +409,7 @@ async function boot(): Promise<void> {
 
   // ---- actions
   let started = false;
+  let trainRide: TrainRide | null = null;
   let baseFov = 68;
   let sandbox = false;
   let sandboxS = 0;
@@ -419,6 +421,7 @@ async function boot(): Promise<void> {
   let keyPress = false;
   const CRANK_HOLD = 0.33;
   const act = (a: Action | HotspotId) => {
+    if (trainRide) return;
     if (!started && a !== 'pause' && a !== 'help') return;
     if (narrative.active && a !== 'pause' && a !== 'mute') return;
     first?.action(a);
@@ -1056,7 +1059,7 @@ async function boot(): Promise<void> {
   };
 
   const begin = async (free = false, orders: Order[] = [], at: { home?: boolean; evening?: boolean; resume?: DaySave } = {}) => {
-    if (started) return;
+    if (started || trainRide || prologue) return;
     started = true;
     sandbox = free;
     const quiet = !!at.home || !!at.evening;
@@ -1147,11 +1150,7 @@ async function boot(): Promise<void> {
   let prologue: Prologue | null = null;
   let prologueCam = false;
   let prologueVan: VehicleModel | null = null;
-  const runPrologue = () => {
-    ui.hideTitle();
-    if (title) { title.dispose(); title = null; }
-    audio.musicVolume(0.22, 2.5);
-    audio.startVillage(0.42);
+  const preparePrologue = () => {
     atmo.setDayWeather(today.weather || 'Золотая осень');
     dayWorld();
     placeHome();
@@ -1173,6 +1172,7 @@ async function boot(): Promise<void> {
     prologueVan.group.visible = true;
 
     prologueCam = true;
+    audio.startVillage(0.42);
 
     prologue = new Prologue({
       page: (eyebrow, text, opts) => { input.enabled = false; audio.paper(); ui.storyPage(eyebrow, text, opts); },
@@ -1195,14 +1195,34 @@ async function boot(): Promise<void> {
         toMorning();
       },
     });
-    prologue.start();
+    return prologue;
   };
-  // «Новая игра» over a career: wiped, and straight into the opening page and the first morning
-  ui.onNewGame = () => {
-    if (started || ui.boardOpen || ui.storyOpen) return;
-    wipeCareer();
+  const runPrologue = (withTrain: boolean) => {
+    input.enabled = false;
     ui.hideTitle();
-    runPrologue();
+    if (title) { title.dispose(); title = null; }
+    if (!withTrain) {
+      audio.musicVolume(0.22, 2.5);
+      preparePrologue().start();
+      return;
+    }
+
+    ui.root.hidden = true;
+    audio.music(null, 0);
+    trainRide = new TrainRide(app, T, audio, () => {
+      preparePrologue();
+      audio.music('theme', 2.5, 0.22);
+    }, () => {
+      trainRide = null;
+      prologue?.start();
+      ui.root.hidden = false;
+    });
+  };
+  const canLeaveTitle = () => !started && !trainRide && !prologue && !ui.boardOpen && !ui.storyOpen;
+  ui.onNewGame = () => {
+    if (!canLeaveTitle()) return;
+    wipeCareer();
+    runPrologue(true);
   };
   // «В главное меню» from the pause: the day saved where the van stands, and the page starts over at the title
   // (a fresh start of everything, rather than unwinding a day in progress piece by piece)
@@ -1212,14 +1232,18 @@ async function boot(): Promise<void> {
     ui.leave(() => location.reload());
   };
   ui.onStart = () => {
-    if (started || ui.boardOpen || ui.storyOpen) return;
-    ui.hideTitle();
-    if (!profile.prologue) { runPrologue(); return; }
+    if (!canLeaveTitle()) return;
     const s = saved();
+    if (!profile.prologue) {
+      const virgin = !s && profile.day === 1 && profile.runs === 0 && !profile.returnEvening;
+      runPrologue(virgin);
+      return;
+    }
+    ui.hideTitle();
     if (s) resumeDay(s); else toMorning();
   };
   ui.onFreshDay = () => {
-    if (started || ui.boardOpen || ui.storyOpen) return;
+    if (!canLeaveTitle()) return;
     clearDay();
     ui.setResume(null);
     ui.hideTitle();
@@ -1327,6 +1351,7 @@ async function boot(): Promise<void> {
   const tick = () => {
     requestAnimationFrame(tick);
     const dt = Math.min(clock.getDelta(), 1 / 20);
+    if (trainRide?.render(renderer)) return;
     if (ui.paused) { renderer.render(scene, camera); return; }
     t += dt;
     frame++;
