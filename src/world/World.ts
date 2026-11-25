@@ -24,6 +24,7 @@ import { snowCover, snowy } from './Snow';
 import { makeMan, makePerson, Person } from './People';
 import { Villagers } from './Villagers';
 import { Animal, type AnimalKind, type AnimalOptions } from './Animals';
+import { CowPats } from './CowPats';
 import { barn, birdhouse, brickMansion, mansionGate, neighbourMotorcycle, neighbourCot, folkGate, folkHouse, FolkMats, hives, mosque, munca, shadoof, spring, zirat } from './Urmanly';
 import {
   bins, carpetRack, clothesLines, districtHospital, dominoTable, dovecote, houseOfCulture, kiosk, kvassBarrel, lenin, localAt, milkStand, noticeBoard, obelisk,
@@ -183,6 +184,10 @@ export class World {
   readonly hamlets: [number, number][] = [];
   /** Farm animals, dogs and geese. */
   readonly fauna: Animal[] = [];
+  private readonly cowPats: CowPats;
+  private readonly roadPositions = new Map<string, Float32Array[]>();
+  private readonly patRoadCells = new Map<string, number[]>();
+  private readonly patTerrain = { height: 0 };
   private dogCount = 0;
   private cowsSpawned = 0;
   private gooseCallT = 0;
@@ -215,6 +220,8 @@ export class World {
   gai!: GaiPatrol;
 
   constructor(readonly ground: Ground, private T: Textures) {
+    this.cowPats = new CowPats((x, z) => this.cowPatHeight(x, z));
+    this.group.add(this.cowPats.group);
     this.makeMaterials();
     // translucent: the dark mud floor shows through a dull sky reflection
     this.puddleMat = new THREE.MeshBasicMaterial({ color: 0x8a949a, side: THREE.DoubleSide, transparent: true, opacity: 0.62, depthWrite: false });
@@ -455,16 +462,83 @@ export class World {
       }
     }
     for (const [k, v] of Object.entries(buf)) {
+      const [surface, cell] = k.split('@');
       const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(v.p, 3));
+      const pos = new THREE.Float32BufferAttribute(v.p, 3);
+      geo.setAttribute('position', pos);
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(v.u, 2));
       geo.setAttribute('color', new THREE.Float32BufferAttribute(v.c, 3));
       geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, this.mats[k.split('@')[0]]);
+      const mesh = new THREE.Mesh(geo, this.mats[surface]);
       mesh.name = `road:${k}`;
       this.group.add(mesh);
+      const positions = this.roadPositions.get(cell) ?? [];
+      positions.push(pos.array as Float32Array);
+      this.roadPositions.set(cell, positions);
     }
     this.buildDecals();
+  }
+
+  private cowPatHeight(x: number, z: number): number {
+    const g = this.ground;
+    let terrain = g.terrainAt(x, z);
+    const street = g.urmanlyStreet.cellAt(x, z);
+    if (street) {
+      g.urmanlyStreet.sample(street, x, z, this.patTerrain, terrain);
+      terrain = this.patTerrain.height;
+    }
+    const road = this.cowPatRoadHeight(x, z);
+    // The road triangles already include the visual approach to the crossing.
+    return this.rail.supportAt(x, z, terrain, Math.max(terrain, road), false);
+  }
+
+  private cowPatRoadHeight(x: number, z: number): number {
+    // Sample the rendered ruts, whose triangle heights can differ from the wheel model.
+    const key = cellKey(x, z, PAT_ROAD_CELL);
+    let triangles = this.patRoadCells.get(key);
+    if (!triangles) {
+      const bx = Math.floor(x / PAT_ROAD_CELL) * PAT_ROAD_CELL;
+      const bz = Math.floor(z / PAT_ROAD_CELL) * PAT_ROAD_CELL;
+      triangles = this.cowPatRoadTriangles(bx, bz);
+      if (this.patRoadCells.size >= 16) {
+        const oldest = this.patRoadCells.keys().next().value;
+        if (oldest !== undefined) this.patRoadCells.delete(oldest);
+      }
+      this.patRoadCells.set(key, triangles);
+    }
+    let y = -Infinity;
+    for (let i = 0; i < triangles.length; i += 9) {
+      const ax = triangles[i], ay = triangles[i + 1], az = triangles[i + 2];
+      const ux = triangles[i + 3] - ax, uz = triangles[i + 5] - az;
+      const vx = triangles[i + 6] - ax, vz = triangles[i + 8] - az;
+      const area = ux * vz - uz * vx;
+      if (area === 0) continue;
+      const u = ((x - ax) * vz - (z - az) * vx) / area;
+      const v = (ux * (z - az) - uz * (x - ax)) / area;
+      if (u < -1e-6 || v < -1e-6 || u + v > 1 + 1e-6) continue;
+      y = Math.max(y, ay + u * (triangles[i + 4] - ay) + v * (triangles[i + 7] - ay));
+    }
+    return y;
+  }
+
+  private cowPatRoadTriangles(x: number, z: number): number[] {
+    const triangles: number[] = [];
+    const x1 = x + PAT_ROAD_CELL, z1 = z + PAT_ROAD_CELL;
+    // Road chunks are keyed by the centreline, so include strips that cross a chunk boundary.
+    for (let iz = Math.floor((z - PAT_ROAD_MARGIN) / CELL); iz <= Math.floor((z1 + PAT_ROAD_MARGIN) / CELL); iz++) {
+      for (let ix = Math.floor((x - PAT_ROAD_MARGIN) / CELL); ix <= Math.floor((x1 + PAT_ROAD_MARGIN) / CELL); ix++) {
+        const strips = this.roadPositions.get(`${ix},${iz}`);
+        if (!strips) continue;
+        for (const p of strips) for (let i = 0; i < p.length; i += 9) {
+          const ax = p[i], bx = p[i + 3], cx = p[i + 6];
+          const az = p[i + 2], bz = p[i + 5], cz = p[i + 8];
+          if (Math.max(ax, bx, cx) < x || Math.min(ax, bx, cx) > x1 ||
+              Math.max(az, bz, cz) < z || Math.min(az, bz, cz) > z1) continue;
+          for (let j = i; j < i + 9; j++) triangles.push(p[j]);
+        }
+      }
+    }
+    return triangles;
   }
 
   private buildDecals(): void {
@@ -2786,6 +2860,7 @@ export class World {
       this.colliders.dynamic.push(a.col);
     }
     if (kind === 'dog') a.onBark = () => this.onBark?.();
+    if (kind === 'cow') a.onCowPat = (origin, vx, vz) => this.cowPats.release(origin, vx, vz);
     this.group.add(a.group);
     this.fauna.push(a);
     return a;
@@ -3167,6 +3242,7 @@ export class World {
       a.update(dt, van);
       if (a.kind === 'dog' && a.group.visible) this.supportTownDog(a);
     }
+    this.cowPats.update(dt);
     this.updateEvents(dt, van, this.honk && !this.honkWas);
     this.honkWas = this.honk;
     const traffic = this.traffic.update(dt, t, px, pz, pvx, pvz, this.wetNow, pyaw);
@@ -3313,6 +3389,8 @@ function main(g: Ground): Road { return g.main; }
 /** Where the family's yard is, metres past the town limit along the main road. */
 /** Size of the ground cells the roads are split into for culling, metres (as the terrain chunks). */
 const CELL = 240;
+const PAT_ROAD_CELL = 4;
+const PAT_ROAD_MARGIN = 8;
 /**
  * Cells for buildings, props and trees: coarser, since they come in many materials and every
  * material in a cell is a draw call of its own.

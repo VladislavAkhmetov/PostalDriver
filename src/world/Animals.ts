@@ -3,6 +3,7 @@ import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { clamp } from '../core/math';
+import { CowTailEvent } from './CowTailEvent';
 import type { Ground } from './Ground';
 import type { Collider } from './Props';
 import cow1Url from '../assets/animals/cow1.glb?url';
@@ -145,6 +146,8 @@ export class Animal {
   private readonly mixer: THREE.AnimationMixer;
   private readonly model = new THREE.Group();
   private readonly gaitDistance?: GaitDistance;
+  private readonly cowTail?: CowTailEvent;
+  private herdWalkDt = 0;
   private readonly gaitPhase = Math.random();
   private action?: THREE.AnimationAction;
   private feeding = false;
@@ -159,6 +162,8 @@ export class Animal {
   onHit?: (a: Animal, speed: number) => void;
   onBark?: () => void;
   onGooseCall?: (distance: number) => void;
+  /** World release position and horizontal velocity in metres per second. */
+  onCowPat?: (origin: THREE.Vector3, vx: number, vz: number) => void;
 
   constructor(readonly kind: AnimalKind, x: number, z: number, yaw: number, private ground: Ground, leash = 14, options: AnimalOptions = {}) {
     const key = kind === 'cow' ? options.cowModel ?? 'cow1' : kind === 'dog' ? options.dogModel ?? 'dog1' : kind;
@@ -168,6 +173,7 @@ export class Animal {
     this.excitable = options.temperament === 'excitable';
     this.gaitDistance = kind === 'hen' ? HEN_STRIDE : tpl.gaitDistance;
     const rig = cloneSkinned(tpl.scene);
+    if (kind === 'cow') this.cowTail = CowTailEvent.bind(rig);
     this.model.add(rig);
     this.model.scale.setScalar(tpl.scale);
     this.model.position.y = tpl.lift;
@@ -317,15 +323,24 @@ export class Animal {
   roadDir?: { x: number; z: number };
 
   update(dt: number, van: VanView): void {
+    // Countryside moves the herd before the world's animal update. Consume each step once.
+    const herdWalkDt = this.herdWalkDt;
+    this.herdWalkDt = 0;
     if (this.stabled) {
+      this.cowTail?.cancel();
       this.group.visible = false;
       this.col.x = 1e9; this.col.z = 1e9;
       return;
     }
+    const dx = van.x - this.x, dz = van.z - this.z, d = Math.hypot(dx, dz);
+    this.group.visible = d < 170;
+    const near = d < 120;
+    if (!near) this.cowTail?.cancel();
     if (this.herded) {
-      const d = Math.hypot(van.x - this.x, van.z - this.z);
-      this.group.visible = d < 170;
-      if (d < 120) this.mixer.update(dt);
+      if (near && dt > 0) {
+        const walked = herdWalkDt === dt && this.state === 'walk';
+        this.updatePose(dt, walked ? this.col.vx ?? 0 : 0, walked ? this.col.vz ?? 0 : 0);
+      }
       if (this.down) {
         this.timer -= dt;
         if (this.timer > 0) return;
@@ -336,11 +351,8 @@ export class Animal {
       return;
     }
     const roadDir = this.roadDir;
-    const dx = van.x - this.x, dz = van.z - this.z, d = Math.hypot(dx, dz);
     const vspeed = Math.hypot(van.vx, van.vz);
     const closing = d > 0.1 ? -(van.vx * dx + van.vz * dz) / d : 0;
-    this.group.visible = d < 170;
-    const near = d < 120;
     if (dt <= 0) { this.sync(); return; }
     const dogOrGoose = this.kind === 'dog' || this.kind === 'goose';
     const startled = !dogOrGoose && closing > 4 && vspeed > 3.5 && d < (this.kind === 'hen' ? 5 : 22);
@@ -361,6 +373,7 @@ export class Animal {
     if (!this.group.visible && this.state !== 'return') return;
     if (!near && this.state !== 'down' && this.state !== 'return') return;
 
+    const oldX = this.x, oldZ = this.z;
     switch (this.state) {
       case 'down':
         this.timer -= dt;
@@ -430,8 +443,29 @@ export class Animal {
         break;
       }
     }
-    if (near) this.mixer.update(dt);
     this.sync();
+    if (near) {
+      const walked = this.cowTail && this.state === 'walk';
+      this.updatePose(dt, walked ? (this.x - oldX) / dt : 0, walked ? (this.z - oldZ) / dt : 0);
+    }
+  }
+
+  private updatePose(dt: number, vx: number, vz: number): void {
+    const tail = this.cowTail;
+    // Ignore discontinuities larger than the game's normal, capped simulation step.
+    const continuous = dt <= 0.25;
+    if (continuous) tail?.restore();
+    else tail?.cancel();
+    this.mixer.update(dt);
+    if (!continuous || !tail?.update(dt, vx !== 0 || vz !== 0) || !this.onCowPat) return;
+
+    const point = tail.releasePoint(this.group);
+    const parent = this.group.parent;
+    if (parent) {
+      const velocity = new THREE.Vector3(vx, 0, vz).applyMatrix3(new THREE.Matrix3().setFromMatrix4(parent.matrixWorld));
+      vx = velocity.x; vz = velocity.z;
+    }
+    this.onCowPat(point, vx, vz);
   }
 
   private reactToVan(van: VanView, dx: number, dz: number, d: number, speed: number, closing: number): void {
@@ -529,6 +563,7 @@ export class Animal {
 
   /** Follow a checked point on the herd's route at walking pace. */
   walkWithHerd(dt: number, x: number, z: number, feeding = false): void {
+    this.herdWalkDt = 0;
     if (this.state === 'down') return;
     const dx = x - this.x, dz = z - this.z;
     const speed = dt > 0 ? Math.hypot(dx, dz) / dt : 0;
@@ -540,12 +575,20 @@ export class Animal {
       else this.face(dt, dx, dz, 5);
       this.state = 'walk';
       this.playGait(dt, speed, false);
+      if (this.cowTail) {
+        // Permit route-step variation, but discard snaps to distant points.
+        if (speed <= SPEED.cow[0] * 1.25) this.herdWalkDt = dt;
+        else this.cowTail.cancel();
+      }
     } else {
       this.state = 'graze';
       if (feeding) this.play('Graze', this.gaitPhase);
       else this.idle();
     }
-    if (dx || dz) { this.x = x; this.z = z; this.sync(); }
+    if (dx || dz) {
+      if (dt <= 0) this.cowTail?.cancel();
+      this.x = x; this.z = z; this.sync();
+    }
   }
 
   resetHerd(x: number, z: number, yaw: number): void {
@@ -560,6 +603,12 @@ export class Animal {
   block(): void { this.state = 'block'; this.blocker = true; this.timer = 0; this.idle(); }
 
   get down(): boolean { return this.state === 'down'; }
-  setPosition(x: number, z: number): void { this.x = x; this.z = z; this.home.set(x, 0, z); this.sync(); }
+  setPosition(x: number, z: number): void {
+    this.herdWalkDt = 0;
+    this.cowTail?.cancel();
+    this.x = x; this.z = z;
+    this.home.set(x, 0, z);
+    this.sync();
+  }
   get position(): THREE.Vector3 { return _a.set(this.x, 0, this.z); }
 }

@@ -279,3 +279,29 @@ country.alignHerd('day', undefined, true);
 tick('day', 0.125, far, { ...dry, snow: 1 });
 assert(herd.cows.every(cow => cow.stabled), 'Free-drive snow must also close the pasture');
 console.log('PASS: four homes, summer grazing and evening return, save and restore, benches, road clearance and winter.');
+
+world.setGrazing(true);
+for (const model of ['cow1', 'cow2']) {
+    const walker = world.spawnAnimal('cow', 0, 0, 0, 20, { cowModel: model });
+    const release = walker.onCowPat, step = 0.1;
+    let drops = 0, first = 0;
+    walker.onCowPat = (origin, vx, vz) => {
+        const root = walker.group.getObjectByName('Tail_1').getWorldPosition(new T.Vector3());
+        assert(root.distanceTo(origin) < 0.24 && origin.y < root.y, 'Release under the raised tail');
+        assert.equal(clipName(walker), 'Walk');
+        assert(Math.abs(vz - 0.9) < 1e-6);
+        release(origin, vx, vz);
+        drops++;
+    };
+    if (model === 'cow2') walker.joinHerd();
+    else walker.lead(0, 500);
+    const advance = () => {
+        if (model === 'cow2') walker.walkWithHerd(step, walker.x, walker.z + step * 0.9);
+        walker.update(step, nearby(walker));
+    };
+    for (; first < 335 && !drops; first += step) advance();
+    assert(first >= 150 && drops === 1, 'Rare event during continuous walking');
+    for (let i = 0; i < 40; i++) advance();
+    assert.equal(drops, 1);
+}
+console.log('PASS: each walking cow releases a single pat from its tail without breaking stride.');
