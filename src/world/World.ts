@@ -7,7 +7,7 @@ import {
 import { Ground, Poi, Road, Surface } from './Ground';
 import { type ApproachKind, forestJoin, STREET_DIVISIONS } from './UrmanlyStreet';
 import {
-  boardFence, busStop, church, Collider, farm, fence, garages, yardGate, haystack, izba, khrushchyovka, makeCow, Place,
+  boardFence, busStop, church, Collider, farm, fence, garages, yardGate, haystack, izba, khrushchyovka, Place,
   pole, postOffice, shed, shop, signPost, streetLamp, waterTower, well, woodpile, bench, T, boxCollider,
 } from './Props';
 import { Railway, RailSound } from './Railway';
@@ -26,7 +26,7 @@ import { Villagers } from './Villagers';
 import { Animal, type AnimalKind, type AnimalOptions } from './Animals';
 import { barn, birdhouse, brickMansion, mansionGate, neighbourMotorcycle, neighbourCot, folkGate, folkHouse, FolkMats, hives, mosque, munca, shadoof, spring, zirat } from './Urmanly';
 import {
-  bins, carpetRack, clothesLines, districtHospital, dominoTable, dovecote, hen, houseOfCulture, kiosk, kvassBarrel, lenin, localAt, milkStand, noticeBoard, obelisk,
+  bins, carpetRack, clothesLines, districtHospital, dominoTable, dovecote, houseOfCulture, kiosk, kvassBarrel, lenin, localAt, milkStand, noticeBoard, obelisk,
   panelLife, payphone, perchedPigeons, playground, porchBench, roadsideSale,
 } from './Town';
 import { Pigeons } from './Pigeons';
@@ -181,10 +181,12 @@ export class World {
   private townSupport?: Map<string, THREE.Triangle[]>;
   /** Stretches of road lined with private houses (villages, hamlets, town outskirts). */
   readonly hamlets: [number, number][] = [];
-  /** Cows, horses, sheep, pigs, dogs and geese. */
+  /** Farm animals, dogs and geese. */
   readonly fauna: Animal[] = [];
   private dogCount = 0;
+  private cowsSpawned = 0;
   private gooseCallT = 0;
+  private grazing = true;
   onAnimalHit?: (kind: AnimalKind, speed: number) => void;
   onBark?: () => void;
   onGooseCall?: (distance: number) => void;
@@ -2238,7 +2240,7 @@ export class World {
     const main = road;
     const at = (s: number, lat: number) => this.placeOn(road, s, lat);
     const cols: Collider[] = [];
-    let milkDone = false, sellerHere = false;
+    let milkDone = false, sellerHere = false, yardHens = false;
     for (const side of sides) {
       let s = from + rand(r, 4, 14);
       let wellDone = false;
@@ -2294,10 +2296,15 @@ export class World {
           }
           if (r() < 0.5) { const bp = at(c + 2.6, side * (half + 5.9)); bench(b, bp); this.benches.push(bp); }
           if (!wellDone && r() < 0.3) { well(b, at(c + plotW / 2, side * (half + 4)), cols); wellDone = true; }
-          // hens out on the verge by the gate
+          // One small live flock per road section. Sample every plot to keep the seeded village layout stable.
           if (!nearStop && r() < 0.35) {
             const n = 3 + Math.floor(r() * 3);
-            for (let k = 0; k < n; k++) hen(b, this.placeOn(road, c + rand(r, -5, 5), side * (half + rand(r, 3.4, 5.6)), false, r() * 6), r);
+            for (let k = 0; k < n; k++) {
+              const p = this.placeOn(road, c + rand(r, -5, 5), side * (half + rand(r, 3.4, 5.6)), false, r() * 6);
+              const turn = rand(r, -0.45, 0.45), range = rand(r, 0.65, 0.95);
+              if (!yardHens && k < 3) this.spawnAnimal('hen', p.x, p.z, p.rot + turn, range);
+            }
+            yardHens = true;
           }
           // the milk-can stand, once along the street
           if (!milkDone && !nearStop && (r() < 0.4 || s + plotW * 2 > to)) {
@@ -2751,6 +2758,7 @@ export class World {
 
   /** Farm animals out (grazing season) or in the byres (late autumn to spring). */
   setGrazing(on: boolean): void {
+    this.grazing = on;
     for (const a of this.fauna) if (a.kind !== 'dog' && a.kind !== 'goose') a.stabled = !on;
   }
 
@@ -2760,7 +2768,12 @@ export class World {
       const i = this.dogCount++ % 4;
       options = { dogModel: i % 2 === 0 ? 'dog1' : 'dog2', temperament: i < 2 ? 'excitable' : 'calm', ...options };
     }
+    if (kind === 'cow') {
+      const cowModel = this.cowsSpawned++ % 2 === 0 ? 'cow1' : 'cow2';
+      options = { cowModel, ...options };
+    }
     const a = new Animal(kind, x, z, yaw, this.ground, leash, options);
+    a.stabled = kind !== 'dog' && kind !== 'goose' && !this.grazing;
     if (kind === 'goose') {
       // The flocks are ambient like the original birds. Space out calls from nearby flockmates.
       a.onGooseCall = distance => {
@@ -2846,6 +2859,11 @@ export class World {
     for (const poi of g.pois) if (poi.kind === 'forestry') {
       const f = poi.road.frame(poi.s * 0.5);
       add('cow', { x: f.x, y: 0, z: f.z, rot: Math.atan2(f.rx, f.rz) }, 5, true, { x: f.tx, z: f.tz });
+    }
+    // The dirt to the right of the home driveway, between the van and the fence.
+    for (const [lx, lz, turn] of [[4.1, 5.2, 0.6], [5.3, 6.2, 2.8], [4.3, 7.6, 5]]) {
+      const p = this.yardPoint(lx, lz);
+      this.spawnAnimal('hen', p.x, p.z, this.yard.rot + turn, 1.1);
     }
   }
 

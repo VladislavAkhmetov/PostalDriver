@@ -189,9 +189,8 @@ for (const file of order) {
         const twin = consts.get(`TWIN_NAMES.${resolve(a[0])[0]?.text}`);
         if (twin) for (const v of resolve(a[1])) add(twin, v.text, 'say', file, n, sf, v.template);
       }
-      // RoadStop.ask prepends the twins' introduction to each prompt.
       if (roadStop && callee === 'ask' && a.length === 3) {
-        for (const v of resolve(a[0])) add(consts.get('TWIN_NAMES.mars'), `${consts.get('INTRO')} ${v.text}`, 'ask', file, n, sf, v.template);
+        for (const v of resolve(a[0])) add(consts.get('TWIN_NAMES.mars'), v.text, 'ask', file, n, sf, v.template);
         for (const v of resolve(a[1])) add(PLAYER, v.text, 'answer', file, n, sf, v.template);
       }
       if (file.endsWith('RadioNews.ts') && n.expression.getText(sf) === 'story.push') {

@@ -53,7 +53,7 @@ export class AudioEngine {
   /** The game's own music (the title theme, scored moments): clean, past the dashboard speaker. */
   score: Score | null = null;
   /** The piece meant to be on (asked for before the audio graph is built, it starts once it is). */
-  private piece: Piece | null = null;
+  private piece: { name: Piece; scale: number } | null = null;
   muted = false;
   /** On the title screen only the radio is audible; the engine and the world wait for the drive. */
   private radioOnly = true;
@@ -72,6 +72,17 @@ export class AudioEngine {
   private buffers: Record<string, AudioBuffer> = {};
   private starterBuffer: AudioBuffer | null = null;
   private hornBuffer: AudioBuffer | null = null;
+  private trainRideGain: GainNode | null = null;
+  private trainRideFading = false;
+  private readonly trainRideTracks: {
+    file: string;
+    buffer: AudioBuffer | null;
+    source: AudioBufferSourceNode | null;
+  }[] = [
+    { file: 'elektrichka-vestibule.mp3', buffer: null, source: null },
+    { file: 'vestibule-announcement.wav', buffer: null, source: null },
+  ];
+  private villageScale: number | null = null;
   private handbrakePullBuffer: AudioBuffer | null = null;
   private handbrakeReleaseBuffer: AudioBuffer | null = null;
   private switchOnBuffer: AudioBuffer | null = null;
@@ -138,6 +149,16 @@ export class AudioEngine {
     this.master = ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 0.85;
     this.master.connect(comp).connect(ctx.destination);
+    for (const track of this.trainRideTracks) {
+      void fetch(`${import.meta.env.BASE_URL}sound-samples/${track.file}`)
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.arrayBuffer();
+        })
+        .then((data) => ctx.decodeAudioData(data))
+        .then((buffer) => { track.buffer = buffer; })
+        .catch((e) => console.warn('train ride recording unavailable', track.file, e));
+    }
     this.voiceBus = ctx.createGain();
     this.voiceBus.connect(this.master);
     // cabin muffling for exterior sounds
@@ -298,9 +319,10 @@ export class AudioEngine {
     });
     this.tape = new Tape(ctx, this.master, this.buffers.white);
     this.villageAmbience = new VillageAmbience(ctx, this.radioOnly ? this.master : this.world);
+    if (this.villageScale !== null) this.villageAmbience.start(this.villageScale);
     this.score = new Score(ctx, this.master);
     this.score.onEnd = () => { this.piece = null; };
-    if (this.piece) this.score.play(this.piece, 2.5);
+    if (this.piece) this.score.play(this.piece.name, 2.5, this.piece.scale);
     // publish the context last: update() and one-shots key off it being ready
     this.ctx = ctx;
     await ctx.resume();
@@ -318,13 +340,14 @@ export class AudioEngine {
 
   /** Music on (or `null`: off), fading over `fade` seconds, optional `scale` (1 = full). */
   music(p: Piece | null, fade = 2, scale = 1): void {
-    this.piece = p;
+    this.piece = p ? { name: p, scale } : null;
     if (!this.score) return;
     if (p) this.score.play(p, fade, scale); else this.score.stop(fade);
   }
 
   /** Smoothly scale the music volume (e.g. 0.22 for quiet background in the prologue), over `fade` seconds. */
   musicVolume(scale = 1, fade = 2): void {
+    if (this.piece) this.piece.scale = scale;
     this.score?.fadeVolume(scale, fade);
   }
   /** Music is meant to be on but the browser has not let the sound in yet. */
@@ -341,16 +364,79 @@ export class AudioEngine {
 
   /** Village morning soundscape (birds, bee, dogs, rooster, hens, breeze) */
   startVillage(scale = 0.42): void {
+    this.villageScale = scale;
     if (!this.villageAmbience && this.ctx) this.villageAmbience = new VillageAmbience(this.ctx, this.radioOnly ? this.master : this.world);
     this.villageAmbience?.start(scale);
   }
 
   stopVillage(fade = 2): void {
+    this.villageScale = null;
     this.villageAmbience?.stop(fade);
   }
 
   updateVillage(dt: number): void {
     this.villageAmbience?.update(dt);
+  }
+
+  get trainRideReady(): boolean {
+    return this.audioContext?.state === 'running' && this.trainRideTracks.every(track => track.buffer !== null);
+  }
+
+  /** Start or rejoin the vestibule soundtrack at the current visible-time offset. */
+  updateTrainRide(elapsed: number, duration: number): void {
+    const ctx = this.audioContext;
+    if (!ctx || ctx.state !== 'running' || elapsed >= duration) {
+      if (!this.trainRideFading) this.stopTrainRide();
+      return;
+    }
+    if (this.trainRideFading) return;
+    if (!this.trainRideGain) {
+      this.trainRideGain = ctx.createGain();
+      this.trainRideGain.gain.value = 1;
+      this.trainRideGain.connect(this.master);
+    }
+    const offset = Math.max(0, elapsed);
+    const startTime = ctx.currentTime;
+    for (const track of this.trainRideTracks) {
+      const { buffer } = track;
+      if (!buffer || track.source) continue;
+      const end = Math.min(duration, buffer.duration);
+      if (offset >= end) continue;
+
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(this.trainRideGain);
+      source.start(startTime, offset, end - offset);
+      // Keep the source until the scene pauses or ends so it cannot restart at the tail.
+      track.source = source;
+    }
+  }
+
+  fadeOutTrainRide(seconds = 0.9): void {
+    if (this.trainRideFading) return;
+    this.trainRideFading = true;
+    const ctx = this.audioContext;
+    const g = this.trainRideGain;
+    if (!ctx || !g) return;
+    const now = ctx.currentTime;
+    g.gain.cancelScheduledValues(now);
+    g.gain.setValueAtTime(g.gain.value, now);
+    g.gain.linearRampToValueAtTime(0, now + Math.max(0.05, seconds));
+  }
+
+  stopTrainRide(): void {
+    this.trainRideFading = false;
+    for (const track of this.trainRideTracks) {
+      const { source } = track;
+      if (!source) continue;
+      source.stop();
+      source.disconnect();
+      track.source = null;
+    }
+    if (this.trainRideGain) {
+      this.trainRideGain.disconnect();
+      this.trainRideGain = null;
+    }
   }
 
   /** First tap or key press: wake the audio context and any radio the browser refused to start. */

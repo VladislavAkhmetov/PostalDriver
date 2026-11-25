@@ -10,6 +10,8 @@ const result=await build({stdin:{contents:`export {World,ColliderIndex} from './
   export {Bucket} from './src/core/geom'; export {TOWN,townPlace,offsetTown} from './src/world/TownLayout';
   export {loadPeople} from './src/world/People'; export {loadSoviet} from './src/world/Soviet';
   export {loadSemerka} from './src/world/Semerka'; export {loadPaz} from './src/world/Paz';
+  export {loadDevyatka} from './src/world/Devyatka'; export {SawmillBlock} from './src/world/Sawmill';
+  export {MuhaStory} from './src/game/MuhaStory'; export {MuhaMeeting} from './src/game/MuhaMeeting';
   export {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js';
   export {mulberry32} from './src/core/math'; export * as THREE from 'three';`,resolveDir:process.cwd()},bundle:true,write:false,platform:'node',format:'esm',logLevel:'silent',
   plugins:[{name:'test-assets',setup(b){
@@ -36,14 +38,15 @@ globalThis.document={createElement:()=>{
 globalThis.self=globalThis;
 globalThis.createImageBitmap=async()=>({width:512,height:512,close(){}});
 const {World,ColliderIndex,Ground,newGround,FirstMorning,brickMansion,mansionGate,mulberry32,THREE:T,
-  TOWN,townPlace,offsetTown,Bucket,GLTFLoader,loadPeople,loadSoviet,loadSemerka,loadPaz}
+  TOWN,townPlace,offsetTown,Bucket,GLTFLoader,loadPeople,loadSoviet,loadSemerka,loadPaz,
+  loadDevyatka,SawmillBlock,MuhaStory,MuhaMeeting}
   =await import('data:text/javascript;base64,'+Buffer.from(result.outputFiles[0].text).toString('base64'));
 GLTFLoader.prototype.loadAsync=function(file) {
   const bytes=fs.readFileSync(file);
   return this.parseAsync(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength),'');
 };
 T.TextureLoader.prototype.loadAsync=async()=>new T.Texture();
-await Promise.all([loadPeople(),loadSoviet(),loadSemerka(),loadPaz()]);
+await Promise.all([loadPeople(),loadSoviet(),loadSemerka(),loadPaz(),loadDevyatka()]);
 const ground=new Ground(); assert.equal(ground.homeRoad.length-ground.homeMarks.village,330);
 
 const town=Object.assign(Object.create(World.prototype),{
@@ -184,3 +187,76 @@ for(const seed of [1,42,1998,9001]) {
 }
 console.log(`PASS: mansion geometry, four addresses across four seeds, ${samples} onboarding drives (15/20/25 km/h). SUV appearance not tested.`);
 console.log('PASS: Klyuchevsk hospital right turn, asphalt and wheel clearance through the gate and turnaround, post office pocket and nearby shop.');
+
+const meeting = MuhaMeeting.prototype.script({}, () => {}, () => {});
+assert.equal(meeting.beats.greeting.speaker, 'Женька Малой');
+assert.match(meeting.beats.greeting.line, /^Муха\?!/);
+assert.equal(meeting.beats.friendly.speaker, 'Тимур');
+assert.equal(meeting.beats.money.line, 'Откуда на «семёрку»-то, Малой?');
+
+const people = [], dynamic = [], traffic = { actors: [], closedAt: null };
+const sawmill = new SawmillBlock(ground, ground.marks.sawmill, people, dynamic, traffic);
+const storyWorld = { ground, sawmill, people, group: new T.Group(), muha: town.muha, setMuhaCar() {}, placeMuha() {} };
+const deliveryPoint = ground.main.frame(ground.marks.zarStop);
+const dest = { id: 'zarechye', name: 'Заречье', s: ground.marks.zarStop, done: false,
+  pos: new T.Vector3(deliveryPoint.x, deliveryPoint.y, deliveryPoint.z), person: { group: new T.Group() } };
+const orders = [], lines = [];
+let prompt = null, handed = false;
+const storyMission = { stops: [dest], addOrder: order => orders.push(order), extra() {}, handedOver: id => handed && id === orders[0].id };
+const storyHooks = {
+  choice: (speaker, text, options, pick) => { prompt = { speaker, text, options, pick }; },
+  choiceOpen: () => prompt !== null, closeChoice: () => { prompt = null; },
+  say: (speaker, text) => lines.push([speaker, text]), hint() {}, toast() {}, boom() {}, shout() {}, slam() {},
+};
+const select = option => {
+  const { options, pick } = prompt;
+  const index = options.indexOf(option);
+  assert(index >= 0, `Missing choice: ${option}`);
+  prompt = null;
+  pick(index);
+};
+const police = { checkOdds: 0.3 };
+const story = new MuhaStory(storyWorld, storyMission, police, storyHooks, 2, { step: 'ask', day: 1, bond: 0 });
+story.update(1, { ...town.muha.group.position, speedKmh: 0 });
+assert.equal(prompt.speaker, 'Женька Малой');
+select('Что за Марс со Сникерсом?');
+assert.match(prompt.text, /Марсель зовут, оттуда и Марс.*Сникерсом прозвали.*в киоске на одной витрине/);
+select('Ладно, давай');
+assert.equal(orders[0].id, 'muha-box');
+assert.equal(orders[0].dest, dest.id);
+assert.equal(police.checkOdds, 0.75);
+story.update(1, { ...dest.pos, speedKmh: 0 });
+assert.equal(people.length, 1);
+const recipient = people[0];
+assert.equal(recipient.human.body, 'man');
+assert(recipient.human.bone('Head').children.some(child => child.geometry?.type === 'SphereGeometry'), 'Серый needs a hood bound to his head');
+assert.equal(recipient.group.parent, storyWorld.group);
+handed = true;
+const setTimeoutOriginal = globalThis.setTimeout;
+try {
+  globalThis.setTimeout = callback => callback();
+  story.delivered(dest);
+} finally {
+  globalThis.setTimeout = setTimeoutOriginal;
+}
+assert.deepEqual(lines.at(-1), ['Серый', 'От Женьки? Сюда давай. Не открывал? Правильно. Я в Уфу уезжаю — считай, не виделись.']);
+assert.equal(story.state.outcome, 'delivered');
+assert.equal(police.checkOdds, 0.3);
+story.dispose();
+assert.equal(recipient.group.parent, null);
+assert.equal(people.length, 0);
+
+const blocked = new MuhaStory(storyWorld, storyMission, police, storyHooks, 5, { step: 'saw', day: 2, bond: 0 });
+assert.deepEqual(people.map(person => person.human.body), ['mars', 'snickers']);
+assert.equal(sawmill.group.children.filter(child => child.userData.color === '#1d4a38').length, 1);
+assert.equal(traffic.closedAt, ground.marks.sawmill);
+assert.equal(traffic.actors.length, 1);
+assert.equal(dynamic.length, 4);
+blocked.update(1.1, { ...sawmill.pos, speedKmh: 0 });
+assert.equal(prompt.speaker, 'Марс');
+assert.equal(prompt.text, 'Э, Печкин! Куда прёшь? Закрыто. Разворачивай свой вездеход.');
+select('Мужики, а что случилось-то?');
+assert.equal(blocked.state.saw, 'asked');
+blocked.dispose();
+assert.deepEqual([people.length, traffic.actors.length, dynamic.length, traffic.closedAt], [0, 0, 0, null]);
+console.log('PASS: Timur’s nickname, the twins’ explanation, the hooded recipient, and the green VAZ-2109 roadblock.');

@@ -28,6 +28,7 @@ import { MuhaMeeting } from './game/MuhaMeeting';
 import { RoadsideFix } from './game/Roadside';
 import { Cutscene, type CutKind, type CarPose, type VanPose } from './game/Cutscene';
 import { Prologue } from './game/Prologue';
+import { TrainRide } from './game/TrainRide';
 import { PostOfficeHiring } from './game/PostOfficeHiring';
 import { FIRST_SHEET } from './audio/stations';
 import { FirstMorning, KARTATAY, VISIT } from './game/FirstMorning';
@@ -342,6 +343,11 @@ async function boot(): Promise<void> {
   }, orders);
   mission = newMission();
   world.onAnimalHit = (kind, sp) => {
+    if (kind === 'hen') {
+      audio.impact(sp * 0.12);
+      ui.toast('Вы задели курицу', 2);
+      return;
+    }
     audio.impact(sp * 0.6); shake = Math.min(1.4, shake + 0.6); mission.crash(sp * 0.8);
     ui.toast(kind === 'cow' ? 'Вы сбили корову!' : kind === 'horse' ? 'Вы сбили лошадь!' : kind === 'dog' ? 'Собаке не повезло…' : 'Вы сбили животное!', 3);
     if (kind === 'cow' || kind === 'dog') audio.animal(kind);
@@ -410,6 +416,7 @@ async function boot(): Promise<void> {
 
   // ---- actions
   let started = false;
+  let trainRide: TrainRide | null = null;
   let baseFov = 68;
   let sandbox = false;
   let sandboxS = 0;
@@ -432,6 +439,7 @@ async function boot(): Promise<void> {
   let keyPress = false;
   const CRANK_HOLD = 0.33;
   const act = (a: Action | HotspotId) => {
+    if (trainRide) return;
     if (!started && a !== 'pause' && a !== 'help') return;
     if (narrative.active && a !== 'pause' && a !== 'mute') return;
     first?.action(a);
@@ -1074,7 +1082,7 @@ async function boot(): Promise<void> {
   };
 
   const begin = async (free = false, orders: Order[] = [], at: { home?: boolean; evening?: boolean; resume?: DaySave } = {}) => {
-    if (started) return;
+    if (started || trainRide || prologue) return;
     started = true;
     sandbox = free;
     cabin.setDocumentsVisible(free || !!at.resume || profile.runs > 0 || orders.length > 0);
@@ -1173,12 +1181,9 @@ async function boot(): Promise<void> {
   // ---- the prologue: home from the army, the drive with the grandfather, the keys
   let prologue: Prologue | null = null;
   let prologueCam = false;
+  let prologueT = 0;
   let prologueVan: VehicleModel | null = null;
-  const runPrologue = () => {
-    ui.hideTitle();
-    if (title) { title.dispose(); title = null; }
-    audio.musicVolume(0.22, 2.5);
-    audio.startVillage(0.42);
+  const preparePrologue = () => {
     atmo.setDayWeather(today.weather || 'Золотая осень');
     dayWorld();
     placeHome();
@@ -1200,6 +1205,8 @@ async function boot(): Promise<void> {
     prologueVan.group.visible = true;
 
     prologueCam = true;
+    prologueT = 0;
+    audio.startVillage(0.42);
 
     prologue = new Prologue({
       page: (eyebrow, text, opts) => { input.enabled = false; audio.paper(); ui.storyPage(eyebrow, text, opts); },
@@ -1208,28 +1215,56 @@ async function boot(): Promise<void> {
         profile.prologue = true;
         saveProfile(profile);
         ui.hideStory();
-        prologueCam = false;
 
-        // Clean up exterior prologue van
-        if (prologueVan) {
-          scene.remove(prologueVan.group);
-          prologueVan = null;
-        }
-        audio.music(null, 1.8);
-        audio.stopVillage(2.0);
+        const curtain = document.createElement('div');
+        curtain.style.cssText = 'position:absolute;inset:0;z-index:45;background:#070807;opacity:0;pointer-events:none;transition:opacity 0.45s ease';
+        app.append(curtain);
+        void curtain.offsetWidth;
+        curtain.style.opacity = '1';
 
-        // the next morning, at home: the first working day's drive to the post office
-        toMorning();
+        setTimeout(() => {
+          prologueCam = false;
+          if (prologueVan) {
+            scene.remove(prologueVan.group);
+            prologueVan = null;
+          }
+          audio.music(null, 1.8);
+          audio.stopVillage(2.0);
+          toMorning();
+          curtain.style.transition = 'opacity 0.65s ease';
+          curtain.style.opacity = '0';
+          setTimeout(() => curtain.remove(), 700);
+        }, 460);
       },
     });
-    prologue.start();
+    return prologue;
   };
-  // «Новая игра» over a career: wiped, and straight into the opening page and the first morning
-  ui.onNewGame = () => {
-    if (started || ui.boardOpen || ui.storyOpen) return;
-    wipeCareer();
+  const runPrologue = (withTrain: boolean) => {
+    input.enabled = false;
     ui.hideTitle();
-    runPrologue();
+    if (title) { title.dispose(); title = null; }
+    if (!withTrain) {
+      audio.musicVolume(0.22, 2.5);
+      preparePrologue().start();
+      return;
+    }
+
+    ui.root.hidden = true;
+    audio.music(null, 0);
+    trainRide = new TrainRide(app, T, audio, () => {
+      preparePrologue();
+      audio.music('theme', 2.5, 0.22);
+    }, (sawOpening) => {
+      trainRide = null;
+      prologue?.start(sawOpening);
+      ui.root.hidden = false;
+    });
+  };
+  const canLeaveTitle = () => !started && !trainRide && !prologue && !ui.boardOpen && !ui.storyOpen;
+  ui.onNewGame = () => {
+    if (!canLeaveTitle()) return;
+    wipeCareer();
+    runPrologue(true);
   };
   // «В главное меню» from the pause: the day saved where the van stands, and the page starts over at the title
   // (a fresh start of everything, rather than unwinding a day in progress piece by piece)
@@ -1239,14 +1274,18 @@ async function boot(): Promise<void> {
     ui.leave(() => location.reload());
   };
   ui.onStart = () => {
-    if (started || ui.boardOpen || ui.storyOpen) return;
-    ui.hideTitle();
-    if (!profile.prologue) { runPrologue(); return; }
+    if (!canLeaveTitle()) return;
     const s = saved();
+    if (!profile.prologue) {
+      const virgin = !s && profile.day === 1 && profile.runs === 0 && !profile.returnEvening;
+      runPrologue(virgin);
+      return;
+    }
+    ui.hideTitle();
     if (s) resumeDay(s); else toMorning();
   };
   ui.onFreshDay = () => {
-    if (started || ui.boardOpen || ui.storyOpen) return;
+    if (!canLeaveTitle()) return;
     clearDay();
     ui.setResume(null);
     ui.hideTitle();
@@ -1358,6 +1397,7 @@ async function boot(): Promise<void> {
   const tick = () => {
     requestAnimationFrame(tick);
     const dt = Math.min(clock.getDelta(), 1 / 20);
+    if (trainRide?.render(renderer)) return;
     if (ui.paused) { renderer.render(scene, camera); return; }
     t += dt;
     frame++;
@@ -1441,10 +1481,12 @@ async function boot(): Promise<void> {
     if (!started) {
       titleT += dt;
       if (prologueCam) {
-        // Real in-engine 3D render framing the Bukhanka in the family yard (Angle 1)
-        const cp = world.yardPoint(3.4, 7.6);
+        // Real in-engine 3D render framing the Bukhanka in the family yard with a slow push-in
+        prologueT += dt;
+        const push = Math.min(1, prologueT / 18);
+        const cp = world.yardPoint(3.4 - push * 0.65, 7.6 - push * 0.85);
         const lp = world.yardPoint(-1.6, -1.0);
-        camera.position.set(cp.x + Math.sin(t * 0.12) * 0.08, cp.y + 1.42 + Math.cos(t * 0.16) * 0.03, cp.z);
+        camera.position.set(cp.x, cp.y + 1.42 - push * 0.04, cp.z);
         camera.lookAt(lp.x, lp.y + 1.25, lp.z);
         ui.setTitleFade(0, '#000000');
         audio.updateVillage(dt);

@@ -50,7 +50,6 @@ export interface RoadStopHooks {
 
 const TWIN_NAMES = { mars: 'Марс', snickers: 'Сникерс' };
 type Twin = keyof typeof TWIN_NAMES;
-const INTRO = 'Здорово, почта. Я Марсель, свои Марсом зовут. А это мой брат-близнец. Его Сникерсом прозвали, за компанию.';
 const KID = 'Пацан с сумкой';
 type Kind = 'fuel' | 'tow' | 'kid';
 
@@ -219,7 +218,7 @@ export class RoadStop {
         this.twins.snickers.wave = 0;
         this.twins.mars.talk(5);
       }
-      h.choice(TWIN_NAMES.mars, `${INTRO} ${line}`, options, pick);
+      h.choice(TWIN_NAMES.mars, line, options, pick);
     };
     if (this.kind === 'kid' && h.seatTaken?.()) this.kind = 'fuel';
     if (this.kind === 'kid') {
@@ -233,7 +232,7 @@ export class RoadStop {
       const options: string[] = amounts.map(litres => litres === 5 ? 'Слить им 5 литров из бака' : 'Только 2 литра — мне ещё почту везти');
       const low = amounts.length === 0;
       options.push(low ? 'У самого на донышке. Посмотри на прибор' : 'Бензин почтовый. Не дам');
-      ask('Обсохли мы. Слей пяток литров, а? Канистра и шланг есть.', options, (i) => {
+      ask('Здорово, Печкин. Обсохли мы. Слей пяток литров, а? Канистра и шланг есть.', options, (i) => {
         const litres = amounts[i];
         if (litres !== undefined) {
           v.fuel = Math.max(0, v.fuel - litres / TANK_L);
@@ -241,11 +240,11 @@ export class RoadStop {
           this.mission.addTime(120);
           this.s.outcome = litres === 5 ? 'gave' : 'haggled'; this.s.friend = litres === 5;
           if (litres === 5) this.speak('mars', 'Красава. Если что — скажешь, от Марса. Сникерс, давай канистру.');
-          else this.speak('snickers', 'Два так два. До заправки дотянем. Езжай, почта.');
+          else this.speak('snickers', 'Два так два. До заправки дотянем. Езжай, почтальон.');
           h.toast(`Слили ${litres} л · задержались на 2 минуты`);
         } else if (low) {
           this.s.outcome = 'refused';
-          this.speak('snickers', 'Да вижу, вижу. Сам скоро встанешь. Марс, другую тормози. Почта, езжай.');
+          this.speak('snickers', 'Да вижу, вижу. Сам скоро встанешь. Марс, другую тормози. Езжай, дембель.');
         } else {
           this.s.outcome = 'robbed';
           this.speak('mars', 'Почтовый? А магнитола тоже почтовая? Сымай, Сникерс. Конфискуем — за моральный ущерб. Езжай, почтальон, не задерживай.');
@@ -254,22 +253,22 @@ export class RoadStop {
         after();
       });
     } else if (this.kind === 'tow') {
-      ask('Дёрни на буксире, а? Аккумулятор сел, а девятка с толкача не заводится. Трос есть.', ['Давай трос', 'Некогда, мужики'], (i) => {
+      ask('Э, почтальон! Дёрни на буксире, а? Аккумулятор сел, а девятка с толкача не заводится. Трос есть.', ['Давай трос', 'Некогда, мужики'], (i) => {
         if (i === 0) {
           h.blackout('Буксир', 'Сникерс цепляет трос за фаркоп. Рывок, ещё рывок. «Девятка» чихнула, выплюнула сизое облако и завелась. Марс хлопает вездеход по крыше.', 2.6, () => {
             this.mission.addTime(300);
             this.mission.extra('Близнецы · помог завести «девятку»', 0, 0);
-          }, () => this.speak('mars', 'Спасибо, почта. Выручил. Скажешь, что от Марса, — нигде не тронут.'), 'Завелась');
+          }, () => this.speak('mars', 'Спасибо, дембель. Выручил. Скажешь, что от Марса, — нигде не тронут.'), 'Завелась');
           this.s.outcome = 'towed'; this.s.friend = true;
         } else {
           this.s.outcome = 'refused';
-          this.speak('snickers', 'Некогда ему… Ну смотри, почта. Дорога длинная, а район маленький.');
+          this.speak('snickers', 'Некогда ему… Ну смотри, Печкин. Дорога длинная, а район маленький.');
         }
         after();
       });
     } else {
       const to = destTo(this.dest!.id, 'gen');
-      ask(`Подкинь пацана с сумкой ${to}. Ему срочно, а у нас тут дела. Сумку не трогай — там личное.`, ['Садись', 'Не положено, мужики'], (i) => {
+      ask(`Слышь, почтальон, подкинь пацана с сумкой ${to}. Ему срочно, а у нас тут дела. Сумку не трогай — там личное.`, ['Садись', 'Не положено, мужики'], (i) => {
         if (i === 0) {
           this.s.outcome = 'rode';
           this.s.done = true; this.s.day = this.day;

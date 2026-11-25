@@ -355,16 +355,6 @@ export function milkStand(b: Bucket, p: Place, r: RNG, cols: Collider[]): void {
   cols.push(boxCollider(p, 0, 0, 2.1, 1.5));
 }
 
-/** A hen about the gate, brown or white or speckled, pecking now and then. */
-export function hen(b: Bucket, p: Place, r: RNG): void {
-  const c = pick(r, ['#8a5a32', '#f0ece2', '#6a4a32', '#b8885a', '#3a3230']);
-  const peck = r() < 0.4;
-  b.add('flat', new THREE.SphereGeometry(0.15, 5, 4), T(p, 0, 0.22, 0, 0, 0, 0, 0.85, 0.9, 1.25), c);
-  b.add('flat', new THREE.SphereGeometry(0.07, 5, 3), T(p, 0, peck ? 0.14 : 0.36, peck ? 0.24 : 0.15), c);
-  b.add('flat', boxGeo(0.03, 0.05, 0.04), T(p, 0, peck ? 0.18 : 0.42, peck ? 0.26 : 0.17), '#c8241c');
-  b.add('flat', boxGeo(0.05, 0.1, 0.12), T(p, 0, 0.3, -0.18, -0.6, 0, 0), c);
-}
-
 /** A stool and a box by the road: a bucket of radishes, jars, a cardboard sign — what the garden gave, for sale to whoever passes. */
 export function roadsideSale(b: Bucket, p: Place, sign: string, r: RNG, cols: Collider[]): void {
   b.add('boards', boxGeo(0.9, 0.6, 0.55), T(p, 0, 0.3, 0.6), '#9a7a52');

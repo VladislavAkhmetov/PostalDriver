@@ -1457,7 +1457,7 @@ export class UI {
   storyPage(eyebrow: string, text: string, opts: { title?: string; speaker?: string; options?: string[]; pick?: (i: number) => void; skip?: () => void; image?: StoryImage; step?: [number, number] } = {}): void {
     this.hud.classList.add('hidden');
     const s = this.storyEl;
-    if (!s.isConnected) this.root.appendChild(s);
+    if (!s.isConnected) { s.classList.add('out'); this.root.appendChild(s); void s.offsetWidth; }
     const options = opts.options ?? ['Дальше'];
     const img = opts.image;
     const url = img ? storyArt(img.id) : null;
@@ -1488,7 +1488,7 @@ export class UI {
       box.appendChild(b);
     });
     if (opts.skip) {
-      const sk = el('button', 'st-skip', 'Пропустить пролог');
+      const sk = el('button', 'st-skip', 'Пропустить');
       sk.addEventListener('click', (e) => { e.stopPropagation(); if (!done) { done = true; opts.skip!(); } });
       foot.appendChild(sk);
     }
@@ -1499,7 +1499,12 @@ export class UI {
       if (e.repeat || performance.now() - shown < 350) return;
       const n = /^(?:Digit|Numpad)([1-9])$/.exec(e.code)?.[1];
       if (n && +n <= options.length) { e.preventDefault(); e.stopPropagation(); pick(+n - 1); }
-      else if (e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space') { e.preventDefault(); e.stopPropagation(); pick(0); }
+      else if (e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.target instanceof HTMLButtonElement && s.contains(e.target)) e.target.click();
+        else pick(0);
+      }
     };
     window.addEventListener('keydown', this.storyKeys, true);
   }

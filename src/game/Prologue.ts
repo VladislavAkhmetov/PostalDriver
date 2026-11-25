@@ -1,7 +1,7 @@
 import type { StoryImage } from '../ui/storyArt';
 
 /**
- * The beginning (docs/design.md, «Пролог»; docs/season-1998.md): for now one page — May 1998, Timur
+ * The beginning (docs/design.md, «Пролог»; docs/season-1998.md): the train home, then May 1998, Timur
  * two days back from the army, the grandfather leaving today on a work voucher (a sanatorium near
  * Ufa, then a week with his sister). Nobody else can stand in for him. Then the first
  * morning in the yard in Urmanly (FirstMorning.ts): Timur drives the grandfather to Klyuchevsk, to
@@ -18,6 +18,13 @@ export interface PrologueHooks {
 type Page = PrologueHooks['page'];
 
 const KARTATAY = 'Картатай';
+export const TRAIN_OPENING = {
+  setting: 'Башкортостан · Май 1998',
+  lines: [
+    'Тимуру двадцать, он едет домой из армии.',
+    'В июле собирается поступать в Уфу — впереди два месяца до экзаменов.',
+  ],
+};
 /** The film camera's date on the prints: the first working morning. */
 const FIRST_DAY = '’98 5 6';
 /** The pictures (src/assets/story/README.md lists them for whoever draws them). */
@@ -60,15 +67,47 @@ export function keysPage(page: Page, done: () => void): void {
 }
 
 export class Prologue {
+  private stage: 'idle' | 'yard' | 'wheel' | 'finished' = 'idle';
+
   constructor(private hooks: PrologueHooks) {}
 
-  /** The one page, then the morning. */
-  start(): void {
+  /** A player who missed the train caption gets the introduction here. */
+  start(sawTrainOpening = false): void {
+    if (this.stage !== 'idle') return;
+    this.stage = 'yard';
+
     const h = this.hooks;
-    h.page('Май 1998 · Башкортостан', 'Тимуру двадцать, позавчера вернулся из армии. Картатай тридцать лет возит почту по району, а сегодня уезжает в Уфу: путёвка от работы, на месяц в санаторий — ноги и сердце. Потом неделя у сестры. Подменить деда больше некому. Тимур согласился: пока картатай отдыхает, почту будет возить он. Маршрут незнакомый, зато дед обещал всё показать. Утром — отвезти деда в Ключевск, к автобусу. Там же и почта.', {
-      title: 'Сельская почта', image: ART.urmanly,
-      options: ['Утро. Во двор'],
-      pick: () => h.finish(),
+    const setting = sawTrainOpening ? 'Урманлы · Два дня спустя' : TRAIN_OPENING.setting;
+    const intro = sawTrainOpening
+      ? ''
+      : 'Тимуру двадцать, два дня назад он вернулся из армии. В июле собирается поступать в Уфу — впереди два месяца до экзаменов.\n\n';
+    const yardLine =
+      'Картатай тридцать лет возит почту, но сейчас уезжает по путёвке в санаторий.\nПодменить в отделении некого — до экзаменов на маршрут выйдет внук.';
+    const kartatayPage = () => h.page(
+      KARTATAY,
+      '— До Ключевска поведёшь ты, улым.\nПосмотрим, как вездеход держишь.',
+      {
+        image: ART.urmanly,
+        options: ['За руль'],
+        pick: () => this.finish('wheel'),
+        skip: () => this.finish('wheel'),
+      },
+    );
+    h.page(setting, intro + yardLine, {
+      image: ART.urmanly,
+      options: ['Дальше'],
+      pick: (i) => {
+        if (this.stage !== 'yard' || i !== 0) return;
+        this.stage = 'wheel';
+        kartatayPage();
+      },
+      skip: () => this.finish('yard'),
     });
+  }
+
+  private finish(from: 'yard' | 'wheel'): void {
+    if (this.stage !== from) return;
+    this.stage = 'finished';
+    this.hooks.finish();
   }
 }
