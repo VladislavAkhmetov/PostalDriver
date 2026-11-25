@@ -19,15 +19,15 @@ type Model = Exclude<AnimalKind, 'cow'> | CowModel;
 
 const GLB_FILES = { cow1: cow1Url, cow2: cow2Url, hen: henUrl };
 const FBX_FILES = { horse: horseUrl, pig: pigUrl, sheep: sheepUrl, dog: dogUrl };
-/** Length in metres for models that need scaling. The hen is authored at its game size. */
-const LENGTH = { cow1: 2.4, cow2: 2.4, horse: 2.4, pig: 1.3, sheep: 1.15, dog: 0.8 };
+/** The skinned GLBs use metres. Only the older FBX models need conversion. */
+const FBX_LENGTH: Record<keyof typeof FBX_FILES, number> = { horse: 2.4, pig: 1.3, sheep: 1.15, dog: 0.8 };
 /** Walking speed, running speed (m/s). */
-const SPEED: Record<AnimalKind, [number, number]> = { cow: [0.7, 5], hen: [0.26, 0.92], horse: [1.2, 8], pig: [0.8, 3], sheep: [0.7, 4], dog: [1.3, 6.5] };
+const SPEED: Record<AnimalKind, [number, number]> = { cow: [0.9, 2.6], hen: [0.26, 0.92], horse: [1.2, 8], pig: [0.8, 3], sheep: [0.7, 4], dog: [1.3, 6.5] };
 /** Collider radius and mass. */
 const BODY: Record<AnimalKind, [number, number]> = { cow: [0.95, 450], hen: [0.18, 2], horse: [1.0, 500], pig: [0.6, 120], sheep: [0.55, 70], dog: [0.35, 15] };
 /** Strides are metres per cycle at which the planted feet stay in place. */
 const CLIPS: Partial<Record<AnimalKind, { walk: string; run: string; down: string; feed?: string; strides?: [number, number] }>> = {
-  cow: { walk: 'Walk', run: 'Run', down: 'Down', feed: 'Graze', strides: [1.0, 5.26] },
+  cow: { walk: 'Walk', run: 'Run', down: 'Down', feed: 'Graze' },
   hen: { walk: 'Walk', run: 'Run', down: 'Down', feed: 'Peck', strides: [0.158, 0.226] },
   horse: { walk: 'Walk', run: 'Run', down: 'Death' },
 };
@@ -56,7 +56,7 @@ function prepareModel(model: Model, scene: THREE.Object3D, animations: THREE.Ani
   scene.updateMatrixWorld(true);
   const box = new THREE.Box3().setFromObject(scene, glb);
   const size = box.getSize(new THREE.Vector3());
-  const scale = model === 'hen' ? 1 : LENGTH[model] / (glb ? size.z : Math.max(size.x, size.z));
+  const scale = model === 'cow1' || model === 'cow2' || model === 'hen' ? 1 : FBX_LENGTH[model] / Math.max(size.x, size.z);
   templates[model] = { scene, clips, scale, lift: -box.min.y * scale };
 }
 
@@ -138,7 +138,10 @@ export class Animal {
       next.reset().setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, once ? 1 : Infinity);
       next.clampWhenFinished = once;
       if (at !== undefined) next.time = at * clip.duration;
-      if (this.action) next.crossFadeFrom(this.action, 0.3, false);
+      if (this.action) {
+        const feedingTransition = this.kind === 'cow' && (name === 'Graze' || (name === 'Idle' && this.action.getClip().name === 'Graze'));
+        next.crossFadeFrom(this.action, feedingTransition ? 0.85 : 0.3, false);
+      }
       next.play();
       this.action = next;
     }
@@ -182,14 +185,20 @@ export class Animal {
     const k = strideSynced ? clamp(1 - Math.abs(turn - rotation), 0, 1) : clamp(1 - Math.abs(turn) / 1.6, 0.15, 1);
     const step = Math.min(d, sp * k * dt);
     if (step <= 0) { this.idle(); return false; }
-    this.x += (dx / d) * step; this.z += (dz / d) * step;
+    if (this.kind === 'cow') {
+      this.x += Math.sin(this.yaw) * step;
+      this.z += Math.cos(this.yaw) * step;
+    } else {
+      this.x += (dx / d) * step; this.z += (dz / d) * step;
+    }
     if (gait && strideSynced) {
       const action = this.action;
       const walk = this.template.clips[gait.walk], runClip = this.template.clips[gait.run];
       const phase = action && (action.getClip() === walk || action.getClip() === runClip)
         ? action.time / action.getClip().duration : this.gaitPhase;
       const clip = run ? runClip : walk;
-      const speed = gait.strides ? gait.strides[run ? 1 : 0] / clip.duration : sp;
+      const stride = this.template.scene.userData.strideMeters?.[clip.name] ?? gait.strides?.[run ? 1 : 0];
+      const speed = typeof stride === 'number' && stride > 0 ? stride / clip.duration : sp;
       this.play(run ? gait.run : gait.walk, phase, step / (speed * dt));
     } else if (gait) {
       this.play(run ? gait.run : gait.walk);
@@ -308,7 +317,7 @@ export class Animal {
       this.tz = this.home.z + dz * k;
     }
     this.state = 'run';
-    this.timer = d < 10 ? 4 : 3;
+    this.timer = this.kind === 'cow' ? Math.hypot(this.tx - this.x, this.tz - this.z) / SPEED.cow[1] + 1 : d < 10 ? 4 : 3;
     this.blocker = false;
   }
 
