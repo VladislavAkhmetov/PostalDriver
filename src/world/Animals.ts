@@ -1,63 +1,78 @@
 import * as THREE from 'three';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { clamp } from '../core/math';
 import type { Ground } from './Ground';
 import type { Collider } from './Props';
-import cowUrl from '../assets/animals/Cow.fbx?url';
+import cow1Url from '../assets/animals/cow1.glb?url';
+import cow2Url from '../assets/animals/cow2.glb?url';
+import henUrl from '../assets/animals/hen.glb?url';
 import horseUrl from '../assets/animals/Horse.fbx?url';
 import pigUrl from '../assets/animals/Pig.fbx?url';
 import sheepUrl from '../assets/animals/Sheep.fbx?url';
 import dogUrl from '../assets/animals/Pug.fbx?url';
 
-/**
- * Farm animals on Quaternius' CC0 "Farm Animals" pack (src/assets/animals): cows and horses
- * with real walk / run / death clips, pigs, sheep and a dog with an idle clip that the
- * code carries across the ground. They graze, wander, bolt from a van, block a track until
- * you hoot, and go down when hit.
- */
-export type AnimalKind = 'cow' | 'horse' | 'pig' | 'sheep' | 'dog';
+export type AnimalKind = 'cow' | 'hen' | 'horse' | 'pig' | 'sheep' | 'dog';
+type CowModel = 'cow1' | 'cow2';
+type Model = Exclude<AnimalKind, 'cow'> | CowModel;
 
-const FILES: Record<AnimalKind, string> = { cow: cowUrl, horse: horseUrl, pig: pigUrl, sheep: sheepUrl, dog: dogUrl };
-/** Body length in metres, nose to tail. */
-const LENGTH: Record<AnimalKind, number> = { cow: 2.4, horse: 2.4, pig: 1.3, sheep: 1.15, dog: 0.8 };
+const GLB_FILES = { cow1: cow1Url, cow2: cow2Url, hen: henUrl };
+const FBX_FILES = { horse: horseUrl, pig: pigUrl, sheep: sheepUrl, dog: dogUrl };
+/** Length in metres for models that need scaling. The hen is authored at its game size. */
+const LENGTH = { cow1: 2.4, cow2: 2.4, horse: 2.4, pig: 1.3, sheep: 1.15, dog: 0.8 };
 /** Walking speed, running speed (m/s). */
-const SPEED: Record<AnimalKind, [number, number]> = { cow: [0.7, 5], horse: [1.2, 8], pig: [0.8, 3], sheep: [0.7, 4], dog: [1.3, 6.5] };
+const SPEED: Record<AnimalKind, [number, number]> = { cow: [0.7, 5], hen: [0.26, 0.92], horse: [1.2, 8], pig: [0.8, 3], sheep: [0.7, 4], dog: [1.3, 6.5] };
 /** Collider radius and mass. */
-const BODY: Record<AnimalKind, [number, number]> = { cow: [0.95, 450], horse: [1.0, 500], pig: [0.6, 120], sheep: [0.55, 70], dog: [0.35, 15] };
-/** Which clip carries each gait; kinds without a walk clip slide on their idle. */
-const CLIPS: Partial<Record<AnimalKind, { walk: string; run: string; down?: string }>> = {
-  cow: { walk: 'WalkSlow', run: 'Run', down: 'Death' },
+const BODY: Record<AnimalKind, [number, number]> = { cow: [0.95, 450], hen: [0.18, 2], horse: [1.0, 500], pig: [0.6, 120], sheep: [0.55, 70], dog: [0.35, 15] };
+/** Strides are metres per cycle at which the planted feet stay in place. */
+const CLIPS: Partial<Record<AnimalKind, { walk: string; run: string; down: string; feed?: string; strides?: [number, number] }>> = {
+  cow: { walk: 'Walk', run: 'Run', down: 'Down', feed: 'Graze', strides: [1.0, 5.26] },
+  hen: { walk: 'Walk', run: 'Run', down: 'Down', feed: 'Peck', strides: [0.158, 0.226] },
   horse: { walk: 'Walk', run: 'Run', down: 'Death' },
 };
 
-/** Which way each model faces in its clips (all but the horse look down +Z already). */
-const TURN: Record<AnimalKind, number> = { cow: 0, horse: -Math.PI / 2, pig: 0, sheep: 0, dog: 0 };
-
 interface Template { scene: THREE.Object3D; clips: Record<string, THREE.AnimationClip>; scale: number; lift: number }
-const templates: Partial<Record<AnimalKind, Template>> = {};
+const templates: Partial<Record<Model, Template>> = {};
 let loading: Promise<void> | null = null;
+
+function prepareModel(model: Model, scene: THREE.Object3D, animations: THREE.AnimationClip[], glb: boolean): void {
+  const clips: Record<string, THREE.AnimationClip> = {};
+  for (const clip of animations) clips[clip.name.split('|').pop()!] = clip;
+  const swap = (src: THREE.Material) => {
+    const lit = src as THREE.MeshStandardMaterial | THREE.MeshPhongMaterial;
+    const color = lit.color ?? '#aaaaaa';
+    return new THREE.MeshLambertMaterial(glb ? {
+      color, map: lit.map, vertexColors: src.vertexColors, side: src.side,
+      transparent: src.transparent, opacity: src.opacity, alphaTest: src.alphaTest, depthWrite: src.depthWrite,
+    } : { color });
+  };
+  scene.traverse((o) => {
+    const mesh = o as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.material = Array.isArray(mesh.material) ? mesh.material.map(swap) : swap(mesh.material);
+    mesh.frustumCulled = false;
+  });
+  scene.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(scene, glb);
+  const size = box.getSize(new THREE.Vector3());
+  const scale = model === 'hen' ? 1 : LENGTH[model] / (glb ? size.z : Math.max(size.x, size.z));
+  templates[model] = { scene, clips, scale, lift: -box.min.y * scale };
+}
 
 export function loadAnimals(): Promise<void> {
   return (loading ??= (async () => {
-    const loader = new FBXLoader();
-    await Promise.all((Object.keys(FILES) as AnimalKind[]).map(async (k) => {
-      const g = await loader.loadAsync(FILES[k]);
-      const clips: Record<string, THREE.AnimationClip> = {};
-      for (const c of g.animations) clips[c.name.split('|').pop()!] = c;
-      g.traverse((o) => {
-        const m = o as THREE.SkinnedMesh;
-        if (!m.isMesh) return;
-        // flat, lit with the rest of the world; keep the model's own colours
-        const swap = (src: THREE.Material) => new THREE.MeshLambertMaterial({ color: (src as THREE.MeshPhongMaterial).color ?? '#aaaaaa' });
-        m.material = Array.isArray(m.material) ? m.material.map(swap) : swap(m.material);
-        m.frustumCulled = false;
-      });
-      const box = new THREE.Box3().setFromObject(g);
-      const size = box.getSize(new THREE.Vector3());
-      const scale = LENGTH[k] / Math.max(size.x, size.z);
-      templates[k] = { scene: g, clips, scale, lift: -box.min.y * scale };
-    }));
+    const fbx = new FBXLoader(), gltf = new GLTFLoader();
+    await Promise.all([
+      ...(Object.keys(FBX_FILES) as (keyof typeof FBX_FILES)[]).map(async (model) => {
+        const scene = await fbx.loadAsync(FBX_FILES[model]);
+        prepareModel(model, scene, scene.animations, false);
+      }),
+      ...(Object.keys(GLB_FILES) as (keyof typeof GLB_FILES)[]).map(async (model) => {
+        const { scene, animations } = await gltf.loadAsync(GLB_FILES[model]);
+        prepareModel(model, scene, animations, true);
+      }),
+    ]);
   })());
 }
 
@@ -78,9 +93,12 @@ export class Animal {
   stabled = false;
   private readonly home: THREE.Vector3;
   private readonly leash: number;
+  private readonly template: Template;
   private readonly mixer: THREE.AnimationMixer;
-  private readonly model: THREE.Object3D;
-  private clip = '';
+  private readonly pose = new THREE.Group();
+  private action?: THREE.AnimationAction;
+  private feeding = false;
+  private readonly gaitPhase = Math.random();
   private tx = 0; private tz = 0;
   private timer = 1 + Math.random() * 5;
   private phase = Math.random() * 6;
@@ -89,57 +107,63 @@ export class Animal {
   onHit?: (a: Animal, speed: number) => void;
   onBark?: () => void;
 
-  constructor(readonly kind: AnimalKind, x: number, z: number, yaw: number, private ground: Ground, leash = 14) {
-    const tpl = templates[kind];
+  constructor(readonly kind: AnimalKind, x: number, z: number, yaw: number, private ground: Ground, leash = 14, cowModel: CowModel = 'cow1') {
+    const tpl = templates[kind === 'cow' ? cowModel : kind];
     if (!tpl) throw new Error('loadAnimals() must finish before animals are built');
-    this.model = cloneSkinned(tpl.scene);
-    this.model.scale.setScalar(tpl.scale);
-    this.model.position.y = tpl.lift;
-    this.model.rotation.y = TURN[kind];
-    this.group.add(this.model);
-    this.mixer = new THREE.AnimationMixer(this.model);
+    this.template = tpl;
+    const model = cloneSkinned(tpl.scene);
+    this.pose.scale.setScalar(tpl.scale);
+    this.pose.position.y = tpl.lift;
+    if (kind === 'horse') this.pose.rotation.y = -Math.PI / 2;
+    this.pose.add(model);
+    this.group.add(this.pose);
+    this.mixer = new THREE.AnimationMixer(model);
     this.x = x; this.z = z; this.yaw = yaw;
     this.home = new THREE.Vector3(x, 0, z);
     this.leash = leash;
     this.play('Idle', Math.random());
+    this.mixer.update(0);
     const [r, mass] = BODY[kind];
-    this.col = { x, z, r, hw: 0, hd: 0, rot: 0, box: false, soft: kind === 'sheep' || kind === 'dog', mass };
+    this.col = { x, z, r, hw: 0, hd: 0, rot: 0, box: false, soft: kind === 'sheep' || kind === 'dog' || kind === 'hen', mass };
     this.col.hit = (_nx, _nz, _j, sp) => this.knock(sp, _nx, _nz);
     this.sync();
   }
 
   private play(name: string, at?: number, speed = 1): void {
-    const tpl = templates[this.kind]!;
-    const clip = tpl.clips[name];
+    const clip = this.template.clips[name];
     if (!clip) return;
-    if (name === this.clip) { this.mixer.timeScale = speed; return; }
-    const a = this.mixer.clipAction(clip);
-    const prev = this.clip ? this.mixer.clipAction(tpl.clips[this.clip]) : null;
-    a.reset();
-    a.setLoop(name === 'Death' ? THREE.LoopOnce : THREE.LoopRepeat, Infinity);
-    a.clampWhenFinished = name === 'Death';
-    if (at !== undefined) a.time = at * clip.duration;
-    a.play();
-    if (prev) a.crossFadeFrom(prev, 0.3, false);
-    this.mixer.timeScale = speed;
-    this.clip = name;
+    const next = this.mixer.clipAction(clip);
+    if (this.action !== next) {
+      const once = name === CLIPS[this.kind]?.down;
+      next.reset().setLoop(once ? THREE.LoopOnce : THREE.LoopRepeat, once ? 1 : Infinity);
+      next.clampWhenFinished = once;
+      if (at !== undefined) next.time = at * clip.duration;
+      if (this.action) next.crossFadeFrom(this.action, 0.3, false);
+      next.play();
+      this.action = next;
+    }
+    next.setEffectiveTimeScale(speed);
   }
 
   private knock(speed: number, nx: number, nz: number): void {
     if (this.state === 'down' || speed < 2.2) return;
     this.state = 'down';
     this.timer = 18;
-    this.kx = nx * speed * 0.4; this.kz = nz * speed * 0.4;
+    const slide = this.kind === 'hen' ? 0 : speed * 0.4;
+    this.kx = nx * slide; this.kz = nz * slide;
+    this.pose.position.y = this.template.lift;
     const down = CLIPS[this.kind]?.down;
-    if (down) this.play(down, 0, 1.2);
+    if (down && this.template.clips[down]) this.play(down, 0, 1.2);
+    else if (this.kind === 'hen') this.idle();
     this.col.x = 1e9; this.col.z = 1e9;
     this.onHit?.(this, speed);
   }
 
   private sync(): void {
-    this.group.position.set(this.x, this.ground.height(this.x, this.z), this.z);
+    const y = this.kind === 'hen' ? this.ground.terrainAt(this.x, this.z) : this.ground.height(this.x, this.z);
+    this.group.position.set(this.x, y, this.z);
     this.group.rotation.y = this.yaw;
-    if (this.state !== 'down') { this.col.x = this.x; this.col.z = this.z; }
+    if (!this.stabled && this.state !== 'down') { this.col.x = this.x; this.col.z = this.z; }
   }
 
   /** Walk or run toward (tx, tz); the clip follows the gait. */
@@ -147,23 +171,46 @@ export class Animal {
     const [w, r] = SPEED[this.kind];
     const sp = run ? r : w;
     const dx = tx - this.x, dz = tz - this.z, d = Math.hypot(dx, dz);
-    if (d < 0.4) return true;
+    if (d < (this.kind === 'hen' ? 0.12 : 0.4)) return true;
     const want = Math.atan2(dx, dz);
     const turn = Math.atan2(Math.sin(want - this.yaw), Math.cos(want - this.yaw));
-    this.yaw += turn * Math.min(1, dt * (run ? 6 : 3));
-    // do not charge ahead while still facing the wrong way
-    const k = clamp(1 - Math.abs(turn) / 1.6, 0.15, 1);
-    const step = Math.min(d, sp * k * dt);
-    this.x += (dx / d) * step; this.z += (dz / d) * step;
+    const rotation = turn * Math.min(1, dt * (run ? 6 : 3));
+    this.yaw += rotation;
     const gait = CLIPS[this.kind];
-    if (gait) this.play(run ? gait.run : gait.walk, undefined, run ? 1 : 1);
-    else { this.play('Idle', undefined, run ? 3.2 : 1.8); this.model.position.y = templates[this.kind]!.lift + Math.abs(Math.sin((this.phase += dt * (run ? 14 : 8)))) * (run ? 0.05 : 0.02); }
+    const strideSynced = this.kind === 'cow' || this.kind === 'hen';
+    // do not charge ahead while still facing the wrong way
+    const k = strideSynced ? clamp(1 - Math.abs(turn - rotation), 0, 1) : clamp(1 - Math.abs(turn) / 1.6, 0.15, 1);
+    const step = Math.min(d, sp * k * dt);
+    if (step <= 0) { this.idle(); return false; }
+    this.x += (dx / d) * step; this.z += (dz / d) * step;
+    if (gait && strideSynced) {
+      const action = this.action;
+      const walk = this.template.clips[gait.walk], runClip = this.template.clips[gait.run];
+      const phase = action && (action.getClip() === walk || action.getClip() === runClip)
+        ? action.time / action.getClip().duration : this.gaitPhase;
+      const clip = run ? runClip : walk;
+      const speed = gait.strides ? gait.strides[run ? 1 : 0] / clip.duration : sp;
+      this.play(run ? gait.run : gait.walk, phase, step / (speed * dt));
+    } else if (gait) {
+      this.play(run ? gait.run : gait.walk);
+    } else {
+      this.play('Idle', undefined, run ? 3.2 : 1.8);
+      this.phase += dt * (run ? 14 : 8);
+      this.pose.position.y = this.template.lift + Math.abs(Math.sin(this.phase)) * (run ? 0.05 : 0.02);
+    }
     return false;
   }
 
   private idle(): void {
-    this.play('Idle', undefined, 1);
-    this.model.position.y = templates[this.kind]!.lift;
+    this.play('Idle');
+    this.pose.position.y = this.template.lift;
+  }
+
+  private rest(seconds: number): void {
+    this.state = 'graze';
+    this.timer = seconds;
+    this.feeding = false;
+    this.idle();
   }
 
   /** Direction of the track a blocker stands on. */
@@ -182,36 +229,42 @@ export class Animal {
     this.group.visible = d < 170;
     if (!this.group.visible) return;
     const near = d < 120;
-    if (near) this.mixer.update(dt);
     if (!near && this.state !== 'down') return;
     this.barkT -= dt;
+    const startled = this.kind !== 'dog' && closing > 4 && vspeed > 3.5 && d < (this.kind === 'hen' ? 5 : 22);
 
     switch (this.state) {
       case 'down':
         this.timer -= dt;
         this.x += this.kx * dt; this.z += this.kz * dt;
         this.kx *= Math.exp(-3 * dt); this.kz *= Math.exp(-3 * dt);
-        if (this.timer <= 0) { this.state = 'graze'; this.timer = 4; this.col.x = this.x; this.col.z = this.z; this.clip = ''; this.play('Idle'); }
+        if (this.timer <= 0) this.rest(4);
         break;
-      case 'graze':
-        this.idle();
+      case 'graze': {
         this.timer -= dt;
-        if (closing > 4 && d < 22 && vspeed > 3.5 && this.kind !== 'dog') this.scare(van, d);
+        if (startled) this.scare(van, d);
         else if (this.kind === 'dog' && vspeed > 3 && d < 40 && d > 4 && this.timer < 0) { this.state = 'chase'; this.timer = 7; if (this.barkT < 0) { this.onBark?.(); this.barkT = 3; } }
         else if (this.timer < 0) {
-          // drift to somewhere near home
+          const feed = CLIPS[this.kind]?.feed;
+          if (!this.feeding && feed && this.template.clips[feed]) {
+            this.feeding = true;
+            this.timer = Math.max(3, this.template.clips[feed].duration + 0.3);
+            this.play(feed, 0);
+            break;
+          }
           const a = Math.random() * Math.PI * 2, r = Math.random() * this.leash;
           this.tx = this.home.x + Math.cos(a) * r; this.tz = this.home.z + Math.sin(a) * r;
           this.state = 'walk';
         }
         break;
+      }
       case 'walk':
-        if (closing > 4 && d < 22 && vspeed > 3.5 && this.kind !== 'dog') { this.scare(van, d); break; }
-        if (this.go(dt, this.tx, this.tz, false)) { this.state = 'graze'; this.timer = 3 + Math.random() * 8; }
+        if (startled) { this.scare(van, d); break; }
+        if (this.go(dt, this.tx, this.tz, false)) this.rest(3 + Math.random() * 8);
         break;
       case 'run':
         this.timer -= dt;
-        if (this.go(dt, this.tx, this.tz, true) || this.timer < 0) { this.state = 'graze'; this.timer = 4 + Math.random() * 4; }
+        if (this.go(dt, this.tx, this.tz, true) || this.timer < 0) this.rest(4 + Math.random() * 4);
         break;
       case 'chase': {
         // a dog runs after the van for a while, barking
@@ -232,11 +285,12 @@ export class Animal {
           const sgn = (this.x - van.x) * -rd.z + (this.z - van.z) * rd.x >= 0 ? 1 : -1;
           this.tx = this.x + -rd.z * sgn * 9; this.tz = this.z + rd.x * sgn * 9;
           this.blocker = false;
-          this.state = 'run'; this.timer = 3.5;
+          this.state = 'run'; this.timer = 9 / SPEED[this.kind][1] + 1;
         } else if (closing > 7 && d < 14) this.scare(van, d);
         break;
       }
     }
+    if (near) this.mixer.update(dt);
     this.sync();
   }
 
@@ -247,6 +301,12 @@ export class Animal {
     const sgn = (this.x - van.x) * px + (this.z - van.z) * pz >= 0 ? 1 : -1;
     this.tx = this.x + px * sgn * (10 + Math.random() * 5);
     this.tz = this.z + pz * sgn * (10 + Math.random() * 5);
+    if (this.kind === 'hen') {
+      const dx = this.tx - this.home.x, dz = this.tz - this.home.z;
+      const k = this.leash / Math.max(this.leash, Math.hypot(dx, dz));
+      this.tx = this.home.x + dx * k;
+      this.tz = this.home.z + dz * k;
+    }
     this.state = 'run';
     this.timer = d < 10 ? 4 : 3;
     this.blocker = false;
@@ -265,6 +325,12 @@ export class Animal {
   block(): void { this.state = 'block'; this.blocker = true; this.timer = 0; this.idle(); }
 
   get down(): boolean { return this.state === 'down'; }
-  setPosition(x: number, z: number): void { this.x = x; this.z = z; this.home.set(x, 0, z); this.sync(); }
+  /** Return the story herd to its starting pasture for the new day. */
+  setPosition(x: number, z: number): void {
+    this.x = x; this.z = z;
+    this.home.set(x, 0, z);
+    this.rest(1 + Math.random() * 5);
+    this.sync();
+  }
   get position(): THREE.Vector3 { return _a.set(this.x, 0, this.z); }
 }

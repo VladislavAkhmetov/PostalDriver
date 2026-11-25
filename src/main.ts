@@ -341,6 +341,11 @@ async function boot(): Promise<void> {
   }, orders);
   mission = newMission();
   world.onAnimalHit = (kind, sp) => {
+    if (kind === 'hen') {
+      audio.impact(sp * 0.12);
+      ui.toast('Вы задели курицу', 2);
+      return;
+    }
     audio.impact(sp * 0.6); shake = Math.min(1.4, shake + 0.6); mission.crash(sp * 0.8);
     ui.toast(kind === 'cow' ? 'Вы сбили корову!' : kind === 'horse' ? 'Вы сбили лошадь!' : kind === 'dog' ? 'Собаке не повезло…' : 'Вы сбили животное!', 3);
     audio.animal(kind === 'cow' ? 'cow' : 'dog');

@@ -1,5 +1,7 @@
 # Животные / Farm animals
 
-"Farm Animals" pack by **Quaternius** (https://quaternius.com), via OpenGameArt:
+Игровые модели `cow1.glb`, `cow2.glb` и `hen.glb` сделаны из предоставленных автором проекта файлов `cow1.glb`, `cow2.glb` и `kuritsa.glb`. Скелеты и анимации подготовлены для Village Post.
+
+FBX-файлы из набора "Farm Animals" by **Quaternius** (https://quaternius.com), via OpenGameArt:
 https://opengameart.org/content/lowpoly-animated-farm-animal-pack
-License: **CC0 1.0**. Used: Cow, Horse (walk / run / death clips), Pig, Sheep, Pug (idle clip).
+Лицензия **CC0 1.0**. В игре используются Horse, Pig, Sheep и Pug.
