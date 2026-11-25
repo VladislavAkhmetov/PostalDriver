@@ -1,7 +1,7 @@
 import type { StoryImage } from '../ui/storyArt';
 
 /**
- * The beginning (docs/design.md, «Пролог»; docs/season-1998.md): for now one page — May 1998, Timur
+ * The beginning (docs/design.md, «Пролог»; docs/season-1998.md): the train home, then May 1998, Timur
  * two days back from the army, the grandfather leaving today on a work voucher (a sanatorium near
  * Ufa, then a week with his sister). Nobody else can stand in for him. Then the first
  * morning in the yard in Urmanly (FirstMorning.ts): Timur drives the grandfather to Klyuchevsk, to
@@ -18,6 +18,10 @@ export interface PrologueHooks {
 type Page = PrologueHooks['page'];
 
 const KARTATAY = 'Картатай';
+export const TRAIN_OPENING = {
+  setting: 'Май 1998 · Башкортостан',
+  line: 'Тимуру двадцать. Он едет домой из армии.',
+};
 /** The film camera's date on the prints: the first working morning. */
 const FIRST_DAY = '’98 5 6';
 /** The pictures (src/assets/story/README.md lists them for whoever draws them). */
@@ -62,10 +66,12 @@ export function keysPage(page: Page, done: () => void): void {
 export class Prologue {
   constructor(private hooks: PrologueHooks) {}
 
-  /** The one page, then the morning. */
-  start(): void {
+  /** A player who missed the train caption gets the introduction here. */
+  start(sawTrainOpening = false): void {
     const h = this.hooks;
-    h.page('Май 1998 · Башкортостан', 'Тимуру двадцать, позавчера вернулся из армии. Картатай тридцать лет возит почту по району, а сегодня уезжает в Уфу: путёвка от работы, на месяц в санаторий — ноги и сердце. Потом неделя у сестры. Подменить деда больше некому. Тимур согласился: пока картатай отдыхает, почту будет возить он. Маршрут незнакомый, зато дед обещал всё показать. Утром — отвезти деда в Ключевск, к автобусу. Там же и почта.', {
+    const setting = sawTrainOpening ? 'Два дня спустя · Урманлы' : TRAIN_OPENING.setting;
+    const introduction = sawTrainOpening ? '' : 'Тимуру двадцать. Позавчера он вернулся домой из армии. ';
+    h.page(setting, introduction + 'Картатай тридцать лет возит почту по району. Сегодня он уезжает в Уфу. От работы дали путёвку на месяц в санаторий — подлечить ноги и сердце. Потом ещё неделя у сестры. Подменить деда больше некому, и Тимур согласился. Маршрут ему незнакомый, зато дед обещал всё показать. До Ключевска поедут вместе. Там, у почты, картатай сядет на автобус.', {
       title: 'Сельская почта', image: ART.urmanly,
       options: ['Утро. Во двор'],
       pick: () => h.finish(),

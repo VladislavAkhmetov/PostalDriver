@@ -1212,9 +1212,9 @@ async function boot(): Promise<void> {
     trainRide = new TrainRide(app, T, audio, () => {
       preparePrologue();
       audio.music('theme', 2.5, 0.22);
-    }, () => {
+    }, (sawOpening) => {
       trainRide = null;
-      prologue?.start();
+      prologue?.start(sawOpening);
       ui.root.hidden = false;
     });
   };

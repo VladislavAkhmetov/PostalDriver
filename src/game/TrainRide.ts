@@ -2,16 +2,22 @@ import type { RetroRenderer } from '../core/Renderer';
 import type { Textures } from '../core/textures';
 import type { AudioEngine } from '../audio/AudioEngine';
 import { TrainScenery } from '../world/TrainScenery';
+import { TRAIN_OPENING } from './Prologue';
+import '../ui/trainCaption.css';
 
 const RIDE_SECONDS = 10;
 const YARD_MILLISECONDS = 1000;
 const FADE_SECONDS = 0.3;
+const CAPTION_IN = 1.1;
+const CAPTION_OUT = 6.6;
 
 /** Owns the train overlay and the input lock through the courtyard cut. */
 export class TrainRide {
   private scenery: TrainScenery | null;
   private readonly overlay = document.createElement('div');
   private readonly fade = document.createElement('div');
+  private readonly caption = document.createElement('div');
+  private sawOpening = false;
   private readonly events = new AbortController();
   private skipped = false;
   private phaseStarted = false;
@@ -23,13 +29,21 @@ export class TrainRide {
     textures: Textures,
     private readonly audio: AudioEngine,
     private readonly onYard: () => void,
-    private readonly onPage: () => void,
+    private readonly onPage: (sawOpening: boolean) => void,
   ) {
     this.scenery = new TrainScenery(textures);
     this.overlay.style.cssText = 'position:absolute;inset:0;z-index:11;overflow:hidden;isolation:isolate';
     this.overlay.setAttribute('role', 'group');
-    this.overlay.setAttribute('aria-label', 'Тамбур электрички. На стекле «НЕ ПРИСЛОНЯТЬСЯ». За окном лес переходит в поле, затем появляются дома.');
+    this.overlay.setAttribute('aria-label', 'Тамбур электрички. На стекле «НЕ ПРИСЛОНЯТЬСЯ». За окном берёзы, пойменный луг и река.');
     this.fade.style.cssText = 'position:absolute;inset:0;z-index:1;background:#0c1110;pointer-events:none';
+    this.caption.className = 'train-caption';
+    const place = document.createElement('span');
+    place.className = 'train-caption-place';
+    place.textContent = TRAIN_OPENING.setting;
+    const line = document.createElement('p');
+    line.className = 'train-caption-line';
+    line.textContent = TRAIN_OPENING.line;
+    this.caption.append(place, line);
 
     const skip = document.createElement('button');
     skip.type = 'button';
@@ -43,7 +57,7 @@ export class TrainRide {
       e.stopPropagation();
       this.skipped = true;
     }, { signal });
-    this.overlay.append(this.fade, skip);
+    this.overlay.append(this.fade, this.caption, skip);
     parent.append(this.overlay);
     window.addEventListener('keydown', this.onKey, { capture: true, signal });
     document.addEventListener('visibilitychange', this.onVisibility, { signal });
@@ -70,6 +84,8 @@ export class TrainRide {
         return false;
       }
       this.fade.style.opacity = String(Math.max(0, 1 - seconds / FADE_SECONDS));
+      this.caption.classList.toggle('is-visible', seconds >= CAPTION_IN && seconds < CAPTION_OUT);
+      if (seconds >= CAPTION_IN + 4) this.sawOpening = true;
       this.scenery.render(renderer, seconds);
       const drawnAt = performance.now();
       // First-frame shader compilation should not eat into the visible ride.
@@ -83,7 +99,7 @@ export class TrainRide {
     if (elapsedMs >= YARD_MILLISECONDS) {
       this.events.abort();
       this.overlay.remove();
-      this.onPage();
+      this.onPage(this.sawOpening);
     }
     return false;
   }
