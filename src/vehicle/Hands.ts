@@ -80,11 +80,10 @@ const MITTEN: Record<PoseName, [number, number, number, number]> = {
   drag: [17, 13, 18, 12],
   open: [5, 3, 8, 4],
 };
-// elbows down and a little out, as at ten to two (group space: +X is the driver's left)
-const POLE = { L: new THREE.Vector3(0.35, -1, -0.35), R: new THREE.Vector3(-0.35, -1, -0.35) };
-// Keep the steering elbow beside the engine cover as the right hand comes down the rim.
-const WHEEL_POLE_R = new THREE.Vector3(0.7, -0.85, -0.5);
+// Elbows down and a little out (group +X points toward cabin −X, the driver's left).
+const POLE = { L: new THREE.Vector3(0.25, -1, -0.35), R: new THREE.Vector3(-0.25, -1, -0.35) };
 const DOWN = new THREE.Vector3(0, -1, 0);
+const GEAR_RETURN_TIME = 0.32;
 
 class Arm {
   /** Smoothed contact point, cabin space. */
@@ -102,6 +101,7 @@ class Arm {
   private t = 0;
   private arrived = false;
   private returning = true;
+  private returnFrom: THREE.Vector3 | null = null;
   extent = 0.07;
   readonly wrist = new THREE.Vector3();
   /** The palm normal the hand wants this frame (cabin space). */
@@ -121,10 +121,16 @@ class Arm {
     if (task.carry) this.holder.add(task.carry);
   }
 
+  get gearReturnProgress(): number {
+    return this.returnFrom ? this.t / GEAR_RETURN_TIME : 1;
+  }
+
   private finish(timedOut = false): void {
     const task = this.task;
     this.task = null;
     this.returning = true;
+    this.returnFrom = task?.elbowPole ? this.pos.clone() : null;
+    this.t = 0;
     task?.carry?.removeFromParent();
     (timedOut ? task?.onTimeout ?? task?.then : task?.then)?.();
   }
@@ -141,11 +147,17 @@ class Arm {
     const fingers = task ? task.fingers : this.homeFingers?.();
     this.fingerW += ((fingers ? 1 : 0) - this.fingerW) * (seated ? 1 : Math.min(1, dt * 10));
     if (fingers) this.fingerDir.lerp(fingers, seated ? 1 : Math.min(1, dt * 12)).normalize();
-    // Once back on the wheel, track its moving contact without a smoothing delay.
     const k = task && !this.arrived ? 14 : 22;
-    if (seated || (task?.follow && this.arrived)) this.pos.copy(target);
+    if (!task && this.returnFrom) {
+      // Land on the live rim contact even if it keeps moving during the return.
+      this.t += dt;
+      const phase = THREE.MathUtils.smoothstep(this.t, 0, GEAR_RETURN_TIME);
+      this.pos.lerpVectors(this.returnFrom, target, phase);
+      this.pos.y += 0.06 * (4 * phase * (1 - phase));
+      if (this.t >= GEAR_RETURN_TIME) this.returnFrom = null;
+    } else if (seated || (task?.follow && this.arrived)) this.pos.copy(target);
     else this.pos.lerp(target, 1 - Math.exp(-k * dt));
-    if (!task && this.pos.distanceToSquared(target) < 0.0001) this.returning = false;
+    if (!task && !this.returnFrom && this.pos.distanceToSquared(target) < 0.0001) this.returning = false;
     // the wrist stops short of the contact point by the length of the hand, back along the fingers
     const dir = _a.copy(this.pos).sub(this.shoulder).normalize();
     if (this.fingerW > 0.001) dir.lerp(this.fingerDir, this.fingerW).normalize();
@@ -176,7 +188,7 @@ export class Hands {
   readonly human: Human;
   private readonly left: Arm;
   private readonly right: Arm;
-  private readonly rightPole = WHEEL_POLE_R.clone();
+  private readonly rightPole = POLE.R.clone();
   readonly rigL: HandRig;
   readonly rigR: HandRig;
   readonly cigaretteGrip = new THREE.Object3D();
@@ -187,6 +199,8 @@ export class Hands {
   private readonly rest: Record<'L' | 'R', [THREE.Bone, THREE.Quaternion][]> = { L: [], R: [] };
   /** The trunk as the Sitting clip leaves it, before the lean over the wheel. */
   private abdomen: THREE.Quaternion | null = null;
+  /** The seated clavicles before reaching for a far rim grip. */
+  private readonly shoulders: Record<'L' | 'R', THREE.Quaternion>;
   /** The mitten's eased angles per side (see MITTEN). */
   private readonly mitten: Record<'L' | 'R', [number, number, number, number]> = { L: [...MITTEN.grip], R: [...MITTEN.grip] };
 
@@ -252,6 +266,7 @@ export class Hands {
     h.tick(0.01);
     // shoulder positions in cabin space
     const sh = (n: string) => this.toCabin(h.at(n), new THREE.Vector3());
+    this.shoulders = { L: h.bone('ShoulderL').quaternion.clone(), R: h.bone('ShoulderR').quaternion.clone() };
     this.left = new Arm(sh('UpperArmL'), this.rigL.palm, size);
     this.right = new Arm(sh('UpperArmR'), this.rigR.palm, size);
   }
@@ -320,6 +335,8 @@ export class Hands {
 
   update(dt: number): void {
     const h = this.human;
+    h.bone('ShoulderL').quaternion.copy(this.shoulders.L);
+    h.bone('ShoulderR').quaternion.copy(this.shoulders.R);
     h.tick(dt);
     this.lean();
     this.toCabin(h.at('UpperArmL', _a), this.left.shoulder);
@@ -333,7 +350,9 @@ export class Hands {
   /** IK the arm to the wrist, then seat the articulated hand on it, palm turned as asked. */
   private arm(a: Arm, rig: HandRig, side: 'L' | 'R', dt: number): void {
     const h = this.human;
-    const pole = side === 'L' ? POLE.L : this.rightPole.lerp(a.task ? a.task.elbowPole ?? POLE.R : WHEEL_POLE_R, 1 - Math.exp(-14 * dt));
+    // Let the wrist clear the knob before rotating the elbow back toward the wheel.
+    const poleSpeed = a.task ? 14 : 10 * THREE.MathUtils.smoothstep(a.gearReturnProgress, 0.15, 0.65);
+    const pole = side === 'L' ? POLE.L : this.rightPole.lerp(a.task?.elbowPole ?? POLE.R, 1 - Math.exp(-poleSpeed * dt));
     h.reach(side, this.toGroup(a.wrist, _a), pole, 1);
     if (a.task?.follow && !a.task.contact) {
       // Refine the wrist against the solved forearm, so the grip stays on the knob
@@ -360,6 +379,7 @@ export class Hands {
         contactDistance = point.distanceTo(target) * this.scale;
         if (contactDistance < 0.0005 || i === (contact ? 6 : 2)) break;
         h.at(`Palm${side}`, wrist).add(target).sub(point);
+        if (!a.task) this.reachShoulder(side, wrist);
         h.reach(side, wrist, pole, 1);
         this.seatRig(a, rig, side);
         this.poseHand(side, rig);
@@ -368,6 +388,20 @@ export class Hands {
     rig.setPose(a.pose);
     rig.update(dt);
     a.complete(dt, contactDistance + a.pos.distanceTo(a.target));
+  }
+
+  /** Follow a far rim grip with the clavicle, keeping a little bend in the elbow. */
+  private reachShoulder(side: 'L' | 'R', wrist: THREE.Vector3): void {
+    const h = this.human;
+    const shoulder = h.at(`UpperArm${side}`, _a);
+    const elbow = h.at(`LowerArm${side}`, _b);
+    const reach = (shoulder.distanceTo(elbow) + elbow.distanceTo(h.at(`Palm${side}`, _c))) * 0.98;
+    if (shoulder.distanceToSquared(wrist) <= reach * reach) return;
+    const clavicle = h.at(`Shoulder${side}`, _d);
+    const offset = shoulder.sub(clavicle), toWrist = _e.copy(wrist).sub(clavicle);
+    const cosine = (offset.lengthSq() + toWrist.lengthSq() - reach * reach) / (2 * offset.length() * toWrist.length());
+    const angle = offset.angleTo(toWrist) - Math.acos(clamp(cosine, -1, 1));
+    h.spin(`Shoulder${side}`, _f.crossVectors(offset, toWrist).normalize(), angle);
   }
 
   /** Seat the hand on the current IK wrist and apply its requested orientation. */

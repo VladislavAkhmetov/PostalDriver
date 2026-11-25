@@ -112,26 +112,28 @@ function sheet(w:number,d:number,r:Rect,curl=0):THREE.BufferGeometry {
   g.computeVertexNormals();return g;
 }
 
+export const DOCUMENT_CONTACT = new THREE.Vector3(0, .006, .065);
+
+/** Document layout in the frame of the lid's flat crown. */
 export function addCabinDocuments(b:Bucket):void {
-  const add=(key:string,g:THREE.BufferGeometry,x:number,y:number,z:number,ry=0,color:THREE.ColorRepresentation='#ffffff')=>b.add(key,g,mat(x,y,z,0,ry,0),color);
   // A worn cardboard folder supports loose A4-ish sheets, rather than a solid
   // block with the same printed image repeated down every side.
-  const main=mat(.015,.603,-1.025,0,-.10,0);
+  const main=mat(0,.0015,0,0,-.09,0);
   b.add('flat',boxGeo(.226,.003,.312),main,'#807154');
   b.add('documents',sheet(.226,.312,FOLDER),main.clone().multiply(mat(0,.0016,0)));
-  for(let i=0;i<3;i++)b.add('flat',boxGeo(.203,.00055,.285),main.clone().multiply(mat(.002-i*.001,.002+i*.0007,.004-i*.002,0,(i-1)*.009,0)),['#c9c5b5','#c1bea9','#d8d5c5'][i]);
+  for(let i=0;i<3;i++)b.add('flat',boxGeo(.203,.00055,.285),main.clone().multiply(mat(.002-i*.001,.00186+i*.00055,.004-i*.002,0,(i-1)*.009,0)),['#c9c5b5','#c1bea9','#d8d5c5'][i]);
   // Blue-black carbon sheet just peeks out underneath the actual form.
-  b.add('flat',boxGeo(.200,.0004,.279),main.clone().multiply(mat(.003,.0041,.004,0,.018,0)),'#444a59');
-  b.add('documents',sheet(.198,.279,WAYBILL,.003),main.clone().multiply(mat(-.003,.0048,-.003,0,-.015,0)));
+  b.add('flat',boxGeo(.200,.0004,.279),main.clone().multiply(mat(.003,.00344,.004,0,.018,0)),'#444a59');
+  b.add('documents',sheet(.198,.279,WAYBILL,.003),main.clone().multiply(mat(-.003,.00368,-.003,0,-.015,0)));
   // Small metal spring clip: no giant printed rectangle masquerading as metal.
-  b.add('flat',boxGeo(.041,.004,.016),main.clone().multiply(mat(0,.008,-.133)),'#777b72');
-  b.add('flat',boxGeo(.030,.001,.008),main.clone().multiply(mat(0,.0105,-.135)),'#adb0a1');
-  for(const x of [-.013,.013])b.add('flat',boxGeo(.003,.002,.004),main.clone().multiply(mat(x,.011,-.135)),'#51584e');
-  // A postal consignment note overlaps the folder; its far corner curls by 4 mm.
-  const loose=mat(.170,.612,-.865,0,.16,0);
-  b.add('flat',boxGeo(.151,.0007,.213),loose.clone().multiply(mat(.002,-.0013,.001)),'#bdbba7');
+  b.add('flat',boxGeo(.041,.004,.016),main.clone().multiply(mat(0,.00565,-.133)),'#777b72');
+  b.add('flat',boxGeo(.030,.001,.008),main.clone().multiply(mat(0,.00815,-.135)),'#adb0a1');
+  for(const x of [-.013,.013])b.add('flat',boxGeo(.003,.002,.004),main.clone().multiply(mat(x,.00865,-.135)),'#51584e');
+  // The consignment note lies beside the folder with its back edge on the envelope.
+  const loose=mat(.220,.00153,.055,-.009,.09);
+  b.add('flat',boxGeo(.151,.0005,.213),loose.clone().multiply(mat(0,-.00029,0)),'#bdbba7');
   b.add('documents',sheet(.148,.209,REGISTER,.004),loose);
-  // A folded kraft service envelope partly under the consignment note.
-  add('flat',boxGeo(.170,.0015,.106),.159,.606,-.755,-.07,'#ad9a75');
-  add('documents',sheet(.170,.106,ENVELOPE,.0015),.159,.607,-.755,-.07);
+  const envelope=mat(.202,.00075,.190,0,-.07);
+  b.add('flat',boxGeo(.170,.0015,.106),envelope,'#ad9a75');
+  b.add('documents',sheet(.170,.106,ENVELOPE,.0015),envelope.clone().multiply(mat(0,.0008,0)));
 }
