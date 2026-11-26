@@ -12,7 +12,8 @@ export default defineConfig({
         game: 'index.html',
         speedometer: 'speedometer-preview.html',
         postOffice: 'post-office-preview.html',
-        paz: 'paz-preview.html'
+        paz: 'paz-preview.html',
+        horse: 'horse-preview.html'
       }
     }
   }
