@@ -36,7 +36,6 @@ import { FirstMorning, KARTATAY, VISIT } from './game/FirstMorning';
 import { Passenger } from './vehicle/Passenger';
 import { AliaRide } from './game/AliaRide';
 import { ALIA_SHIFTS, aliaShift, type AliaShift } from './game/AliaStory';
-import { ALIA_OUTFIT, dressAlia } from './world/Alia';
 import { RoadStop } from './game/RoadStop';
 import { GRANDPA_LETTER, Letters, letterForBoard } from './game/Letters';
 import { RadioNews } from './game/RadioNews';
@@ -96,10 +95,9 @@ async function boot(): Promise<void> {
   scene.add(cabin.group);
   // the right-hand seat: the grandfather rides there on the drive home and on the first morning
   const grandpaSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.4, -0.7));
-  const aliaSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.4, -0.7), {body:'woman',outfit:ALIA_OUTFIT,lean:.12,stick:false});
+  const aliaSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.465, -0.62), { body: 'alia', lean: 0, stick: false });
   const rashitSeat = new Passenger(cabin.group, new THREE.Vector3(0.58, 0.525, -0.72), { body: 'rashit', lean: 0, stick: false });
   const rashit = world.stops.find((s) => s.id === 'apiary')?.person;
-  dressAlia(aliaSeat.human,true);
   {
     // our own post van's body, seen only in the door mirrors; the cab's frame
     // faces -Z with the driver over the front axle, the model's wheelbase centre is 0
@@ -789,9 +787,15 @@ async function boot(): Promise<void> {
     aliaRide?.dispose(); aliaRide = null;
     if (aliaShift(day, profile.alia) !== shift) return;
     aliaRide = new AliaRide(world, ground, day, shift, profile.alia, {
-      choice: (who, text, options, pick) => ui.choice(who, text, options, pick),
+      choice: (who, text, options, pick) => {
+        ui.choice(who, text, options, pick);
+        if (aliaSeat.visible) aliaSeat.speak(4);
+      },
       closeChoice: () => ui.closeChoice(), choiceOpen: () => ui.choiceOpen || ui.storyOpen || ui.boardOpen,
-      say: (who, text) => { ui.dialogue(who, text); aliaSeat.speak(4); },
+      say: (who, text) => {
+        ui.dialogue(who, text);
+        if (aliaSeat.visible) aliaSeat.speak(4);
+      },
       hint: text => ui.hint('alia', text, 'Пробел'), clearHint: () => ui.clearHint('alia'),
       seat: on => { aliaSeat.visible = on; },
       complete: state => { profile.alia = state; saveProfile(profile); },

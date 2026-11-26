@@ -7,7 +7,6 @@ import womanUrl from '../assets/people/woman.glb?url';
 import dressUrl from '../assets/people/woman-dress.glb?url';
 import timurUrl from '../assets/people/timur-mitten.glb?url';
 import gaiUrl from '../assets/people/gai-mx.glb?url';
-import gaiSaluteUrl from '../assets/people/gai-salute.glb?url';
 import heroUrl from '../assets/people/hero-mx.glb?url';
 import muhaUrl from '../assets/people/muha-mx.glb?url';
 import kartatayUrl from '../assets/people/kartatay-mx.glb?url';
@@ -17,6 +16,7 @@ import gulnaraUrl from '../assets/people/gulnara-mx.glb?url';
 import marsUrl from '../assets/people/mars-mx.glb?url';
 import snickersUrl from '../assets/people/snickers-mx.glb?url';
 import rashitUrl from '../assets/people/rashit-apiary.glb?url';
+import aliaUrl from '../assets/people/alia-mx.glb?url';
 import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
 
 /**
@@ -39,13 +39,13 @@ import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
  * `gulnara` is his mother (әсәй), seen inside hospital reception during patient deliveries.
  * `mars` and `snickers` are the twins in the roadside encounter, and `rashit` is the beekeeper.
  */
-export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara' | 'mars' | 'snickers' | 'rashit';
+export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara' | 'mars' | 'snickers' | 'rashit' | 'alia';
 
-const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl, mars: marsUrl, snickers: snickersUrl, rashit: rashitUrl };
+const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl, mars: marsUrl, snickers: snickersUrl, rashit: rashitUrl, alia: aliaUrl };
 // the officer, Timur and the grandfather are measured to the top of their caps (he is 72 and stoops a little)
-const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64, mars: 1.78, snickers: 1.77, rashit: 1.70 };
-/** The bodies on Mixamo's skeleton: they share one set of clips (mixamo-clips.glb). */
-const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara', 'mars', 'snickers', 'rashit']);
+const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64, mars: 1.78, snickers: 1.77, rashit: 1.70, alia: 1.64 };
+/** The bodies on Mixamo's skeleton. Alia's clips are all in her own GLB. */
+const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara', 'mars', 'snickers', 'rashit', 'alia']);
 /**
  * BaseHuman's bone names (which the procedural layer, the props and the scenes use) on Mixamo's
  * skeleton. Only the driver has the optional mitten bones.
@@ -96,16 +96,11 @@ export function loadPeople(): Promise<void> {
     const loader = new GLTFLoader();
     const shared = loader.loadAsync(mixamoClipsUrl);
     await Promise.all((Object.keys(URLS) as Body[]).map(async (b) => {
-      const [g, salute] = await Promise.all([
-        loader.loadAsync(URLS[b]),
-        b === 'gai' ? loader.loadAsync(gaiSaluteUrl) : null,
-      ]);
+      const g = await loader.loadAsync(URLS[b]);
       const mx = MIXAMO.has(b);
       let clips: Record<string, THREE.AnimationClip> = {};
       for (const c of g.animations) clips[c.name.split('|').pop()!.replace(/^(Man|Female)_/, '')] = c;
-      const nativeSalute = salute?.animations.find((c) => c.name === 'Salute');
-      if (nativeSalute) clips.Salute = nativeSalute;
-      if (mx) {
+      if (mx && b !== 'alia') {
         const sc = await shared;
         let srcHips: Record<string, number> = {};
         sc.scene.traverse((o) => { if (o.userData.clipHips) srcHips = o.userData.clipHips; });
@@ -172,6 +167,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 const ARM = /Arm|Palm|Hand|Finger|Thumb/;
 const DRIVEN = ['Torso', 'Neck', 'Head', 'UpperArmL', 'LowerArmL', 'UpperArmR', 'LowerArmR', 'PalmL', 'PalmR'];
 const RASHIT_DRIVEN = [...DRIVEN, 'LowerLegL', 'LowerLegR', 'FootL', 'FootR'];
+const ALIA_DRIVEN = ['LowerLegL', 'FootL', 'UpperLegR'];
 /** BaseHuman's Sitting clip, last frame: the hips against the feet, file units (down and back). */
 const BH_SIT_Y = 1.1, BH_SIT_Z = -0.6;
 
@@ -211,11 +207,14 @@ export class Human {
       this.parts.push([m, info]);
       const src = m.material as THREE.MeshStandardMaterial;
       // a painted model keeps its texture, matte like the rest of the world
-      if (src.map) {
-        // generated meshes are not consistently wound: they come marked double-sided, and stay so
-        const key = `${src.map.uuid}:${src.side}`;
-        m.material = texMats.get(key) ?? texMats.set(key, new THREE.MeshLambertMaterial({ map: src.map, side: src.side })).get(key)!;
-      } else this.recolor(m, src, info, outfit);
+      // Keep Alia's authored materials, including any transparent hair surfaces.
+      if (body !== 'alia') {
+        if (src.map) {
+          // generated meshes are not consistently wound: they come marked double-sided, and stay so
+          const key = `${src.map.uuid}:${src.side}`;
+          m.material = texMats.get(key) ?? texMats.set(key, new THREE.MeshLambertMaterial({ map: src.map, side: src.side })).get(key)!;
+        } else this.recolor(m, src, info, outfit);
+      }
       if (outfit.keep) {
         const geo = m.geometry.clone();
         const src = geo.index ? Array.from(geo.index.array) : Array.from({ length: geo.attributes.position.count }, (_, i) => i);
@@ -236,7 +235,8 @@ export class Human {
       for (const s of ['L', 'R']) this.bones[`Fingers${s}`] ??= this.bones[`Palm${s}`];
     }
     this.mixer = new THREE.AnimationMixer(this.model);
-    for (const n of (body === 'rashit' ? RASHIT_DRIVEN : DRIVEN)) if (this.bones[n]) this.driven.push([this.bones[n], this.bones[n].quaternion.clone()]);
+    const driven = body === 'alia' ? ALIA_DRIVEN : body === 'rashit' ? RASHIT_DRIVEN : DRIVEN;
+    for (const n of driven) if (this.bones[n]) this.driven.push([this.bones[n], this.bones[n].quaternion.clone()]);
     this.group.updateMatrixWorld(true);
     // the rest pose (arms down, head forward) is not the pose the mesh was
     // modelled in; props measured on the mesh must be bound through the bind pose
@@ -269,6 +269,15 @@ export class Human {
   has(clip: string): boolean { return !!this.tpl.clips[clip]; }
 
   duration(name: string): number { return this.tpl.clips[name]?.duration ?? 0; }
+
+  /** Layer the movement of selected bones over a full-body pose. */
+  additiveAction(clip: string, bones: string[]): THREE.AnimationAction | null {
+    const source = this.tpl.clips[clip];
+    const tracks = source?.tracks.filter(track => bones.some(name => track.name === `${this.bones[name]?.name}.quaternion`));
+    if (!tracks?.length) return null;
+    const layer = new THREE.AnimationClip(`${clip} additive`, source.duration, tracks.map(track => track.clone()));
+    return this.mixer.clipAction(THREE.AnimationUtils.makeClipAdditive(layer));
+  }
 
   /** A one-shot has reached its held final pose. */
   get clipFinished(): boolean { return this.action?.paused ?? false; }
@@ -468,7 +477,7 @@ export class Human {
 
   /** The mixer can skip unchanged keys. Keep the authored pose underneath the cab and handover adjustments. */
   private rememberAuthoredPose(): void {
-    if (this.body === 'rashit') for (const [bone, pose] of this.driven) pose.copy(bone.quaternion);
+    if (this.body === 'rashit' || this.body === 'alia') for (const [bone, pose] of this.driven) pose.copy(bone.quaternion);
   }
 
   /** Advance the clips; procedural overrides (look, reach) go after this. */
