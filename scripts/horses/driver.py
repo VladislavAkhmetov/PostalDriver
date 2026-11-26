@@ -3,7 +3,7 @@
 blender -b --python-exit-code 1 --python scripts/horses/driver.py
 """
 from dataclasses import dataclass
-from math import radians, sin, tau
+from math import radians, sin, sqrt, tau
 from pathlib import Path
 
 import bpy
@@ -18,6 +18,8 @@ FPS = 30
 WALK_FRAMES = 36
 UP = Vector((0, 0, 1))
 BACK = Vector((0, 1, 0))
+# In the posed mesh, this point meets the top of the cross seat.
+SEAT_ORIGIN = Vector((0, .080, .675))
 
 
 @dataclass
@@ -50,6 +52,18 @@ def along(start, length, direction):
     return start + Vector(direction).normalized() * length
 
 
+def solve_knee(hip, ankle, thigh_length, shin_length, knee_hint):
+    # The two limb lengths fix a circle of solutions. The hint picks the bend plane.
+    reach = ankle - hip
+    span = reach.length
+    axis = reach / span
+    advance = (span * span + thigh_length * thigh_length - shin_length * shin_length) / (2 * span)
+    bend = knee_hint - hip
+    bend -= axis * bend.dot(axis)
+    radius = sqrt(thigh_length * thigh_length - advance * advance)
+    return hip + advance * axis + radius * bend.normalized()
+
+
 def smooth(start, end, value):
     t = min(1.0, max(0.0, (value - start) / (end - start)))
     return t * t * (3.0 - 2.0 * t)
@@ -66,10 +80,12 @@ def make_skeleton():
     pelvis = Vector((0, .045, .813))
     waist = Vector((0, .039, .977))
     neck = Vector((0, .027, 1.427))
-    pelvis_yaw = Quaternion(UP, radians(3))
+    pelvis_yaw = Quaternion(UP, radians(30))
     chest_rotation = Quaternion(UP, radians(11)) @ Quaternion((1, 0, 0), radians(6))
     pelvis_joint = add("Pelvis", pelvis, waist, pelvis, pelvis_yaw)
-    chest = add("Chest", waist, neck, pelvis_joint.point(waist), chest_rotation, "Pelvis")
+    # Keep the shoulders and rein grips at their original offsets from DriverSeat.
+    chest_pose = SEAT_ORIGIN + Vector((.000314, -.053992, .269))
+    chest = add("Chest", waist, neck, chest_pose, chest_rotation, "Pelvis")
     add("Head", neck, (0, .019, 1.663), chest.point(neck),
         Quaternion(UP, radians(1)) @ Quaternion((1, 0, 0), radians(2)), "Chest")
 
@@ -81,15 +97,21 @@ def make_skeleton():
         ankle = Vector((side * .152, .060, .098))
         toe = Vector((side * .154, -.154, .047))
         hip_pose = pelvis_joint.point(hip)
-        # The inboard boot sits on the bed while the outside shin trails the knee.
-        thigh_direction = (-.222, -.263, .094) if side < 0 else (.297, -.183, -.066)
-        shin_direction = (-.066, .032, -.360) if side < 0 else (.047, .140, -.336)
-        knee_pose = along(hip_pose, (knee - hip).length, thigh_direction)
-        ankle_pose = along(knee_pose, (ankle - knee).length, shin_direction)
-        thigh_rot = orient(knee - hip, thigh_direction, cross, cross)
-        shin_rot = orient(ankle - knee, shin_direction, cross, cross)
-        foot_rot = Quaternion(UP, radians(-4 if side < 0 else 17))
-        foot_rot @= Quaternion((1, 0, 0), radians(-.35 if side < 0 else 15))
+        # In DriverSeat space, the left sole is on the bed and the right
+        # shin drops alongside the rail, just forward of the plank.
+        ankle_target = (-.2295, -.295, -.199) if side < 0 else (.301, -.198, -.281)
+        knee_hint = (-.115, -.40, .174) if side < 0 else (.261, -.312, .148)
+        ankle_pose = SEAT_ORIGIN + Vector(ankle_target)
+        knee_pose = solve_knee(hip_pose, ankle_pose, (knee - hip).length,
+                               (ankle - knee).length, SEAT_ORIGIN + Vector(knee_hint))
+        thigh_direction = knee_pose - hip_pose
+        shin_direction = ankle_pose - knee_pose
+        # Keep the trouser cuff aligned with the knee hinge on both sides of the bend.
+        hinge = side * thigh_direction.cross(shin_direction).normalized()
+        thigh_rot = orient(knee - hip, thigh_direction, cross, hinge)
+        shin_rot = orient(ankle - knee, shin_direction, cross, hinge)
+        foot_rot = Quaternion(UP, radians(-4 if side < 0 else 19))
+        foot_rot @= Quaternion((1, 0, 0), radians(-.35 if side < 0 else 11))
         add("Thigh." + tag, hip, knee, hip_pose, thigh_rot, "Pelvis")
         add("Shin." + tag, knee, ankle, knee_pose, shin_rot, "Thigh." + tag)
         add("Boot." + tag, ankle, toe, ankle_pose, foot_rot, "Shin." + tag)
@@ -275,9 +297,7 @@ def build():
 
     joints, grips = make_skeleton()
     rig, modifier = create_armature(mesh, joints)
-    # The seat origin is beneath the rear pelvis, clear of the thigh folds.
-    seat = Vector((0, .093, .708))
-    pose_armature(rig, joints, seat)
+    pose_armature(rig, joints, SEAT_ORIGIN)
 
     # Bake the volume-preserving bends into the seated bind pose while keeping the rig usable.
     bpy.context.view_layer.objects.active = mesh
@@ -296,7 +316,7 @@ def build():
         anchor.parent = rig
         anchor.parent_type = "BONE"
         anchor.parent_bone = "Palm." + suffix
-        anchor.matrix_world = Matrix.Translation(point - seat)
+        anchor.matrix_world = Matrix.Translation(point - SEAT_ORIGIN)
 
     animate(rig)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
@@ -305,7 +325,7 @@ def build():
         export_animation_mode="ACTIONS", export_force_sampling=False,
         export_frame_range=True, export_anim_slide_to_zero=True,
     )
-    print("Hand positions (Blender metres):", {tag: tuple(point - seat) for tag, point in grips.items()})
+    print("Hand positions (Blender metres):", {tag: tuple(point - SEAT_ORIGIN) for tag, point in grips.items()})
 
 
 if __name__ == "__main__":

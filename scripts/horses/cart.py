@@ -18,6 +18,7 @@ SCRATCH = ROOT / ".ai-work/cart-review"
 METRES = 3.94
 ORIGIN = Vector((0, -.240, 0))
 SHAFT_EXTENSION = .295
+DRIVER_SEAT = Vector((.465, 2.2583, .916))
 FPS = 120
 FRAMES = 144
 SPEED = 1.35
@@ -726,6 +727,115 @@ def anchor(name, source, parent=None, joint=None):
     return obj
 
 
+def seat_end_grain(wood):
+    """Texture the sawn ends with curved growth rings and sampled cart wood."""
+    atlas = wood.node_tree.nodes["Image Texture"].image
+    atlas_width, atlas_height = atlas.size
+    width, height = 256, 64
+    # These coordinates lie wholly inside the same side-board island as the seat.
+    x0, x1 = round(atlas_width * .116), round(atlas_width * .157)
+    rows = np.linspace(.636, .649, height)
+    columns = np.linspace(0, x1 - x0 - 1, width).astype(int)
+    samples = []
+    for v in rows:
+        offset = (round(v * atlas_height) * atlas_width + x0) * 4
+        row = np.array(atlas.pixels[offset:offset + (x1 - x0) * 4]).reshape(-1, 4)
+        samples.append(row[columns, :3])
+    y, z = np.meshgrid(np.linspace(0, 1, width), np.linspace(0, 1, height))
+    radius = np.hypot(y - .43, (z + 1.9) * .26) + .009 * np.sin(17 * y + 2 * z)
+    rings = (.5 + .5 * np.sin(tau * (22 * radius + .16 * np.sin(43 * radius)))) ** 6
+    texture = np.ones((height, width, 4), dtype=np.float32)
+    texture[:, :, :3] = np.clip(np.array(samples) * (.99 - .20 * rings[:, :, None]), 0, 1)
+    image = bpy.data.images.new("Cart plank end grain", width=width, height=height, alpha=False)
+    image.pixels.foreach_set(texture.ravel())
+    image.pack()
+
+    material = bpy.data.materials.new("Cart plank end grain")
+    material.use_nodes = True
+    nodes = material.node_tree.nodes
+    shader = nodes["Principled BSDF"]
+    shader.inputs["Roughness"].default_value = .88
+    color = nodes.new("ShaderNodeTexImage")
+    color.image = image
+    material.node_tree.links.new(color.outputs["Color"], shader.inputs["Base Color"])
+    return material
+
+
+def build_seat_plank(cart, wood):
+    # Each rail has a raised inner lip and an outward-rising bearing face.
+    # These world-space sections follow their slight taper across the seat.
+    # Rail stations are (forward X magnitude, aft X magnitude, underside Z).
+    left = (
+        (.589, .580, .8782), (.601, .592, .8930), (.6052, .5981, .8931),
+        (.6060, .5991, .8712), (.6260, .6220, .8804), (.6285, .6245, .8832),
+    )
+    right = (
+        (.583, .576, .8782), (.596, .589, .8932), (.5995, .5930, .8932),
+        (.6003, .5940, .8708), (.6215, .6178, .8805), (.6242, .6205, .8832),
+    )
+    top = DRIVER_SEAT.z
+    half_width = .135
+    bevel = .003
+    sections = (
+        (-half_width, True), (-half_width + bevel, False),
+        (half_width - bevel, False), (half_width, True),
+    )
+    vertices = []
+    for dy, edge in sections:
+        t = (dy + half_width) / (2 * half_width)
+        left_end, right_end = [
+            [(side * (fore + t * (aft - fore)), z) for fore, aft, z in rail]
+            for side, rail in ((-1, left), (1, right))
+        ]
+        x_left, x_right = left_end[-1][0], right_end[-1][0]
+        underside = left_end[::-1] + [(0, .8782)] + right_end
+        upper = [(x_right, top - bevel), (x_right - bevel, top),
+                 (x_left + bevel, top), (x_left, top - bevel)]
+        profile = underside + upper
+        # Clip the long edges into the end chamfers and lift the underside
+        # slightly at the rim, leaving the bearing surface intact.
+        if edge:
+            profile = [(max(x_left + .0015, min(x, x_right - .0015)),
+                        z + (.0012 if z < .900 else -.0025)) for x, z in profile]
+        vertices.extend((x, DRIVER_SEAT.y + dy, z) for x, z in profile)
+
+    faces = []
+    count = len(profile)
+    for ring in range(len(sections) - 1):
+        start, end = ring * count, (ring + 1) * count
+        for i in range(count):
+            j = (i + 1) % count
+            faces.append((start + i, end + i, end + j, start + j))
+    faces.extend((tuple(range(count)), tuple(reversed(range(len(vertices) - count, len(vertices))))))
+    mesh = bpy.data.meshes.new("CartSeatPlank")
+    mesh.from_pydata(vertices, [], faces)
+    mesh.update()
+    mesh.materials.append(wood)
+    mesh.materials.append(seat_end_grain(wood))
+    layer = mesh.uv_layers.new(name="UVMap")
+    for face in mesh.polygons:
+        end_grain = abs(face.normal.x) > .65 and abs(face.center.x) > .615
+        face.material_index = int(end_grain)
+        for corner in face.loop_indices:
+            x, y, z = vertices[mesh.loops[corner].vertex_index]
+            across = (y - DRIVER_SEAT.y + half_width) / (2 * half_width)
+            along = (x + .629) / 1.254
+            if end_grain:
+                across = across if face.normal.x > 0 else 1 - across
+                texcoord = (.025 + .95 * across, .06 + .88 * (z - .870) / .046)
+            elif abs(face.normal.y) > .65:
+                # A narrow strip of the cart's inside side-board island.
+                texcoord = (.040 + .207 * along, .640 + .16 * (z - .870))
+            else:
+                # Turn the same inside side-board grain across the wagon.
+                texcoord = (.040 + .207 * along, .626 + .043 * across)
+            layer.uv[corner].vector = texcoord
+
+    obj = bpy.data.objects.new(mesh.name, mesh)
+    bpy.context.collection.objects.link(obj)
+    obj.parent = cart
+
+
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.import_scene.gltf(filepath=str(SOURCE))
@@ -777,10 +887,8 @@ def main():
     rig = make_rig(legs)
     weight_horse(horse, rig, horse_source[source_indices], legs, horse_source[source_indices[locked]])
     animate(rig, legs)
-    # Seat on the side rail, with the inboard boot on the bed and the outside
-    # boot behind the front rim when the preview mounts the rigged driver.
-    seat = (.1585, .2583 + SHAFT_EXTENSION / METRES, .22226)
-    anchor("DriverSeat", seat, cart)
+    build_seat_plank(cart, material)
+    anchor("DriverSeat", DRIVER_SEAT / METRES + ORIGIN, cart)
     anchor("BitL", (-.023, -.564, .341), rig, "Head")
     anchor("BitR", (.022, -.564, .341), rig, "Head")
     bpy.data.objects.remove(source_obj, do_unlink=True)

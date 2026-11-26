@@ -16,6 +16,7 @@ const VIEW_DIRECTIONS = {
   three: new THREE.Vector3(1.5, .33, .79),
   front: new THREE.Vector3(0, .12, 1),
   forelegs: new THREE.Vector3(-1, .035, .105),
+  driver: new THREE.Vector3(.12, .205, -1),
 };
 type View = keyof typeof VIEW_DIRECTIONS;
 
@@ -72,6 +73,7 @@ const phaseInput = document.querySelector<HTMLInputElement>('#phase')!;
 const phaseLabel = document.querySelector<HTMLOutputElement>('#phase-label')!;
 const modelButtons = document.querySelectorAll<HTMLButtonElement>('[data-model]');
 const viewButtons = document.querySelectorAll<HTMLButtonElement>('[data-view]');
+const driverViewButton = document.querySelector<HTMLButtonElement>('[data-view="driver"]')!;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#c0d2db');
@@ -330,12 +332,14 @@ const fixedPhase = queryPhase !== null && queryPhase.trim() !== '' && Number.isF
 const defaultBounds = new THREE.Box3(new THREE.Vector3(-.6, 0, -1.5), new THREE.Vector3(.6, 2.4, 1.5));
 // Both Walk clips keep the forelegs within this region from the carpi to the soles.
 const forelegBounds = new THREE.Box3(new THREE.Vector3(-.28, -.035, -.25), new THREE.Vector3(.28, .9, 1.1));
+// Frame the seated driver and the near sideboard, with the rear wheels below.
+const driverBounds = new THREE.Box3(new THREE.Vector3(-.55, .12, -3.01), new THREE.Vector3(1.02, 1.76, -2.02));
 const rigCache = new Map<ModelName, Promise<Rig>>();
 const wheelRotation = new THREE.Quaternion();
 let renderer: THREE.WebGLRenderer | undefined;
 let rig: Rig | null = null;
 let modelName: ModelName = query.get('model') === 'cart' ? 'cart' : 'rider';
-let view: View = isView(queryView) ? queryView : 'three';
+let view: View = 'three';
 let status: LoadStatus = 'loading';
 let error: string | null = null;
 let request = 0;
@@ -346,11 +350,12 @@ let elapsed = phase * WALK_SECONDS;
 let lastFrame: number | undefined;
 
 function isView(value: string | null): value is View {
-  return value === 'side' || value === 'three' || value === 'front' || value === 'forelegs';
+  return value !== null && Object.hasOwn(VIEW_DIRECTIONS, value);
 }
 
 function fitCamera(direction: THREE.Vector3): void {
-  const bounds = view === 'forelegs' ? forelegBounds : (rig?.bounds ?? defaultBounds);
+  const bounds = view === 'driver' ? driverBounds
+    : view === 'forelegs' ? forelegBounds : (rig?.bounds ?? defaultBounds);
   bounds.getCenter(orbit.target);
   direction.normalize();
   const right = new THREE.Vector3().crossVectors(camera.up, direction).normalize();
@@ -378,7 +383,7 @@ function fitCamera(direction: THREE.Vector3): void {
 
 function setView(next: View): void {
   if (!isView(next)) return;
-  view = next;
+  view = next === 'driver' && modelName !== 'cart' ? 'three' : next;
   for (const button of viewButtons) button.setAttribute('aria-pressed', String(button.dataset.view === view));
   fitCamera(VIEW_DIRECTIONS[view].clone());
 }
@@ -454,6 +459,8 @@ async function setModel(name: ModelName): Promise<boolean> {
   if (rig) scene.remove(rig.model, ...rig.reins.map(rein => rein.mesh));
   rig = null;
   for (const button of modelButtons) button.setAttribute('aria-pressed', String(button.dataset.model === name));
+  driverViewButton.hidden = name !== 'cart';
+  if (view === 'driver' && name === 'rider') setView(view);
   setStatus('loading', `${MODEL_LABELS[name]} · загрузка…`);
 
   let pending = rigCache.get(name);
@@ -517,7 +524,7 @@ try {
   groundMap.anisotropy = Math.min(8, webgl.capabilities.getMaxAnisotropy());
   new ResizeObserver(resize).observe(stage);
   resize();
-  setView(view);
+  if (isView(queryView)) setView(queryView);
   void setModel(modelName);
 
   webgl.setAnimationLoop(now => {
