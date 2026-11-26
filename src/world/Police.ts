@@ -75,6 +75,8 @@ const RADAR = 120;
 const LIMIT = 60;
 /** Walks up to the driver's window only from this close; farther away he talks from the post. */
 const WALK_UP = 32;
+/** Between walking up and the first line at the window. */
+const WINDOW_SALUTE = -3;
 /** Top speed and acceleration of the patrol car on asphalt, m/s and m/s². */
 const VMAX = 36, ACCEL = 3.8, BRAKE = 7.5;
 /** The patrol 4×4 is slower on the asphalt but goes where the saloon can't. */
@@ -352,8 +354,11 @@ export class Police {
     return new THREE.Vector3(x - sy * f + cy * r, 0, z - cy * f - sy * r);
   }
 
+  private driverWindow(): THREE.Vector3 { return this.vanPt(1.05, -1.5); }
+
   /** Path to the driver's (left) window, round the nose or tail of the van rather than through it. */
   private approach(o: Officer): void {
+    if (this.inCar.has(o)) return;
     const { x, z, yaw } = this.van;
     const sy = Math.sin(yaw), cy = Math.cos(yaw);
     const rx = o.group.position.x - x, rz = o.group.position.z - z;
@@ -364,7 +369,7 @@ export class Police {
       if (lr > 1.3 && Math.abs(lf) < 2.8) pts.push(this.vanPt(cf, 1.7));
       pts.push(this.vanPt(cf, -1.65));
     }
-    pts.push(this.vanPt(1.05, -1.5));
+    pts.push(this.driverWindow());
     this.routedAt = { x, z };
     o.walk(pts, () => this.arrived(o));
   }
@@ -383,11 +388,22 @@ export class Police {
 
   private arrived(o: Officer): void {
     if ((this.state !== 'talk' && this.state !== 'arrest') || this.talker !== o || this.step !== -1) return;
+    const target = this.driverWindow();
+    const pos = o.group.position;
+    if (Math.hypot(target.x - pos.x, target.z - pos.z) > 0.85) {
+      this.approach(o);
+      return;
+    }
+    if (o.saluteAt(this.eye)) this.step = WINDOW_SALUTE;
+    else this.beginWindowDialogue(o);
+  }
+
+  private beginWindowDialogue(o: Officer | null): void {
     this.step = 0;
     this.timer = 0;
-    o.setMode(this.scripted ? 'chat' : 'salute');
-    if (this.state === 'talk') { if (!this.scripted) this.greet(); }
-    else this.arrestLine(0);
+    if (o && !this.inCar.has(o)) o.setMode(this.scripted ? 'chat' : 'talk');
+    if (this.state === 'arrest') this.arrestLine(0);
+    else if (!this.scripted) this.greet();
   }
 
   /** Back to his post, or back to the car and into his seat. */
@@ -737,12 +753,9 @@ export class Police {
       if (this.step === -1) {
         // walking up; follow the van if it creeps forward, give up waiting after a while
         if (o && Math.hypot(px - this.routedAt.x, pz - this.routedAt.z) > 2.5 && speed < 1) this.approach(o);
-        if (this.timer > 40) {
-          this.step = 0;
-          this.timer = 0;
-          if (this.scripted) o?.setMode('chat');
-          else this.greet();
-        }
+        if (this.timer > 40) this.beginWindowDialogue(o);
+      } else if (this.step === WINDOW_SALUTE) {
+        if (o?.mode !== 'salute') this.beginWindowDialogue(o);
       } else if (this.step === 0 && this.scripted) {
         // a word between old acquaintances at the window, line by line
         const sc = this.scripted;
@@ -755,7 +768,6 @@ export class Police {
           } else this.endVisit(o);
         }
       } else if (this.step === 0) {
-        if (o && o.mode === 'salute' && this.timer > 1.6) o.setMode('talk');
         if (this.timer > 3.4 + (o ? 1.4 : 0)) { this.step = 1; this.timer = 0; this.verdict(); }
       } else if (this.step === 5 && this.timer > 30) {
         // no answer at the window: the receipt, then
@@ -809,11 +821,9 @@ export class Police {
       if (dIns > 260 && !this.talker) { this.state = 'idle'; this.rolled = true; }
     }
 
-    // after the parting salute, walk back (inspector to the post, crew to the car)
-    if (this.step === 2 && this.talker && this.timer > 1.4) {
+    if (this.talker?.mode === 'farewell' && this.timer >= 1.4) {
       this.sendBack(this.talker);
       this.talker = null;
-      this.step = 3;
     }
     this.animate(dt, dIns);
     setBeacons(this.model, t, c.flash);
@@ -859,6 +869,7 @@ export class Police {
   private animate(dt: number, dIns: number): void {
     const ins = this.p.inspector;
     const busy = (o: Officer) => o === this.talker || o.walking;
+    const atWindow = this.step >= 0 || this.step === WINDOW_SALUTE;
     if (!busy(ins)) {
       if (this.state === 'signal') { ins.setMode('signal'); ins.lookAt(this.eye); }
       else {
@@ -866,11 +877,11 @@ export class Police {
         ins.lookAt(dIns < 70 || this.state === 'pursuit' ? this.eye : null);
         ins.faceTo(this.p.post.yaw);
       }
-    } else if (ins === this.talker && this.step >= 0) ins.lookAt(this.eye);
+    } else if (ins === this.talker && atWindow) ins.lookAt(this.eye);
     else if (ins.walking) ins.lookAt(null);
     for (const o of [this.drv, this.mate]) {
       if (this.inCar.has(o)) o.lookAt(Math.hypot(this.car.x - this.eye.x, this.car.z - this.eye.z) < 45 ? this.eye : null);
-      else if (o === this.talker && this.step >= 0) o.lookAt(this.eye);
+      else if (o === this.talker && atWindow) o.lookAt(this.eye);
       else if (o.walking) o.lookAt(null);
       else if (this.state === 'bogged' && o === this.drv) { o.setMode('idle'); o.lookAt(null); }
       else { o.setMode('idle'); o.lookAt(this.eye); }
@@ -930,7 +941,7 @@ export class Police {
     this.state = c.path ? 'away' : 'cool';
     this.timer = 0;
     this.step = 1;
-    if (o) { o.setMode('salute'); this.step = 2; }
+    if (o) o.setMode('farewell');
   }
 
   private talk(): void {
@@ -940,16 +951,15 @@ export class Police {
     // after a chase the patrol driver gets out; at the post the inspector walks over if close
     const ins = this.p.inspector;
     const nearIns = Math.hypot(ins.group.position.x - this.van.x, ins.group.position.z - this.van.z) < WALK_UP;
-    if (this.car.path) { this.unseat(this.drv); this.talker = this.drv; }
-    else this.talker = nearIns ? ins : null;
+    if (this.car.path) {
+      this.unseat(this.drv);
+      this.talker = this.inCar.has(this.drv) ? null : this.drv;
+    } else this.talker = nearIns ? ins : null;
     if (this.talker) {
       this.step = -1;
       this.approach(this.talker);
       this.ev.toast('Инспектор идёт к машине — ждите', 2.4);
-    } else {
-      this.step = 0;
-      this.greet();
-    }
+    } else this.beginWindowDialogue(null);
   }
 
   private greet(): void {
@@ -1266,10 +1276,9 @@ export class Police {
       this.approach(this.drv);
       this.cover(this.mate);
       this.ev.toast('Задержание — не двигайтесь', 2.4);
-    } else if (this.step === -1 && this.timer > 12) {
-      this.step = 0; this.timer = 0; this.arrestLine(0);
+    } else if ((this.step === -1 && this.timer > 12) || (this.step === WINDOW_SALUTE && this.drv.mode !== 'salute')) {
+      this.beginWindowDialogue(this.drv);
     } else if (this.step === 0) {
-      if (this.drv.mode === 'salute' && this.timer > 1.4) this.drv.setMode('talk');
       if (this.timer > 4.8) { this.step = 1; this.timer = 0; this.arrestLine(1); }
     } else if (this.step === 1 && this.timer > 4.2) {
       this.step = 4; this.timer = 0; this.arrestLine(2);

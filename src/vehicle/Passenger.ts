@@ -26,6 +26,7 @@ export class Passenger {
   private talkT = 0;
   private t = Math.random() * 10;
   private lean: number;
+  private readonly legs: { name: string; bone: THREE.Bone; pose: THREE.Quaternion; angle: number }[] = [];
 
   /** `hips`: where his pelvis sits in the seat, cabin space. */
   constructor(parent: THREE.Object3D, hips: THREE.Vector3, options: { body?: Body; outfit?: Outfit; lean?: number; stick?: boolean } = {}) {
@@ -33,6 +34,16 @@ export class Passenger {
     const h = this.human = new Human(options.body ?? 'kartatay', options.outfit);
     h.seat(SEAT_HIPS_Y);
     h.tick(0.01);
+    if (h.body === 'rashit') {
+      // The shared sitting loop sets the boots below the UAZ's high floor. Lift the knees,
+      // bring the shins forward into the footwell, and level the soles.
+      const bends = [['UpperLeg', -0.28], ['LowerLeg', -0.88], ['Foot', 0.56]] as const;
+      for (const side of ['L', 'R']) for (const [joint, angle] of bends) {
+        const name = `${joint}${side}`, bone = h.bone(name);
+        this.legs.push({ name, bone, pose: bone.quaternion.clone(), angle });
+      }
+      this.poseLegs();
+    }
     // the top of his cap in the seated, leaning pose, against his pelvis
     h.spin('Torso', X, this.lean);
     h.group.updateMatrixWorld(true);
@@ -76,6 +87,13 @@ export class Passenger {
   /** He is saying something: a look at the driver for a few seconds. */
   speak(seconds = 3.5): void { this.talkT = seconds; }
 
+  private poseLegs(): void {
+    for (const { name, bone, pose, angle } of this.legs) {
+      pose.copy(bone.quaternion);
+      this.human.spin(name, X, angle);
+    }
+  }
+
   update(dt: number): void {
     if (!this.visible) return;
     this.t += dt;
@@ -84,7 +102,9 @@ export class Passenger {
     const want = this.talkT > 0 ? 0.75 + Math.sin(this.t * 1.7) * 0.05 : Math.sin(this.t * 0.23) * 0.18;
     this.yaw = damp(this.yaw, want, 4, dt);
     const h = this.human;
+    for (const { bone, pose } of this.legs) bone.quaternion.copy(pose);
     h.tick(dt);
+    this.poseLegs();
     h.spin('Torso', X, this.lean);
     h.look(this.yaw, this.talkT > 0 ? -0.04 + Math.sin(this.t * 3.1) * 0.03 : 0.02);
   }

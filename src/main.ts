@@ -96,6 +96,8 @@ async function boot(): Promise<void> {
   // the right-hand seat: the grandfather rides there on the drive home and on the first morning
   const grandpaSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.4, -0.7));
   const aliaSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.4, -0.7), {body:'woman',outfit:ALIA_OUTFIT,lean:.12,stick:false});
+  const rashitSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.4, -0.7), { body: 'rashit', lean: 0.12, stick: false });
+  const rashit = world.stops.find((s) => s.id === 'apiary')?.person;
   dressAlia(aliaSeat.human,true);
   {
     // our own post van's body, seen only in the door mirrors; the cab's frame
@@ -176,6 +178,10 @@ async function boot(): Promise<void> {
     else if (/Картатай|Урал-агай/.test(who)) { world.home.grandpa?.talk(sec); world.postGrandpa.talk(sec); }
     else if (/өләсәй/i.test(who)) world.home.person.talk(sec);
     else if (/Кузьмин/.test(who)) police.speaking(sec);
+    else if (/Рашит-агай/.test(who)) {
+      if (rashitSeat.visible) rashitSeat.speak(sec);
+      else rashit?.talk(sec);
+    }
     return voice.say(who, text, kind);
   };
 
@@ -553,7 +559,7 @@ async function boot(): Promise<void> {
   let letters: Letters | null = null;
   let news: RadioNews | null = null;
   /** The cab has one passenger seat: whoever of the day's stories has someone in it. */
-  const seatTaken = () => !!(aliaRide?.riding || encounters?.riding || cases?.riding || roadStop?.riding || story?.aboard);
+  const seatTaken = () => !!(grandpaSeat.visible || birth || aliaRide?.riding || encounters?.riding || cases?.riding || roadStop?.riding || story?.aboard);
   const newEncounters = (resume?: DaySave) => {
     wearTold.steer = wearTold.rad = false;
     // mending at the roadside: never at an addressee's door, with the GAI about, or with a flat (the spare comes first)
@@ -575,9 +581,10 @@ async function boot(): Promise<void> {
       toast: (text) => ui.toast(text, 3),
       blackout: (title, text, sec, mid, done, stamp) => ui.blackout(title, text, sec, mid, done, stamp),
       bees: (k) => { beeLevel = k; audio.buzz(k); },
+      rashitSeat: (on) => { rashitSeat.visible = on; if (!on) rashitSeat.speak(0); },
       bleat: () => audio.animal('sheep'),
       seatTaken,
-    }, today.day, profile.cases);
+    }, today.day, profile.cases, resume?.extras);
     const cs = cases;
     encounters?.dispose();
     encounters = new Encounters(world, ground, mission, {
@@ -592,7 +599,6 @@ async function boot(): Promise<void> {
       seatTaken,
     }, today.day, cs.roadRider);
     const enc = encounters;
-    mission.hold = () => enc.riding || cs.riding;
     // Muha's story, from where the last finished day left it
     story?.dispose();
     story = new MuhaStory(world, mission, police, {
@@ -646,7 +652,7 @@ async function boot(): Promise<void> {
     }, today.day, resume?.letters ?? profile.letters);
     const rs = roadStop;
     const st = story;
-    mission.hold = () => enc.riding || rs.riding || st.aboard || cs.riding;
+    mission.hold = () => enc.riding || rs.riding || st.aboard || cs.holdsDay;
   };
 
   /**
@@ -1549,7 +1555,7 @@ async function boot(): Promise<void> {
     // falling snow melts on the warm glass: the wipers have work in winter too
     const onGlass = Math.max(atmo.state.rain, atmo.state.snow * 0.5);
     cabin.update(dt, vehicle, onGlass, atmo.state.dark);
-    grandpaSeat.update(dt); aliaSeat.update(dt);
+    grandpaSeat.update(dt); aliaSeat.update(dt); rashitSeat.update(dt);
     world.honk = horn;
     world.setWeather(atmo.state.rain);
     world.watch = police.state === 'pursuit' ? { x: police.patrol.x, z: police.patrol.z } : null;

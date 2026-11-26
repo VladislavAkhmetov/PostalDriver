@@ -6,12 +6,12 @@ import { frontOf, Human, headOf, lam, mesh, Side } from './People';
  * A GAI traffic inspector, late 1990s: grey-blue uniform, white belt and
  * cross-strap, white gauntlets, peaked cap with a red band, striped baton.
  * A skinned BaseHuman figure (see People.ts) recoloured and dressed with props
- * bound to its bones; the clips give breathing, walking and sitting, and a
- * procedural layer on top turns his head toward the van and drives the arms:
- * the "pull over" baton gesture, the salute, talking at the window with a
+ * bound to its bones; the clips give breathing, walking, saluting and sitting,
+ * and a procedural layer turns his head toward the van and drives the arms:
+ * the "pull over" baton gesture, talking at the window with a
  * folder, hands on the wheel of the patrol car. Local forward is +Z.
  */
-export type OfficerMode = 'idle' | 'signal' | 'walk' | 'salute' | 'talk' | 'chat' | 'sit';
+export type OfficerMode = 'idle' | 'signal' | 'walk' | 'salute' | 'farewell' | 'talk' | 'chat' | 'sit';
 
 const UNIFORM = '#6c7686', UNIFORM_D = '#505a68', TROUSER = '#3e4652', RED = '#b02a22', WHITE = '#ecebe4', SKIN = '#d6a688', BOOT = '#151515';
 
@@ -21,6 +21,7 @@ const SEAT_HIPS_Y = 0.465;
 const BATON_LENGTH = 0.5;
 const BATON_HANDLE = 0.075;
 const STRAP_DROP = 0.105;
+const SALUTE_MAX_SECONDS = 3;
 const UP = new THREE.Vector3(0, 1, 0);
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _tR = new THREE.Vector3(), _tL = new THREE.Vector3(), _o = new THREE.Vector3();
@@ -48,6 +49,7 @@ export class Officer {
   private twirlAt = 5 + Math.random() * 5;
   private t = Math.random() * 10;
   private modeT = 0;
+  private saluteLeft: number | null = null;
   private look: THREE.Vector3 | null = null;
   private faceYaw: number | null = null;
   private path: THREE.Vector3[] = [];
@@ -245,12 +247,26 @@ export class Officer {
 
   private sayT = 0;
   /** Say a line using the talking clip for a while. */
-  say(seconds: number): void { if (this.h.has('Talking2') && this.mode !== 'sit' && this.mode !== 'walk') this.sayT = Math.max(this.sayT, seconds); }
+  say(seconds: number): void {
+    if (this.h.has('Talking2') && this.mode !== 'sit' && this.mode !== 'walk' && this.mode !== 'salute') {
+      this.sayT = Math.max(this.sayT, seconds);
+    }
+  }
+
+  /** After walking up, turn to the driver and play the salute through its lowering motion. */
+  saluteAt(driver: THREE.Vector3): boolean {
+    if (this.mode === 'sit' || this.walking || !this.h.duration('Salute')) return false;
+    this.lookAt(driver);
+    this.setMode('salute');
+    return true;
+  }
 
   setMode(m: OfficerMode): void {
     if (m === this.mode) return;
     this.mode = m;
     this.modeT = 0;
+    this.saluteLeft = null;
+    if (m === 'salute') this.sayT = 0;
     this.twirlAt = 5 + Math.random() * 5;
     this.folder.visible = m === 'talk';
     if (m !== 'walk') { this.path.length = 0; this.onArrive = null; }
@@ -282,11 +298,12 @@ export class Officer {
     const tR = _tR.set(0, 0, 0), tL = _tL.set(0, 0, 0);
     let walking = false;
     const seated = this.mode === 'sit';
+    const saluting = this.mode === 'salute';
     const fade = seated || h.clip === 'Sitting' || h.clip === 'Driving' ? 0 : 0.3;
     if (!seated) h.model.position.set(0, 0, 0);
     // a word said (Kuzmin's Talking clip) for a while, standing
     this.sayT = Math.max(0, this.sayT - dt);
-    const speaking = this.sayT > 0 && this.mode !== 'signal';
+    const speaking = this.sayT > 0 && this.mode !== 'signal' && !saluting;
     let twirl = 0;
 
     if (this.mode === 'walk' && this.path.length) {
@@ -320,6 +337,15 @@ export class Officer {
       tL.set(0.19, 0.86 - play, 0.47);
       R.pole.copy(pole('wR', -1, -1, -0.2)); L.pole.copy(pole('wL', 1, -1, -0.2));
       pitch = 0.05;
+    } else if (this.mode === 'farewell') {
+      // A quick acknowledgment after handing back the papers.
+      h.play('Idle', { fade });
+      h.at('Head', tR).add(_o.set(-0.08, 0.11, 0.07));
+      wR = clamp(Math.min(this.modeT / 0.35, (1.4 - this.modeT) / 0.35), 0, 1);
+      R.pole.copy(pole('saR', -1, -0.1, 0.25));
+      k = 14;
+    } else if (saluting) {
+      if (this.saluteLeft === null) h.play('Idle', { fade });
     } else {
       // writing out the receipt at the window (Kuzmin's own Texting clip: the folder in his hands), or talking
       const writing = this.mode === 'talk' && h.has('Texting');
@@ -332,15 +358,6 @@ export class Officer {
         h.at('UpperArmR', tR).add(_o.set(-0.1 - e * 0.75, 0.22 - e * 0.95, 1 - e * 0.45).normalize().multiplyScalar(0.56));
         wR = 1; k = 12;
         R.pole.copy(pole('sR', -0.6, -1, -0.2));
-      } else if (this.mode === 'salute') {
-        // right hand to the cap visor
-        const s = clamp(this.modeT / 0.35, 0, 1) * (this.modeT > 1.3 ? clamp((1.8 - this.modeT) / 0.4, 0, 1) : 1);
-        const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
-        const ox = -0.08, oz = 0.07;
-        h.at('Head', tR).add(_o.set(ox * cy + oz * sy, 0.11, -ox * sy + oz * cy));
-        wR = s; k = 14;
-        R.pole.copy(pole('saR', -1, -0.1, 0.25));
-        pitch = -0.05 * s;
       } else if (this.mode === 'talk') {
         // folder in the left hand, the right hand gestures now and then
         tL.set(0.1, 1.06, 0.3); wL = 1;
@@ -372,16 +389,22 @@ export class Officer {
     if (this.look && !walking) {
       let rel = Math.atan2(this.look.x - g.position.x, this.look.z - g.position.z) - g.rotation.y;
       rel = Math.atan2(Math.sin(rel), Math.cos(rel));
-      if (this.mode === 'signal' || this.mode === 'talk' || this.mode === 'chat') {
+      if (saluting || this.mode === 'signal' || this.mode === 'talk' || this.mode === 'chat') {
         // squares up to the driver he is addressing
-        const turn = rel * Math.min(1, dt * 4);
+        const turn = rel * Math.min(1, dt * (saluting ? 6 : 4));
         g.rotation.y += turn;
         rel -= turn;
       } else if (!seated && Math.abs(rel) > 0.85) {
         g.rotation.y += Math.sign(rel) * Math.min(Math.abs(rel) - 0.8, dt * 2.6);
       }
       const lim = seated ? 1.4 : 1.15;
-      yaw = clamp(rel, -lim, lim);
+      if (!saluting) yaw = clamp(rel, -lim, lim);
+      // Let the feet settle and the baton fall onto its strap before lifting the hand.
+      if (saluting && this.saluteLeft === null && this.modeT >= 0.25 && Math.abs(rel) < 0.12) {
+        const duration = h.duration('Salute');
+        this.saluteLeft = Math.min(duration, SALUTE_MAX_SECONDS);
+        h.play('Salute', { fade: 0.18, speed: duration / this.saluteLeft, once: true });
+      }
     } else if (this.faceYaw !== null && !walking && !seated) {
       let rel = this.faceYaw - g.rotation.y;
       rel = Math.atan2(Math.sin(rel), Math.cos(rel));
@@ -393,21 +416,27 @@ export class Officer {
     if (this.mode !== 'sit' && this.ground) g.position.y = damp(g.position.y, this.ground(g.position.x, g.position.z), 14, dt);
 
     h.tick(dt);
-    h.look(this.yaw, this.pitch);
     for (const [a, w, tg] of [[R, wR, tR], [L, wL, tL]] as const) {
       // a fresh target snaps in while the arm is still on the clip
       if (a.w < 0.02) a.t.copy(tg); else a.t.lerp(tg, 1 - Math.exp(-k * dt));
       a.w = damp(a.w, w, k, dt);
     }
-    h.reach('R', R.t, R.pole, R.w);
-    h.reach('L', L.t, L.pole, L.w);
+    if (!saluting || this.saluteLeft === null) {
+      h.look(this.yaw, this.pitch);
+      h.reach('R', R.t, R.pole, R.w);
+      h.reach('L', L.t, L.pole, L.w);
+    }
     if (this.baton && this.mode === 'signal' && wR > 0) {
       const forward = h.at('PalmR', _v).sub(h.at('LowerArmR', _w)).normalize();
       const fingers = _o.copy(UP).addScaledVector(forward, -forward.y).normalize();
       h.orientPalm('R', fingers, _w.crossVectors(forward, fingers));
     }
     this.updateBaton(dt, this.mode === 'idle' && !speaking ? twirl : 0,
-      this.mode === 'talk' || this.mode === 'salute' || this.mode === 'sit' || (this.mode === 'idle' && speaking));
+      this.mode === 'talk' || this.mode === 'salute' || this.mode === 'farewell' || this.mode === 'sit' || (this.mode === 'idle' && speaking));
+    if (saluting && this.saluteLeft !== null) {
+      this.saluteLeft -= dt;
+      if (this.saluteLeft <= 0) this.setMode('idle');
+    }
   }
 
   private updateBaton(dt: number, twirl: number, release: boolean): void {

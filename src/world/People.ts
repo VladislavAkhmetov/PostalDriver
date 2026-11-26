@@ -7,6 +7,7 @@ import womanUrl from '../assets/people/woman.glb?url';
 import dressUrl from '../assets/people/woman-dress.glb?url';
 import timurUrl from '../assets/people/timur-mitten.glb?url';
 import gaiUrl from '../assets/people/gai-mx.glb?url';
+import gaiSaluteUrl from '../assets/people/gai-salute.glb?url';
 import heroUrl from '../assets/people/hero-mx.glb?url';
 import muhaUrl from '../assets/people/muha-mx.glb?url';
 import kartatayUrl from '../assets/people/kartatay-mx.glb?url';
@@ -15,6 +16,7 @@ import olosayUrl from '../assets/people/olosay-mx.glb?url';
 import gulnaraUrl from '../assets/people/gulnara-mx.glb?url';
 import marsUrl from '../assets/people/mars-mx.glb?url';
 import snickersUrl from '../assets/people/snickers-mx.glb?url';
+import rashitUrl from '../assets/people/rashit-mx.glb?url';
 import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
 
 /**
@@ -35,15 +37,15 @@ import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
  * `kartatay` the grandfather (cap, moustache, an old jacket over a patterned sweater, boots);
  * `zinaida` the postmaster, with her own idle animation; `olosay` is Timur's grandmother (өләсәй);
  * `gulnara` is his mother (әсәй), seen inside hospital reception during patient deliveries.
- * `mars` and `snickers` are the twins in the roadside encounter.
+ * `mars` and `snickers` are the twins in the roadside encounter, and `rashit` is the beekeeper.
  */
-export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara' | 'mars' | 'snickers';
+export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara' | 'mars' | 'snickers' | 'rashit';
 
-const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl, mars: marsUrl, snickers: snickersUrl };
+const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl, mars: marsUrl, snickers: snickersUrl, rashit: rashitUrl };
 // the officer, Timur and the grandfather are measured to the top of their caps (he is 72 and stoops a little)
-const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64, mars: 1.78, snickers: 1.77 };
+const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64, mars: 1.78, snickers: 1.77, rashit: 1.70 };
 /** The bodies on Mixamo's skeleton: they share one set of clips (mixamo-clips.glb). */
-const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara', 'mars', 'snickers']);
+const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara', 'mars', 'snickers', 'rashit']);
 /**
  * BaseHuman's bone names (which the procedural layer, the props and the scenes use) on Mixamo's
  * skeleton. Only the driver has the optional mitten bones.
@@ -94,10 +96,15 @@ export function loadPeople(): Promise<void> {
     const loader = new GLTFLoader();
     const shared = loader.loadAsync(mixamoClipsUrl);
     await Promise.all((Object.keys(URLS) as Body[]).map(async (b) => {
-      const g = await loader.loadAsync(URLS[b]);
+      const [g, salute] = await Promise.all([
+        loader.loadAsync(URLS[b]),
+        b === 'gai' ? loader.loadAsync(gaiSaluteUrl) : null,
+      ]);
       const mx = MIXAMO.has(b);
       let clips: Record<string, THREE.AnimationClip> = {};
       for (const c of g.animations) clips[c.name.split('|').pop()!.replace(/^(Man|Female)_/, '')] = c;
+      const nativeSalute = salute?.animations.find((c) => c.name === 'Salute');
+      if (nativeSalute) clips.Salute = nativeSalute;
       if (mx) {
         const sc = await shared;
         let srcHips: Record<string, number> = {};
@@ -259,6 +266,8 @@ export class Human {
 
   /** True if the figure has a clip by this name. */
   has(clip: string): boolean { return !!this.tpl.clips[clip]; }
+
+  duration(name: string): number { return this.tpl.clips[name]?.duration ?? 0; }
 
   private readonly seatAt = new Map<string, { y: number; z: number }>();
   /**

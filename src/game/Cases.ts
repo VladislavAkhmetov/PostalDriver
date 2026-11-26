@@ -33,6 +33,7 @@ export interface CaseHooks {
   blackout(title: string, text: string, seconds: number, mid: () => void, done: () => void, stamp: string): void;
   /** Bees loose in the cab, 0…1. */
   bees(level: number): void;
+  rashitSeat(on: boolean): void;
   bleat(): void;
   /** Someone else already rides in the cab's one passenger seat (another story's rider). */
   seatTaken?(): boolean;
@@ -57,9 +58,9 @@ interface Base {
 }
 interface Ride extends Base {
   kind: 'ride';
-  make: () => Person;
   /** Where they wait by the road; or `from`, the addressee himself, once his post is in his hands. */
   where?: (c: Ctx) => Where | null;
+  make?: () => Person;
   from?: string;
   to: (c: Ctx) => Stop | undefined;
   ask: (c: Ctx) => string;
@@ -131,7 +132,7 @@ const CASES: Case[] = [
   },
   // ---- 18 May: the beekeeper's hives to the sainfoin by the farm (it flowers in late May), and the bees get out
   {
-    kind: 'ride', id: 'bees', day: 5, who: 'Рашит-агай', make: () => makeMan('#6a6a48', '#3a3a30', '#c8c4bc'), label: 'Ульи Рашит-агая на эспарцет', money: 30000, trust: 3,
+    kind: 'ride', id: 'bees', day: 5, who: 'Рашит-агай', label: 'Ульи Рашит-агая на эспарцет', money: 30000, trust: 3,
     from: 'apiary', cargo: 'bees',
     to: (c) => stopOf(c, 'kolkhoz'),
     ask: () => 'Тимур, улым, выручай. У фермы эспарцет зацветает — розовое поле, сам увидишь, а мои пчёлки тут сидят. Два улья в кузов — и к ферме. Я с тобой поеду, они меня знают. Только по ямам — тихонечко, ладно?',
@@ -282,15 +283,21 @@ export class Cases {
   private bumpCool = 0;
   private bleatT = 6;
   private beeLevel = 0;
+  private beekeeper: { person: Person; home: THREE.Vector3; yaw: number; atFarm: boolean } | null = null;
   private t = 0;
   /** A twitch of the wheel while bees are loose in the cab (added to the driver's steering). */
   steerNudge = 0;
 
-  constructor(private world: World, private ground: Ground, private mission: Mission, private hooks: CaseHooks, day: number, saved: CasesSaved | undefined) {
+  constructor(private world: World, private ground: Ground, private mission: Mission, private hooks: CaseHooks, day: number, saved: CasesSaved | undefined, resumedExtras?: Mission['extras']) {
     this.saved = { ...(saved ?? {}) };
     const ctx = this.ctx();
     for (const c of CASES) {
       if (c.day !== day || this.saved[c.id]) continue;
+      // The checkpoint already has the payment, even before the case reaches the evening's profile.
+      if (c.kind === 'ride' && c.cargo === 'bees' && resumedExtras?.some(([label]) => label === c.label)) {
+        this.saved[c.id] = 'done';
+        continue;
+      }
       if (atStop(c)) {
         const st = mission.stops.find((s) => s.id === (c as Favor | Ride).from);
         if (!st) continue;
@@ -310,6 +317,8 @@ export class Cases {
   get busyToday(): boolean { return this.live.some((l) => !atStop(l.c)); }
   /** Someone in the cab: the day isn't over until they are out. */
   get riding(): boolean { return this.live.some((l) => l.state === 'riding'); }
+  /** The apiary can be the last delivery. Give the player time to answer the offer. */
+  get holdsDay(): boolean { return this.riding || this.live.some((l) => l.c.id === 'bees' && l.state === 'asked'); }
   /** What came of the cases so far (for the evening; today's untouched ones are «missed»). */
   get result(): CasesSaved {
     const out = { ...this.saved };
@@ -342,17 +351,23 @@ export class Cases {
       rib.rotation.y = Math.atan2(f.rx, f.rz) - Math.PI / 2;
       this.world.group.add(rib);
       l.ribbon = rib;
-    } else {
+    } else if (c.kind !== 'favor' && c.make) {
       const lat = w.lat ?? half + 2.3;
-      l.person = put((c as Ride | Tow).make(), lat, 0, Math.atan2(-f.rx, -f.rz));
+      l.person = put(c.make(), lat, 0, Math.atan2(-f.rx, -f.rz));
       l.pos.set(f.x + f.rx * lat, 0, f.z + f.rz * lat);
     }
     this.live.push(l);
   }
 
   dispose(): void {
+    this.returnBeekeeper();
     this.hooks.bees(0);
+    this.beeLevel = this.steerNudge = 0;
     for (const l of this.live) {
+      if (l.c.kind === 'ride' && l.state === 'asked') {
+        l.state = 'done';
+        this.hooks.closeChoice();
+      }
       const mine = [...(!atStop(l.c) && l.person ? [l.person] : []), ...l.crowd];
       for (const p of mine) {
         p.group.removeFromParent();
@@ -362,6 +377,18 @@ export class Cases {
       l.ribbon?.removeFromParent();
     }
     this.live = [];
+  }
+
+  private returnBeekeeper(): void {
+    if (!this.beekeeper) return;
+    const { person, home, yaw } = this.beekeeper;
+    this.hooks.rashitSeat(false);
+    person.group.position.copy(home);
+    person.group.rotation.y = yaw;
+    person.wave = 0;
+    person.stopTalking();
+    this.world.setAway(person, false);
+    this.beekeeper = null;
   }
 
   /** A suspension jolt (0…1): riders feel the potholes, bees get out of the hives. */
@@ -378,6 +405,12 @@ export class Cases {
   update(dt: number, v: Vehicle): void {
     this.t += dt;
     this.bumpCool -= dt;
+    if (this.beekeeper?.atFarm) {
+      const { x, z } = this.beekeeper.person.group.position;
+      const home = this.beekeeper.home;
+      // He makes his own way back once the van leaves the farm road or next visits the apiary.
+      if (Math.hypot(x - v.x, z - v.z) > 300 || Math.hypot(home.x - v.x, home.z - v.z) < 26) this.returnBeekeeper();
+    }
     const kmh = Math.abs(v.speedKmh);
     for (const l of this.live) {
       l.cool = Math.max(0, l.cool - dt);
@@ -412,7 +445,9 @@ export class Cases {
         }
       } else if (l.state === 'asked') {
         // drove off without answering: the question waits for another stop
-        if (kmh > 10 || d > 34) { this.hooks.closeChoice(); l.state = 'wait'; l.cool = 6; }
+        if (kmh > 10 || d > 34 || (c.id === 'bees' && !this.hooks.choiceOpen())) {
+          this.hooks.closeChoice(); l.state = 'wait'; l.cool = 6;
+        }
       } else if (l.state === 'riding' && c.kind === 'ride') this.ride(l, c, dt, v, kmh);
     }
     // the bees: out with every pothole, back to the hives (or out of the window) on a quiet stretch or a stop
@@ -438,10 +473,19 @@ export class Cases {
       const to = c.to(ctx);
       if (!to) { l.state = 'done'; return; }
       this.hooks.choice(c.who, c.ask(ctx), [c.yes, c.no], (i) => {
+        if (l.state !== 'asked') return;
         if (i === 0) {
+          if (this.full(l)) { l.state = 'wait'; l.still = 0; return; }
           l.state = 'riding';
-          // the addressee's own figure stays at his gate; a rider from the roadside climbs in
-          if (!c.from && l.person) l.person.group.visible = false;
+          l.still = 0;
+          if (c.cargo === 'bees' && l.person) {
+            const person = l.person;
+            this.beekeeper = { person, home: l.pos, yaw: person.group.rotation.y, atFarm: false };
+            person.stopTalking();
+            person.wave = 0;
+            this.world.setAway(person, true);
+            this.hooks.rashitSeat(true);
+          } else if (!c.from && l.person) l.person.group.visible = false;
           this.chatT = SAY[0] * 0.5;
           this.chatI = 0;
           this.hooks.toast(`${c.who} — в кабине · ${to.name}`);
@@ -515,16 +559,26 @@ export class Cases {
       if (l.still > 0.6) {
         l.state = 'done';
         this.saved[c.id] = 'done';
-        this.beeLevel = 0;
-        this.hooks.say(c.who, c.thanks);
-        this.mission.extra(c.label, c.money, c.trust);
-        // out by the addressee's spot, waving the van off (the beekeeper stays with his hives, off screen)
-        if (l.person && !c.from) {
+        if (c.cargo === 'bees' && this.beekeeper) {
+          const p = this.beekeeper.person;
+          const yaw = to.person.group.rotation.y;
+          const x = to.pos.x + Math.cos(yaw) * 3, z = to.pos.z - Math.sin(yaw) * 3;
+          this.hooks.rashitSeat(false);
+          this.beeLevel = this.steerNudge = 0;
+          this.hooks.bees(0);
+          p.group.position.set(x, this.ground.terrainAt(x, z), z);
+          p.group.rotation.y = Math.atan2(v.x - x, v.z - z);
+          this.world.setAway(p, false);
+          this.beekeeper.atFarm = true;
+        } else if (l.person && !c.from) {
+          // Roadside riders get out by the addressee and wave the van off.
           const p = l.person;
           p.group.position.set(to.pos.x + 2, to.pos.y, to.pos.z + 2);
           p.group.visible = true;
           p.wave = 4;
         }
+        this.hooks.say(c.who, c.thanks);
+        this.mission.extra(c.label, c.money, c.trust);
       }
       return;
     }
