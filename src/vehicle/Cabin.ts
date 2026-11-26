@@ -12,7 +12,7 @@ import { addCabinStructure, cabinOutline, cabinCushion, SIDE_WINDOW, makeCabinVi
 import { WindowWinder } from './WindowWinder';
 
 /** Driver eye in vehicle space (y=0 is 0.75 m above ground, forward is -Z). */
-export const EYE = new THREE.Vector3(-0.42, 1.06, -1.08);
+export const EYE = new THREE.Vector3(-0.42, 1.00, -1.08);
 /** Resting downward gaze so the wheel, gauges and bonnet line sit in frame. */
 export const EYE_PITCH = -0.25;
 /** Seconds a hand takes to let go of the rim and take it again further round. */
