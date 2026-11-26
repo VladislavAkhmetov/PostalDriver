@@ -3,7 +3,7 @@
 Run from any directory with Blender:
   Blender -b -t 6 --python-exit-code 1 --python scripts/horses/rider.py
 """
-from math import atan2, cos, pi, sin, sqrt
+from math import atan2, cos, pi, radians, sin, sqrt
 from pathlib import Path
 
 import bpy
@@ -28,6 +28,7 @@ FORE_HOOF_TOP = .050
 # Surveyed mesh coordinates: lateral, forward, height before scaling.
 FORE = {
     "Scapula": (.046, .107, .566),
+    "ForeHumerus": (.064, .242, .478),
     "ForeUpper": (.064, .170, .435),
     "ForeCannon": (.056, .154, .226),
     "ForePastern": (.053, .140, .079),
@@ -173,9 +174,6 @@ def make_rig():
         parent = "Body" if kind == "Fore" else "Croup"
         for name, head, tail in zip(names, joints, joints[1:]):
             add(name, head, tail, parent)
-            # The scapula glide is a small translation under the shoulder.
-            if name.startswith("ForeUpper."):
-                data.edit_bones[name].use_connect = False
             parent = name
         paths[key] = names
         contacts[key] = joints[-1]
@@ -205,7 +203,8 @@ def bind(mesh, rig, coordinates):
             chest_front = smooth(.171, .258, s)
             chest_back = 1 - smooth(.095, .175, s)
             mask *= 1 - .94 * np.maximum(chest_front, chest_back) * smooth(.317, .415, h)
-            chain = (("Scapula", .326, .528), ("ForeUpper", .230, .385),
+            chain = (("Scapula", .326, .528), ("ForeHumerus", .382, .464),
+                     ("ForeUpper", .230, .385),
                      ("ForeCannon", .192, .259), ("ForePastern", .065, .112),
                      ("ForeHoof", FORE_HOOF_TOP, .071))
         else:
@@ -278,11 +277,11 @@ def bind(mesh, rig, coordinates):
     modifier.object = rig
 
 
-def solve_hinge(start, end, first, second, forward):
+def solve_hinge(start, end, first, second):
     link = end - start
     length = link.length
     direction = link / length
-    pole = Vector((0, -1 if forward else 1, 0))
+    pole = Vector((0, 1, 0))
     pole = (pole - pole.dot(direction) * direction).normalized()
     along = (first * first - second * second + length * length) / (2 * length)
     bend = sqrt(max(0, first * first - along * along))
@@ -307,27 +306,39 @@ def fore_angles(phase):
     return bend, toe_down
 
 
-def solve_fore(shoulder, coronet, upper_length, cannon_length, pastern_length, phase, extension):
-    loading = 1 - ease(.015, .15, phase) if phase <= DUTY else ease(.78, .98, phase)
-    reach = upper_length + cannon_length - .007 - .011 * loading
-    # The cannon angle itself depends on fetlock placement. Solve for the
-    # downward pastern slope that gives the signed bend while the hoof stays fixed.
-    low, high = -pi / 2, pi / 2
-    for _ in range(19):
-        slope = (low + high) / 2
-        fetlock = coronet + pastern_length * Vector((0, sin(slope), cos(slope)))
-        horizontal = (shoulder.xy - fetlock.xy).length
-        max_height = fetlock.z + sqrt(max(0, reach * reach - horizontal * horizontal))
-        start = shoulder.copy()
-        start.z += softened_drop(max_height - start.z)
-        knee = solve_hinge(start, fetlock, upper_length, cannon_length, True)
-        cannon = fetlock - knee
-        bend = slope - atan2(-cannon.y, -cannon.z)
-        if bend < extension:
-            low = slope
-        else:
-            high = slope
-    return start, knee, fetlock
+def carpus_flexion(phase):
+    # Stay open through weight acceptance. Breakover starts flexion, which
+    # peaks in early swing at 76% of the stride (Hodson et al., PMID 10952376).
+    if phase <= DUTY:
+        return radians(2.2 + 1.8 * ease(0, .055, phase) + 12 * ease(.44, DUTY, phase))
+    return radians(16 + 38 * ease(DUTY, .76, phase) - 51.8 * ease(.76, .965, phase))
+
+
+def solve_fore(shoulder, coronet, elbow_x, lengths, flexion, extension):
+    humerus_length, radius_length, cannon_length, pastern_length = lengths
+    lateral = coronet.x - elbow_x
+    radius_x = lateral * radius_length / (radius_length + cannon_length)
+    cannon_x = lateral - radius_x
+
+    # Fold the radius, cannon and pastern into a chain with fixed joint angles.
+    # Solve its reach against the humerus in profile, with the elbow caudal
+    # to the shoulder. Keep each segment's full length across the lateral lean.
+    radius = Vector((radius_x, 0, -sqrt(radius_length ** 2 - radius_x ** 2)))
+    cannon = Quaternion(ACROSS, flexion) @ Vector(
+        (cannon_x, 0, -sqrt(cannon_length ** 2 - cannon_x ** 2))
+    )
+    pastern = Quaternion(ACROSS, flexion - extension) @ Vector((0, 0, -pastern_length))
+    reach = radius + cannon + pastern
+    shoulder_side = Vector((elbow_x, shoulder.y, shoulder.z))
+    coronet_side = Vector((elbow_x, coronet.y, coronet.z))
+    humerus_side = sqrt(humerus_length ** 2 - (shoulder.x - elbow_x) ** 2)
+    reach_side = sqrt(reach.y ** 2 + reach.z ** 2)
+    elbow = solve_hinge(shoulder_side, coronet_side, humerus_side, reach_side)
+    aim = coronet - elbow
+    rotation = Quaternion(ACROSS, atan2(aim.y, -aim.z) - atan2(reach.y, -reach.z))
+    carpus = elbow + rotation @ radius
+    fetlock = coronet - rotation @ pastern
+    return elbow, carpus, fetlock
 
 
 def stride(phase, fore):
@@ -427,12 +438,15 @@ def animate(rig, paths, contacts, toes):
             base = [relative(rest[name], poses[anchor], rest[anchor]).translation for name in names]
 
             if fore:
-                _, upper, cannon, pastern, _ = names
-                shoulder = base[1] + Vector((0, -.21 * step, -.016))
-                shoulder, knee, fetlock = solve_fore(
-                    shoulder, ankle, length[upper], length[cannon], length[pastern], phase, extension
+                # The scapula protracts the shoulder. The hoof target and
+                # prescribed carpus angle determine the elbow position.
+                scapula = base[0] + Vector((0, -.03 * step, 0))
+                shoulder = scapula + Quaternion(ACROSS, -.25 * step) @ (base[1] - base[0])
+                elbow, carpus, fetlock = solve_fore(
+                    shoulder, ankle, base[2].x, [length[name] for name in names[1:-1]],
+                    carpus_flexion(phase), extension,
                 )
-                positions = [base[0], shoulder, knee, fetlock, ankle]
+                positions = [scapula, shoulder, elbow, carpus, fetlock, ankle]
             else:
                 thigh, gaskin, cannon, _ = names
                 hip = base[0] + Vector((0, -.14 * step, 0))
@@ -445,7 +459,7 @@ def animate(rig, paths, contacts, toes):
                 drop = softened_drop(max_height - stifle.z)
                 hip.z += drop
                 stifle.z += drop
-                hock = solve_hinge(stifle, ankle, length[gaskin], length[cannon], False)
+                hock = solve_hinge(stifle, ankle, length[gaskin], length[cannon])
                 positions = [hip, stifle, hock, ankle]
 
             for name, head, end in zip(names, positions, positions[1:]):

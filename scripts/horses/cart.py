@@ -345,7 +345,7 @@ def correct_hooves(source, normals, triangles):
             adjusted = corrected_normals[pastern]
             adjusted[:, 2] = (adjusted[:, 2] + .006 * slope * adjusted[:, 1]) / (1 + .003 * slope)
             corrected_normals[pastern] = adjusted / np.linalg.norm(adjusted, axis=1)[:, None]
-            yz = ((-.348, .300), (-.344, .214), (-.351, .124),
+            yz = ((-.355, .306), (-.344, .217), (-.351, .124),
                   (-.349, .052), (-.358, .026), (-.371, .015))
             names = ("UpperFore", "Forearm", "ForeCannon", "ForePastern", "ForeHoof")
         xs = (side * .054, side * .047, side * .038) + (xc,) * (len(yz) - 3)
@@ -444,8 +444,8 @@ def weight_horse(obj, rig, points, legs, locked):
             rear = .024 * smooth(.20, .292, z)
             region = chest_gate * (1 - smooth(-.321 + rear, -.277 + rear, y))
             blend = 1 - smooth(.182, .317, z)
-            hock = 1 - smooth(.103, .149, z)
-            stifle = 1 - smooth(.167, .215, z)
+            hock = 1 - smooth(.109, .140, z)
+            stifle = 1 - smooth(.173, .222, z)
             # Follow the sloped coronet around the scan while keeping the
             # entire ground-contact surface in the rigid hoof group.
             coronet = z + .48 * (y + .358) * smooth(.032, .048, z)
@@ -590,43 +590,59 @@ def fore_fetlock_angle(phase):
             return radians(initial + (final - initial) * smooth(start, end, phase))
 
 
+def fore_carpus_angle(phase):
+    # Keep the loaded carpus extended. Flex through breakover and peak at
+    # 76% of the stride, then finish opening before the next strike.
+    load = smooth(0, .10, phase) * (1 - smooth(.12, .28, phase))
+    flex = smooth(.48, .76, phase) * (1 - smooth(.76, .974, phase))
+    return radians(3 + 2 * load + 50 * flex)
+
+
+def fore_joints(start, hoof, lengths, phase):
+    upper, radius, cannon, pastern = lengths
+    carpus = fore_carpus_angle(phase)
+    fetlock = carpus - fore_fetlock_angle(phase)
+    # Collapse the three angled segments to an elbow–coronet chord, solve
+    # the elbow behind that limb axis, then recover the two distal hinges.
+    across = cannon * sin(carpus) + pastern * sin(fetlock)
+    down = radius + cannon * cos(carpus) + pastern * cos(fetlock)
+    chord = sqrt(across * across + down * down)
+    pole = Vector((0, 1, 0))
+    elbow = bend(start, hoof, upper, chord, pole)
+    lateral = (hoof - start).cross(pole).normalized()
+    axis = (hoof - elbow).normalized()
+    forearm = Quaternion(lateral, -atan2(across, down)) @ axis
+    knee = elbow + radius * forearm
+    fetlock_joint = knee + cannon * (Quaternion(lateral, carpus) @ forearm)
+    return elbow, knee, fetlock_joint, (hoof - start).length / (upper + chord)
+
+
 def pose_leg(rig, leg, phase):
     hoof, turn, forward = hoof_target(leg, phase)
     bones = rig.pose.bones
     upper, middle, cannon = (bones[name] for name in leg.names[:3])
     foot = bones[leg.names[-1]]
     rest = leg.points
-    a, b, c = ((rest[i + 1] - rest[i]).length for i in range(3))
-    lower_length = c
-    if not leg.hind:
-        d = (rest[4] - rest[3]).length
-        flexion = fore_fetlock_angle(phase)
-        # The folded cannon and pastern determine the reach to the coronet.
-        # Solve the carpus against that length, then recover the fetlock.
-        lower_length = sqrt(c * c + d * d + 2 * c * d * cos(flexion))
+    lengths = tuple((end - origin).length for origin, end in zip(rest[:-2], rest[1:-1]))
     reach = forward / (SPEED * FRAMES / FPS * DUTY / 2)
     start = upper.parent.matrix @ upper.parent.bone.matrix_local.inverted() @ rest[0]
-    start.y -= (.023 if leg.hind else .034) * METRES * reach
     if leg.hind:
+        a, b, c = lengths
+        start.y -= .023 * METRES * reach
         start.z -= .008 * METRES
+        axis = (hoof - start).normalized()
+        distance = (hoof - start).length
+        reach_limit = (a * a + distance * distance - (.989 * (b + c)) ** 2) / (2 * a * distance)
+        bias = -min(radians(21), acos(float(np.clip(reach_limit, -1, 1))))
+        upper_end = start + a * (Quaternion((1, 0, 0), bias) @ axis)
+        joint = bend(upper_end, hoof, b, c, Vector((0, 1, 0)))
+        fetlock = hoof
+        extension = (hoof - upper_end).length / (b + c)
     else:
-        start.z -= (.009 + .009 * reach ** 2) * METRES
-    # The stifle leads the hind limb. In front the elbow stays behind the
-    # carpus so the knee folds forward rather than reversing at mid-stance.
-    axis = (hoof - start).normalized()
-    angle = radians(21 if leg.hind else 11)
-    distance = (hoof - start).length
-    reach_limit = (a * a + distance * distance - (.989 * (b + lower_length)) ** 2) / (2 * a * distance)
-    bias = min(angle, acos(float(np.clip(reach_limit, -1, 1)))) * (-1 if leg.hind else 1)
-    upper_end = start + a * (Quaternion((1, 0, 0), bias) @ axis)
-    pole = Vector((0, 1 if leg.hind else -1, 0))
-    joint = bend(upper_end, hoof, b, lower_length, pole)
-    fetlock = hoof
-    if not leg.hind:
-        axis = (hoof - joint).normalized()
-        lateral = Vector((0, -1, 0)).cross(axis).normalized()
-        offset = atan2(d * sin(flexion), c + d * cos(flexion))
-        fetlock = joint + c * (Quaternion(lateral, offset) @ axis)
+        swing = sin(pi * max(0, phase - DUTY) / (1 - DUTY)) ** 2
+        start.y -= .185 * reach + .022 * swing
+        start.z += .045 * swing - .045 - .012 * reach ** 2
+        upper_end, joint, fetlock, extension = fore_joints(start, hoof, lengths, phase)
     set_span(upper, start, upper_end)
     bpy.context.view_layer.update()
     set_span(middle, upper_end, joint)
@@ -637,7 +653,7 @@ def pose_leg(rig, leg, phase):
         set_span(bones[leg.names[3]], fetlock, hoof)
         bpy.context.view_layer.update()
     set_span(foot, hoof, hoof + turn @ (rest[-1] - rest[-2]))
-    return (hoof - upper_end).length / (b + lower_length)
+    return extension
 
 
 def animate(rig, legs):
