@@ -211,6 +211,7 @@ export class World {
   private readonly away = new Set<Person>();
   /** Take a figure out of the world for a while, or put it back. */
   setAway(p: Person, on: boolean): void {
+    if (p.human.body === 'rashit') p.resetRoadsidePose();
     if (on) { this.away.add(p); p.group.visible = false; this.culled.delete(p); } else if (this.away.delete(p)) p.group.visible = true;
   }
   isAway(p: Person): boolean { return this.away.has(p); }
@@ -220,7 +221,7 @@ export class World {
   gai!: GaiPatrol;
 
   constructor(readonly ground: Ground, private T: Textures) {
-    this.cowPats = new CowPats((x, z) => this.cowPatHeight(x, z));
+    this.cowPats = new CowPats((x, z) => this.surfaceHeightAt(x, z));
     this.group.add(this.cowPats.group);
     this.makeMaterials();
     // translucent: the dark mud floor shows through a dull sky reflection
@@ -479,7 +480,8 @@ export class World {
     this.buildDecals();
   }
 
-  private cowPatHeight(x: number, z: number): number {
+  /** Top of the visible ground, including raised road shoulders and the railway. */
+  surfaceHeightAt(x: number, z: number): number {
     const g = this.ground;
     let terrain = g.terrainAt(x, z);
     const street = g.urmanlyStreet.cellAt(x, z);
@@ -2475,7 +2477,7 @@ export class World {
       const S = poi.s;
       // the one who comes out to the post van
       const addressee = (p: Place, person: Person, speaker: string, line: string) => {
-        p.y = this.ground.terrainAt(p.x, p.z);
+        p.y = poi.kind === 'apiary' ? this.surfaceHeightAt(p.x, p.z) : this.ground.terrainAt(p.x, p.z);
         person.group.position.set(p.x, p.y, p.z);
         person.group.rotation.y = p.rot;
         this.group.add(person.group);
@@ -2489,7 +2491,7 @@ export class World {
           'Наконец-то! Без бумаг у нас ни одна корова не доится, — шучу. Давай, распишусь. Ты на ферме-то не застрял?'),
         forestry: () => addressee(at(S - 6, half + 2), makeMan('#4a5a3a', '#3a3a30', '#5a4232'), 'Фёдор, лесник',
           'Здорово. Ты через лес — и ни одного дерева не задел? Уважаю. Давай газеты, а то я тут совсем одичал.'),
-        apiary: () => addressee(at(S - 20, half + 2), new Person('rashit', {}), 'Рашит-агай, пасечник',
+        apiary: () => addressee(at(S - 20, half + 3.25), new Person('rashit', {}), 'Рашит-агай, пасечник',
           'Тихо, тихо, не гуди — пчёлы гудок не любят. Давай, улым, что привёз. Мёду баночку возьмёшь? Или кумыса?'),
       };
       switch (poi.kind) {
@@ -3350,7 +3352,7 @@ export class World {
   /** A place on the main road, `lat` metres to its right (for set pieces placed by the story). */
   roadside(s: number, lat: number, faceRoad = true): Place { return this.place(s, lat, faceRoad); }
 
-  update(dt: number, t: number, cam: THREE.Vector3): void {
+  update(dt: number, t: number, cam: THREE.Vector3, van?: { x: number; z: number; vx: number; vz: number }): void {
     this.waterTex.offset.y -= dt * 0.04;
     // the rings' horizon line (where the camera's eye level crosses them) is fixed in their textures
     this.farRing.position.set(cam.x, cam.y + RING_H * (0.5 - RING_EYE), cam.z);
@@ -3368,18 +3370,32 @@ export class World {
       const g = p.group;
       if (this.away.has(p)) continue;
       const d = Math.hypot(g.position.x - cam.x, g.position.z - cam.z);
+      const rashit = p.human.body === 'rashit';
       if (d > (this.cullAt.get(p) ?? PEOPLE_FAR)) {
-        if (g.visible) { g.visible = false; this.culled.add(p); }
+        if (g.visible) {
+          if (rashit) p.resetRoadsidePose();
+          g.visible = false;
+          this.culled.add(p);
+        }
         continue;
       }
       if (this.culled.delete(p)) g.visible = true;
+      let waitForVan = false;
+      if (rashit) {
+        if (!g.visible) continue;
+        if (van) {
+          const dx = g.position.x - van.x, dz = g.position.z - van.z;
+          const range = Math.hypot(dx, dz);
+          waitForVan = range < 75 && (dx * van.vx + dz * van.vz > 0 || (range < 28 && Math.hypot(van.vx, van.vz) < 1.5));
+        }
+      }
       // far off, the skinned figure steps its animation a few times a second
       if (d > PEOPLE_LAZY && p.wave <= 0) {
         const owed = (this.lazyT.get(p) ?? 0) + dt;
         if (owed < 0.25) { this.lazyT.set(p, owed); continue; }
         this.lazyT.set(p, 0);
-        p.update(owed, t);
-      } else p.update(dt, t);
+        p.update(owed, t, waitForVan);
+      } else p.update(dt, t, waitForVan);
     }
   }
 }

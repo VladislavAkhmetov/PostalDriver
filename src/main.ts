@@ -96,7 +96,7 @@ async function boot(): Promise<void> {
   // the right-hand seat: the grandfather rides there on the drive home and on the first morning
   const grandpaSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.4, -0.7));
   const aliaSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.4, -0.7), {body:'woman',outfit:ALIA_OUTFIT,lean:.12,stick:false});
-  const rashitSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.4, -0.7), { body: 'rashit', lean: 0.12, stick: false });
+  const rashitSeat = new Passenger(cabin.group, new THREE.Vector3(0.58, 0.525, -0.72), { body: 'rashit', lean: 0, stick: false });
   const rashit = world.stops.find((s) => s.id === 'apiary')?.person;
   dressAlia(aliaSeat.human,true);
   {
@@ -1546,7 +1546,7 @@ async function boot(): Promise<void> {
     ground.wet = atmo.state.wet;
     world.setAtmosphere(atmo.state.dark, atmo.state.wet, atmo.state.skyColor, atmo.state.fogColor);
     world.setSnow(snowNow);
-    world.update(dt, t, camWorld);
+    world.update(dt, t, camWorld, started && !narrative.active ? { x: vehicle.x, z: vehicle.z, vx: pvx, vz: pvz } : undefined);
     const villagePhase = villageDayPart();
     const observer = started ? { x: vehicle.x, z: vehicle.z, yaw: vehicle.yaw, speed: Math.abs(vehicle.vx) } : { x: camWorld.x, z: camWorld.z, speed: 0 };
     world.laundry.update(t, observer, { phase: villagePhase, wind: atmo.state.wind, rain: Math.max(atmo.state.rain, snowNow), dark: atmo.state.dark });

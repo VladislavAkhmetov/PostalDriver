@@ -16,7 +16,7 @@ import olosayUrl from '../assets/people/olosay-mx.glb?url';
 import gulnaraUrl from '../assets/people/gulnara-mx.glb?url';
 import marsUrl from '../assets/people/mars-mx.glb?url';
 import snickersUrl from '../assets/people/snickers-mx.glb?url';
-import rashitUrl from '../assets/people/rashit-mx.glb?url';
+import rashitUrl from '../assets/people/rashit-apiary.glb?url';
 import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
 
 /**
@@ -171,6 +171,7 @@ const _q = new THREE.Quaternion(), _qp = new THREE.Quaternion(), _qd = new THREE
 const UP = new THREE.Vector3(0, 1, 0);
 const ARM = /Arm|Palm|Hand|Finger|Thumb/;
 const DRIVEN = ['Torso', 'Neck', 'Head', 'UpperArmL', 'LowerArmL', 'UpperArmR', 'LowerArmR', 'PalmL', 'PalmR'];
+const RASHIT_DRIVEN = [...DRIVEN, 'LowerLegL', 'LowerLegR', 'FootL', 'FootR'];
 /** BaseHuman's Sitting clip, last frame: the hips against the feet, file units (down and back). */
 const BH_SIT_Y = 1.1, BH_SIT_Z = -0.6;
 
@@ -235,7 +236,7 @@ export class Human {
       for (const s of ['L', 'R']) this.bones[`Fingers${s}`] ??= this.bones[`Palm${s}`];
     }
     this.mixer = new THREE.AnimationMixer(this.model);
-    for (const n of DRIVEN) if (this.bones[n]) this.driven.push([this.bones[n], this.bones[n].quaternion.clone()]);
+    for (const n of (body === 'rashit' ? RASHIT_DRIVEN : DRIVEN)) if (this.bones[n]) this.driven.push([this.bones[n], this.bones[n].quaternion.clone()]);
     this.group.updateMatrixWorld(true);
     // the rest pose (arms down, head forward) is not the pose the mesh was
     // modelled in; props measured on the mesh must be bound through the bind pose
@@ -269,6 +270,15 @@ export class Human {
 
   duration(name: string): number { return this.tpl.clips[name]?.duration ?? 0; }
 
+  /** A one-shot has reached its held final pose. */
+  get clipFinished(): boolean { return this.action?.paused ?? false; }
+
+  rewindClip(): void {
+    this.mixer.stopAllAction();
+    this.rememberAuthoredPose();
+    this.action?.reset().play();
+  }
+
   private readonly seatAt = new Map<string, { y: number; z: number }>();
   /**
    * Sit with the hips `hipsY` metres over the feet's origin (a seat there): BaseHuman's Sitting clip
@@ -287,6 +297,7 @@ export class Human {
       // measured once on the clip's first frame
       this.model.position.set(0, 0, 0);
       this.mixer.update(0);
+      this.rememberAuthoredPose();
       this.group.updateMatrixWorld(true);
       const hp = this.at('Hips');
       o = { y: hp.y, z: hp.z };
@@ -453,11 +464,17 @@ export class Human {
   /** Collapse bones (and the mesh skinned to them): a first-person figure has no head to see. */
   hideBones(names: string[]): void { this.hidden = names.map((n) => this.bones[n]).filter(Boolean); }
 
+  /** The mixer can skip unchanged keys. Keep the authored pose underneath the cab and handover adjustments. */
+  private rememberAuthoredPose(): void {
+    if (this.body === 'rashit') for (const [bone, pose] of this.driven) pose.copy(bone.quaternion);
+  }
+
   /** Advance the clips; procedural overrides (look, reach) go after this. */
   tick(dt: number): void {
     // overrides are absolute per frame: undo last frame's before the clips apply
     for (const [b, q] of this.driven) b.quaternion.copy(q);
     this.mixer.update(dt);
+    this.rememberAuthoredPose();
     for (const b of this.hidden) b.scale.setScalar(0.001);
     this.group.updateMatrixWorld(true);
   }
@@ -633,6 +650,7 @@ export class Person {
   /** A clip played for a while over whatever the figure was doing, and what to go back to. */
   private acting: string | null = null;
   private rest = 'Idle';
+  private scanWait = 1.2;
 
   constructor(body: Body, outfit: Outfit) {
     this.human = new Human(body, outfit);
@@ -661,16 +679,36 @@ export class Person {
   private actClip = '';
   private actT = 0;
 
-  update(dt: number, t: number): void {
+  resetRoadsidePose(): void {
+    this.scanWait = 1.2;
+    this.wave = this.w = this.talkT = this.actT = 0;
+    this.acting = null;
+    this.rest = 'Idle';
+    this.human.play('Idle', { fade: 0 });
+    this.human.rewindClip();
+    this.human.tick(0);
+  }
+
+  update(dt: number, t: number, waitForVan = false): void {
     const h = this.human;
     this.wave = Math.max(0, this.wave - dt);
     this.talkT = Math.max(0, this.talkT - dt);
     this.actT = Math.max(0, this.actT - dt);
     // the clip of the moment over the figure's own: a handshake, the wave, talking; back when it is over
     const clipWave = this.waveClip && h.has('Waving');
-    const want = this.actT > 0 ? this.actClip : clipWave && this.wave > 0 ? 'Waving' : this.talkT > 0 ? this.talkClip : null;
+    let want = this.actT > 0 ? this.actClip : clipWave && this.wave > 0 ? 'Waving' : this.talkT > 0 ? this.talkClip : null;
+    if (h.body === 'rashit' && h.has('Looking')) {
+      if (want || this.wave > 0 || this.w > 0.01) this.scanWait = 5;
+      else if (this.acting === 'Looking') {
+        if (h.clipFinished) this.scanWait = 9 + Math.random() * 6;
+        else want = 'Looking';
+      } else if (waitForVan && (this.scanWait -= dt) <= 0) want = 'Looking';
+    }
     if (want !== this.acting) {
-      if (want) { if (!this.acting) this.rest = h.clip || 'Idle'; h.play(want, { fade: 0.35 }); }
+      if (want) {
+        if (!this.acting) this.rest = h.clip || 'Idle';
+        h.play(want, { fade: 0.35, once: h.body === 'rashit' && want === 'Looking' });
+      }
       else h.play(this.rest, { fade: 0.4 });
       this.acting = want;
     }

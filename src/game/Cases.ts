@@ -566,7 +566,7 @@ export class Cases {
           this.hooks.rashitSeat(false);
           this.beeLevel = this.steerNudge = 0;
           this.hooks.bees(0);
-          p.group.position.set(x, this.ground.terrainAt(x, z), z);
+          p.group.position.set(x, this.world.surfaceHeightAt(x, z), z);
           p.group.rotation.y = Math.atan2(v.x - x, v.z - z);
           this.world.setAway(p, false);
           this.beekeeper.atFarm = true;

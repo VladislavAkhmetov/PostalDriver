@@ -27,7 +27,7 @@ globalThis.FileReader = class {
 
 // FBXLoader supplies one vertex per triangle corner. Weld only identical UV
 // and skin data, so remaining vertices retain their original texture and rig.
-function reduce(mesh, targetTriangles) {
+function reduce(mesh, targetTriangles, targetError) {
   const attributes = Object.entries(mesh.geometry.attributes);
   const keys = new Map();
   const corners = [];
@@ -50,7 +50,7 @@ function reduce(mesh, targetTriangles) {
     return new THREE.BufferAttribute(data, itemSize, normalized);
   };
   const positions = copy(mesh.geometry.attributes.position, corners);
-  const [simplified] = MeshoptSimplifier.simplify(indices, positions.array, 3, targetTriangles * 3, 0.015);
+  const [simplified] = MeshoptSimplifier.simplify(indices, positions.array, 3, targetTriangles * 3, targetError);
   const used = [...new Set(simplified)];
   const remap = new Map(used.map((i, dst) => [i, dst]));
   const kept = used.map((i) => corners[i]);
@@ -106,19 +106,43 @@ export async function loadCharacter(source) {
   return { rig, mesh, image, flipY: map.flipY };
 }
 
-export async function writeCharacter({ rig, mesh, image, flipY }, { name, height, output, scratch, triangles = 6500, resolution = 512 }) {
+function normalizeAnimatedRig(rig, mesh, height) {
+  const bounds = new THREE.Box3();
+  const point = new THREE.Vector3();
+  const positions = mesh.geometry.getAttribute('position');
+  for (let i = 0; i < positions.count; i++) {
+    bounds.expandByPoint(point.fromBufferAttribute(positions, i).applyMatrix4(mesh.bindMatrix));
+  }
+  const span = bounds.max.y - bounds.min.y;
+  if (!Number.isFinite(span) || span <= 0) throw new Error('Invalid bind-pose character height');
+  const root = new THREE.Group();
+  const scale = height / span;
+  root.scale.setScalar(scale);
+  root.position.y = -bounds.min.y * scale;
+  // Keep normalization above the rig so its authored local root motion survives.
+  return root.add(rig);
+}
+
+export async function writeCharacter({ rig, mesh, image, flipY }, {
+  name, height, output, scratch, triangles = 6500, resolution = 512, simplificationError = 0.015, animations = [],
+}) {
   await MeshoptSimplifier.ready;
+  const root = animations.length ? normalizeAnimatedRig(rig, mesh, height) : rig;
   const original = join(scratch, 'source.png');
   const texture = join(scratch, 'color.jpg');
   writeFileSync(original, image);
   const flip = flipY ? ['-f', 'vertical'] : [];
   execFileSync('sips', [...flip, '-Z', String(resolution), '-s', 'format', 'jpeg', '-s', 'formatOptions', '85', original, '--out', texture]);
-  const count = reduce(mesh, triangles);
-  mesh.geometry.computeBoundingBox();
-  rig.scale.setScalar(height / mesh.geometry.boundingBox.max.y);
+  const count = reduce(mesh, triangles, simplificationError);
+  if (root === rig) {
+    mesh.geometry.computeBoundingBox();
+    rig.scale.setScalar(height / mesh.geometry.boundingBox.max.y);
+  }
   mesh.name = name;
   mesh.material = new THREE.MeshStandardMaterial({ name, side: THREE.DoubleSide, roughness: 1, metalness: 0 });
-  const bare = Buffer.from(await new GLTFExporter().parseAsync(rig, { binary: true, animations: [] }));
+  const bare = Buffer.from(await new GLTFExporter().parseAsync(root, {
+    binary: true, animations, onlyVisible: animations.length === 0,
+  }));
   const glb = embedTexture(bare, readFileSync(texture));
   writeFileSync(output, glb);
   console.log(`${name}: ${count} triangles, ${mesh.skeleton.bones.length} bones, ${Math.round(glb.length / 1024)} KiB`);
