@@ -13,7 +13,8 @@
     "electron:package": "npm run build && npx @electron/packager . PostalDriver --platform=win32 --arch=x64 --out=build-electron --overwrite --prune=false --ignore=\"(\\..*|node_modules|src|asset-library|music|docs|reports|temp_.*)\"",
     "deploy": "npm run build && node scripts/deploy-to-s3.cjs",
     "voice:script": "node scripts/voice-script.mjs",
-    "playtest": "node scripts/playtest/cdp.mjs scripts/playtest/autopilot.js"
+    "playtest": "node scripts/playtest/cdp.mjs scripts/playtest/autopilot.js",
+    "playtest:postal-ui": "node scripts/playtest/postal-ui.mjs"
   },
   "dependencies": {
     "three": "^0.170.0"

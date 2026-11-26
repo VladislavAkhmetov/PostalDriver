@@ -1,6 +1,8 @@
-import type { Vehicle } from '../vehicle/Vehicle';
+import { clamp, damp, smoothstep } from '../core/math';
+import type { Controls, Vehicle } from '../vehicle/Vehicle';
 import type { Ground } from '../world/Ground';
 import type { World } from '../world/World';
+import { TOWN } from '../world/TownLayout';
 
 /**
  * The first working morning (docs/design.md, «Первое утро»): the drive from the family's yard in
@@ -85,7 +87,7 @@ interface Step {
 
 /**
  * Remarks tied to a place rather than to a lesson: said as the van gets there, whatever lesson is on
- * (a lesson that drags on must not make him talk about Muha after the shop is behind).
+ * (a lesson that drags on must not make him talk about Zhenka after the shop is behind).
  */
 interface Sight { id: string; at: (c: Ctx) => boolean; line: string }
 
@@ -113,6 +115,8 @@ const SPEEDING = [
   'Тише! Куда летишь — почта никуда не денется.',
   'Сбавь, говорю. Я в твои годы тоже гонял — потом мост менял.',
 ];
+const VILLAGE_SPEED = 20;
+const VILLAGE_EASE_IN = VILLAGE_SPEED - 2;
 
 export class FirstMorning {
   private steps: Step[];
@@ -153,6 +157,7 @@ export class FirstMorning {
   log: ((t: number, line: string) => void) | null = null;
   /** A speed the van is held down to (km/h) while he asks to pull in at the post; null otherwise. */
   assist: number | null = null;
+  private villageBrake = 0;
   private visiting = false;
   /** The ritual done at the post office door: stopped, the handbrake on, two honks. */
   atDoor = false;
@@ -204,7 +209,7 @@ export class FirstMorning {
         hint: ['Выключить пониженную', 'X'], done: (c) => !c.v.low, already: (c) => !c.v.low, alreadyLine: '',
         nag: [10, 'Понижайку выключи, говорю. Слышишь, как воет?'],
         skip: (c) => (c.p !== null && c.p > Hp + 170) || (c.rs !== null && c.rs < 115), skipLine: 'Так на понижайке и поползём? Ну, мотор твой теперь.' },
-      { id: 'map', at: (c) => c.p !== null && c.p > Hp + 60, line: 'Глянь карту, планшет на торпеде. Вон наш лес, вон Ключевск, синие точки — кому сегодня везти.',
+      { id: 'map', at: (c) => c.p !== null && c.p > Hp + 60, line: 'Глянь карту, улым. Урманлы видишь? Это я «дом» подписал. А вон Ключевск — нам туда, к почте.',
         hint: ['Открыть карту', 'M'], done: () => this.mapClosed, nag: [18, 'Карту глянь, пригодится.'],
         skip: (c) => c.rs !== null && c.rs < 110 },
       { id: 'gearbox', at: () => true, line: 'Передачи пока не трогай — первое время я за тебя переключать буду, на слух. Привыкнешь — потом сам перещёлкивать будешь. Я всю жизнь сам.',
@@ -236,8 +241,8 @@ export class FirstMorning {
         already: () => !this.pulledIn, alreadyLine: 'Кузьмин мужик неплохой. Но денег ему не суй: один раз сунешь — всю жизнь платить будешь.',
         done: (c) => c.t > 4 },
       { id: 'road', at: (c) => c.ms !== null, line: 'На асфальте держись правее. Обгоняй, только где далеко видно, — и не на горке.', done: (c) => c.t > 6 },
-      { id: 'door', at: (c) => c.toDoor < 90, line: 'Вон почта. Заезжай на стоянку у дверей — метров двадцать, не дальше. Встал — ручник — два раза посигналил. Так у каждого адресата.',
-        hint: ['На стоянке: стоп · ручник · два гудка', 'Пробел · H, H'], done: () => this.atDoor },
+      { id: 'door', at: (c) => c.toDoor < 65, line: 'Вон почта, слева за Домом культуры. У крыльца карман: заезжай, встал — ручник — два раза посигналил. Так у каждого адресата.',
+        hint: ['У почты: стоп в кармане · ручник · два гудка', 'Пробел · H, H'], done: () => this.atDoor },
     ];
     this.sights = [
       ...world.villageHomes.filter(h => h.id === 'rinat' || h.id === 'rafail').map(h => ({
@@ -248,7 +253,7 @@ export class FirstMorning {
           : 'А слева Рафаэль отстроился. Стройматериалами в районе торгует. Ворота — грузовик пройдёт, а ящик для писем всё купить забудет.',
       })),
       { id: 'town', at: (c) => c.ms !== null && c.ms < g.marks.town + 30 && c.ms > g.marks.town - 60, line: 'Ключевск. В посёлке — шестьдесят, а лучше сорок: дети, куры.' },
-      { id: 'muha', at: (c) => c.ms !== null && c.ms < 150 && c.ms > 70, line: 'Вон Муха твой у магазина. Ты с ним, улым, поосторожнее. Дружба дружбой, а почта — казённая.' },
+      { id: 'muha', at: (c) => c.ms !== null && c.ms < TOWN.shop.s + 42 && c.ms > TOWN.shop.muhaS, line: 'Вон Женька твой у магазина. Ты с ним, улым, поосторожнее. Дружба дружбой, а почта — казённая.' },
     ];
   }
 
@@ -288,7 +293,41 @@ export class FirstMorning {
 
   private on = false;
   /** In the yard, at the start (after the «на работу?» card). */
-  start(): void { this.on = true; this.active = false; this.i = 0; }
+  start(): void { this.on = true; this.active = false; this.i = 0; this.villageBrake = 0; }
+
+  /** Driving help for the village and the pull-in at the GAI post. */
+  assistDriving(dt: number, v: Vehicle, controls: Controls): void {
+    if (!this.on) return;
+    const speed = Math.abs(v.vx) * 3.6;
+    const g = this.ground;
+    if (speed <= VILLAGE_EASE_IN) { this.villageBrake = 0; return; }
+    const near = g.nearestRoad(v.x, v.z, 40);
+    // The lane ends at the gate. The family yard extends beyond its last road sample.
+    const gate = g.homeRoad.samples[g.homeRoad.samples.length - 1];
+    const inVillage = (near?.sample.road === g.homeRoad && near.s >= g.homeMarks.village)
+      || Math.hypot(v.x - gate.x, v.z - gate.z) < 32;
+    if (!inVillage) {
+      this.villageBrake = 0;
+      if (near?.sample.road === g.main && near.d <= 14 && this.assist !== null && speed > this.assist) {
+        controls.gas = 0;
+        controls.brake = Math.max(controls.brake, clamp((speed - this.assist) / 20, 0.15, 0.6));
+      }
+      return;
+    }
+
+    // In automatic reverse the two input pedals exchange roles. If rolling against the selected
+    // gear, keep its drive pedal and stay below the automatic direction-change brake threshold.
+    const auto = v.gearMode === 'auto';
+    const reverse = v.gear === -1;
+    const drive = auto && reverse ? 'brake' : 'gas';
+    const brake = auto && reverse ? 'gas' : 'brake';
+    const rollingAgainstGear = v.vx * (reverse ? -1 : 1) < 0;
+    if (!rollingAgainstGear) controls[drive] *= 1 - smoothstep(VILLAGE_EASE_IN, VILLAGE_SPEED + 0.3, speed);
+    const maxBrake = auto && rollingAgainstGear ? 0.1 : 0.55;
+    const requestedBrake = clamp((speed - (VILLAGE_SPEED - 0.6)) * 0.17, 0, maxBrake);
+    this.villageBrake = damp(Math.min(this.villageBrake, maxBrake), requestedBrake, 12, dt);
+    controls[brake] = Math.max(controls[brake], this.villageBrake);
+  }
 
   /** A control the player used (from the game's action handler). */
   action(a: string): void { this.acts.add(a); }
@@ -315,7 +354,7 @@ export class FirstMorning {
     this.hornWas = cab.horn;
     this.honks = this.honks.filter((h) => this.t - h < 3);
     if (cab.map) this.mapSeen = true; else if (this.mapSeen) this.mapClosed = true;
-    if (c.toDoor < 22 && c.kmh < 1 && v.handbrake && this.honks.length >= 2) this.atDoor = true;
+    if (c.toDoor < TOWN.post.arrivalRadius && c.kmh < 1 && v.handbrake && this.honks.length >= 2) this.atDoor = true;
 
     // the lessons, one at a time
     const st = this.steps[this.i];
@@ -352,7 +391,7 @@ export class FirstMorning {
 
     // the speed on each stretch: the yard, the village, the forest, the hollow, the town
     const limit = c.p !== null && c.p < 4 ? 15
-      : rs !== null ? (rs > g.homeMarks.village ? 25 : Math.abs(rs - g.homeMarks.hollow) < 70 ? 22 : rs < 40 ? 30 : 45)
+      : rs !== null ? (rs > g.homeMarks.village ? VILLAGE_SPEED : Math.abs(rs - g.homeMarks.hollow) < 70 ? 22 : rs < 40 ? 30 : 45)
       : c.ms !== null ? 60 : 45;
     this.fastT = c.kmh > limit + 7 ? this.fastT + dt : 0;
     this.fastCool -= dt;

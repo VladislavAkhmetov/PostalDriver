@@ -5,6 +5,7 @@ import { clamp, damp } from './core/math';
 import { Input, Action } from './core/Input';
 import { Ground } from './world/Ground';
 import { World } from './world/World';
+import { TOWN } from './world/TownLayout';
 import { Atmosphere, WINTER } from './world/Atmosphere';
 import { H0, Vehicle } from './vehicle/Vehicle';
 import { Cabin, EYE, EYE_PITCH, HotspotId } from './vehicle/Cabin';
@@ -27,6 +28,7 @@ import { MuhaMeeting } from './game/MuhaMeeting';
 import { RoadsideFix } from './game/Roadside';
 import { Cutscene, type CutKind, type CarPose, type VanPose } from './game/Cutscene';
 import { Prologue } from './game/Prologue';
+import { TrainRide } from './game/TrainRide';
 import { PostOfficeHiring } from './game/PostOfficeHiring';
 import { FIRST_SHEET } from './audio/stations';
 import { FirstMorning, KARTATAY, VISIT } from './game/FirstMorning';
@@ -41,6 +43,7 @@ import { DEPARTURE, playDeparture, playFinaleEvening, seasonFinaleDue } from './
 import { dateParts } from './game/Career';
 import { rub } from './game/Money';
 import { UI, Settings } from './ui/UI';
+import { portraitId } from './ui/portraits';
 import { freshGai, Police } from './world/Police';
 import { Rain } from './world/Rain';
 import { Effects } from './world/Effects';
@@ -93,6 +96,8 @@ async function boot(): Promise<void> {
   // the right-hand seat: the grandfather rides there on the drive home and on the first morning
   const grandpaSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.4, -0.7));
   const aliaSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.4, -0.7), {body:'woman',outfit:ALIA_OUTFIT,lean:.12,stick:false});
+  const rashitSeat = new Passenger(cabin.group, new THREE.Vector3(0.58, 0.525, -0.72), { body: 'rashit', lean: 0, stick: false });
+  const rashit = world.stops.find((s) => s.id === 'apiary')?.person;
   dressAlia(aliaSeat.human,true);
   {
     // our own post van's body, seen only in the door mirrors; the cab's frame
@@ -169,10 +174,14 @@ async function boot(): Promise<void> {
   // a line on screen: the voice, and the speaker (if he stands about in the world) talks with his hands
   ui.onLine = (who, text, kind) => {
     const sec = clamp(1.4 + text.length * 0.05, 1.8, 7);
-    if (/Муха/.test(who) && !narrative.active) world.muha?.talk(sec);
+    if (portraitId(who) === 'muha' && !narrative.active) world.muha?.talk(sec);
     else if (/Картатай|Урал-агай/.test(who)) { world.home.grandpa?.talk(sec); world.postGrandpa.talk(sec); }
     else if (/өләсәй/i.test(who)) world.home.person.talk(sec);
     else if (/Кузьмин/.test(who)) police.speaking(sec);
+    else if (/Рашит-агай/.test(who)) {
+      if (rashitSeat.visible) rashitSeat.speak(sec);
+      else rashit?.talk(sec);
+    }
     return voice.say(who, text, kind);
   };
 
@@ -340,14 +349,19 @@ async function boot(): Promise<void> {
   }, orders);
   mission = newMission();
   world.onAnimalHit = (kind, sp) => {
+    if (kind === 'hen') {
+      audio.impact(sp * 0.12);
+      ui.toast('Вы задели курицу', 2);
+      return;
+    }
     audio.impact(sp * 0.6); shake = Math.min(1.4, shake + 0.6); mission.crash(sp * 0.8);
     ui.toast(kind === 'cow' ? 'Вы сбили корову!' : kind === 'horse' ? 'Вы сбили лошадь!' : kind === 'dog' ? 'Собаке не повезло…' : 'Вы сбили животное!', 3);
-    audio.animal(kind === 'cow' ? 'cow' : 'dog');
+    if (kind === 'cow' || kind === 'dog') audio.animal(kind);
   };
   world.onBark = () => audio.animal('dog');
+  world.onGooseCall = (distance) => audio.gooseCall(distance);
   let eventN = 0;
   world.onEvent = (text) => ui.hint(`event${eventN++}`, text);
-  country.onEvent = (text) => { if (started && !morning) ui.hint('herd', text); };
   world.villagers.onHit = (sp) => { audio.impact(sp * 0.5); shake = Math.min(1.4, shake + 0.5); ui.toast('Вы сбили человека!', 3); mission.crash(sp); };
 
   let forestAmb = 0;
@@ -408,9 +422,21 @@ async function boot(): Promise<void> {
 
   // ---- actions
   let started = false;
+  let trainRide: TrainRide | null = null;
   let baseFov = 68;
   let sandbox = false;
   let sandboxS = 0;
+  function villageDayPart() {
+    const hour = atmo.fixedHour;
+    if (hour !== null) {
+      if (hour < 5 || hour >= 22) return 'night';
+      if (hour < 10) return 'morning';
+      return hour < 17 ? 'day' : 'evening';
+    }
+    if (eveningReturn) return 'evening';
+    if (sandbox) return 'day';
+    return morning || mission.time < 360 ? 'morning' : 'day';
+  }
   let lastKeyboard = 0;
   let hornTap = 0;
   /** How long I has been held toward the starter this press. */
@@ -419,6 +445,7 @@ async function boot(): Promise<void> {
   let keyPress = false;
   const CRANK_HOLD = 0.33;
   const act = (a: Action | HotspotId) => {
+    if (trainRide) return;
     if (!started && a !== 'pause' && a !== 'help') return;
     if (narrative.active && a !== 'pause' && a !== 'mute') return;
     first?.action(a);
@@ -441,7 +468,12 @@ async function boot(): Promise<void> {
       case 'stub': cabin.stubOut(); break;
       case 'window': cabin.windWindow(); break;
       case 'vent': cabin.toggleVent(); audio.click(0.65, cabin.ventOn); ui.toast(cabin.ventOn ? 'Обдув стекла включён' : 'Обдув стекла выключен'); ui.clearHint('mist'); break;
-      case 'timeOfDay': if (sandbox) ui.toast(`Время суток: ${atmo.cycleClock()}`); else ui.toast('Время суток меняется только в песочнице'); break;
+      case 'timeOfDay':
+        if (sandbox) {
+          ui.toast(`Время суток: ${atmo.cycleClock()}`);
+          country.alignHerd(villageDayPart());
+        } else ui.toast('Время суток меняется только в песочнице');
+        break;
       case 'lights': cabin.toggleLights(); audio.click(0.65, cabin.lightsOn); ui.clearHint('lights'); break;
       case 'wipers': cabin.toggleWipers(); audio.click(0.65, cabin.wipersOn); ui.clearHint('wipers'); break;
       case 'horn': hornTap = 0.25; break;
@@ -527,7 +559,7 @@ async function boot(): Promise<void> {
   let letters: Letters | null = null;
   let news: RadioNews | null = null;
   /** The cab has one passenger seat: whoever of the day's stories has someone in it. */
-  const seatTaken = () => !!(aliaRide?.riding || encounters?.riding || cases?.riding || roadStop?.riding || story?.aboard);
+  const seatTaken = () => !!(grandpaSeat.visible || birth || aliaRide?.riding || encounters?.riding || cases?.riding || roadStop?.riding || story?.aboard);
   const newEncounters = (resume?: DaySave) => {
     wearTold.steer = wearTold.rad = false;
     // mending at the roadside: never at an addressee's door, with the GAI about, or with a flat (the spare comes first)
@@ -549,9 +581,10 @@ async function boot(): Promise<void> {
       toast: (text) => ui.toast(text, 3),
       blackout: (title, text, sec, mid, done, stamp) => ui.blackout(title, text, sec, mid, done, stamp),
       bees: (k) => { beeLevel = k; audio.buzz(k); },
+      rashitSeat: (on) => { rashitSeat.visible = on; if (!on) rashitSeat.speak(0); },
       bleat: () => audio.animal('sheep'),
       seatTaken,
-    }, today.day, profile.cases);
+    }, today.day, profile.cases, resume?.extras);
     const cs = cases;
     encounters?.dispose();
     encounters = new Encounters(world, ground, mission, {
@@ -566,7 +599,6 @@ async function boot(): Promise<void> {
       seatTaken,
     }, today.day, cs.roadRider);
     const enc = encounters;
-    mission.hold = () => enc.riding || cs.riding;
     // Muha's story, from where the last finished day left it
     story?.dispose();
     story = new MuhaStory(world, mission, police, {
@@ -620,7 +652,7 @@ async function boot(): Promise<void> {
     }, today.day, resume?.letters ?? profile.letters);
     const rs = roadStop;
     const st = story;
-    mission.hold = () => enc.riding || rs.riding || st.aboard || cs.riding;
+    mission.hold = () => enc.riding || rs.riding || st.aboard || cs.holdsDay;
   };
 
   /**
@@ -660,7 +692,7 @@ async function boot(): Promise<void> {
       v: 1, day: profile.day, runs: profile.runs, at: Date.now(), planned: mission.planned, ...m,
       extras: m.extras.filter(([label]) => !replayedExtra(label)),
       van: { x: vehicle.x, z: vehicle.z, yaw: vehicle.yaw, fuel: vehicle.fuel, damage: vehicle.damage, steer: vehicle.steerWear, rad: vehicle.radWear, pull: vehicle.pullDir, flat: vehicle.flat, coolant: vehicle.coolant, odometer: vehicle.odometer },
-      roadStop: roadStop?.saved, letters: letters?.saved,
+      roadStop: roadStop?.saved, letters: letters?.saved, herd: country.savedHerd,
     });
     saveT = 20;
   };
@@ -868,7 +900,7 @@ async function boot(): Promise<void> {
         ui.choice(who, line, ['Поехали — до почты своим ходом', 'Сразу к почте'], (i) => {
           if (!morning) return;
           if (i === 1) { reset(); vehicle.handbrake = true; atPostDoor(); return; }
-          ui.hint('morning', 'Почта — в Ключевске: по улице и лесом до трассы, там направо — мимо поста ГАИ, в посёлок. Заезжай на стоянку у дверей и затяни ручник — там путевой лист.', 'Пробел');
+          ui.hint('morning', 'По улице и лесом до трассы, там направо, мимо поста ГАИ до площади с Домом культуры. Почта на углу слева. Встань в кармане у крыльца и затяни ручник.', 'Пробел');
         });
       };
       const mc = morningCase(day, profile.cases);
@@ -906,20 +938,20 @@ async function boot(): Promise<void> {
       }
     });
   };
-  /** The drive to the district hospital, across from the post office: in at the door, then on to the post. */
+  /** At reception, hand the patient over and resume the morning drive. */
   const birthUpdate = (dt: number) => {
     const b = birth!, R = b.mc.ride!;
     b.t += dt; b.cool -= dt;
     if (!b.hurried && b.t > 140) { b.hurried = true; ui.dialogue('Зульфия', R.hurry, null); }
     const h = world.hospital.pos;
-    if (Math.hypot(h.x - vehicle.x, h.z - vehicle.z) < 26 && Math.abs(vehicle.speedKmh) < 2) {
+    if (Math.hypot(h.x - vehicle.x, h.z - vehicle.z) < 12 && Math.abs(vehicle.speedKmh) < 2) {
       birth = null;
       ui.clearHint('birth');
       if (!receiveAtHospital(R.arrive[0], R.arrive[1])) ui.dialogue(R.arrive[0], R.arrive[1], null);
       audio.chime();
       // a smooth ride is remembered (the bumps are counted)
       morningExtra = [R.label, R.money, Math.max(2, R.trust - Math.floor(b.bumps / 2))];
-      setTimeout(() => ui.hint('morning', 'Теперь — к почте, через дорогу. Заезжай на стоянку у дверей и затяни ручник.', 'Пробел'), 3000);
+      setTimeout(() => ui.hint('morning', 'Вернись на главную, поверни направо к площади. Почта слева, за Домом культуры. Встань в кармане у крыльца и затяни ручник.', 'Пробел'), 3000);
     }
   };
   /**
@@ -1033,7 +1065,7 @@ async function boot(): Promise<void> {
       note: [today.note,
         police.ambush ? 'Шофера с утра говорят: гаишники сегодня не на посту — с радаром в деревне перед развилкой. Там шестьдесят.' : null,
         police.strict ? 'На посту ГАИ, говорят, капитан из области с проверкой. Сегодня там всё строго.' : null,
-        muhaHelps() ? 'Женька Муха — грузчиком при почте: мешки в вездеходе ещё до тебя. «Давай, почтальон, не опаздывай!»' : null, letter?.note].filter(Boolean).join('<br>') || null,
+        muhaHelps() ? 'Женька — грузчиком при почте: мешки в вездеходе ещё до тебя. «Давай, почтальон, не опаздывай!»' : null, letter?.note].filter(Boolean).join('<br>') || null,
       onRepair: (kind) => ui.onRepair?.(kind),
       onGo: (ids) => {
         // the waybill goes out whole; the requests are the ones taken
@@ -1055,15 +1087,35 @@ async function boot(): Promise<void> {
     return `Сегодня: ${parts.join('; ')}.${fragile} Можно в любом порядке. Карта — M.`;
   };
 
+  let cabRadioPending = false;
+  const setupCabRadio = () => {
+    const tape = audio.tape;
+    if (!cabRadioPending || !tape) return;
+    cabRadioPending = false;
+    const stop = roadStop?.saved;
+    if (!sandbox && stop?.day === today.day && stop.outcome === 'robbed') tape.takeAway();
+    audio.radioOn();
+    tape.onBreak = () => {
+      const text = !sandbox && !narrative.active && !ui.choiceOpen && !first && !aliaRide?.riding && !prologue ? news?.next() ?? null : null;
+      if (!text) return 0;
+      ui.dialogue('Радио «Заречье» · 101,7', text, null);
+      voice.note('Радио «Заречье»', text, 'radio');
+      tape.presenterClip = voice.bufferNow(text);
+      return text.length;
+    };
+  };
+
   const begin = async (free = false, orders: Order[] = [], at: { home?: boolean; evening?: boolean; resume?: DaySave } = {}) => {
-    if (started) return;
+    if (started || trainRide || prologue) return;
     started = true;
     sandbox = free;
+    cabin.setDocumentsVisible(free || !!at.resume || profile.runs > 0 || orders.length > 0);
     const quiet = !!at.home || !!at.evening;
     // the morning's drive to the post office, before the route sheet, has no roadside encounters and no Muha yet
     if (!free) { mission = newMission(orders); atmo.setDayWeather(today.weather); dayWorld(); snowNow = today.snow; if (!quiet) newEncounters(at.resume); else endDaySystems(); if (!quiet && muhaHelps()) mission.grantHeadStart(90); }
     else { atmo.setDayWeather(null); story?.dispose(); story = null; }
     if (at.resume) mission.restore(at.resume);
+    country.alignHerd(at.evening ? 'evening' : villageDayPart(), at.resume?.herd, true);
     policeDay();
     if (!free) seatGrandpa(false);
     // a run starts with the van as the last one left it; the sandbox is always a fresh one
@@ -1082,15 +1134,22 @@ async function boot(): Promise<void> {
       const places: [string, string][] = [['start', 'Ключевск'], ['junction', 'Развилка'], ['sosnovka', 'Сосновка'], ['bridge', 'Мост через Серебрянку'], ['zarechye', 'Заречье']];
       for (const d of ground.detours) places.push([`d:${d.road.id}`, d.name[0].toUpperCase() + d.name.slice(1)]);
       ui.setSandbox(true, places);
+      const townApproach = () => {
+        const f = ground.main.frame(TOWN.approachS);
+        vehicle.place(f.x - f.rx * 1.65, f.z - f.rz * 1.65, Math.atan2(f.tx, f.tz), ground);
+      };
+      townApproach();
       ui.onTeleport = (id) => {
+        if (id === 'start') { townApproach(); ui.toast('Перенесло на место'); return; }
         const m2 = ground.marks;
         let road = ground.main;
-        let sPos = 22;
+        let sPos: number;
         if (id === 'junction') sPos = m2.junction - 10;
         else if (id === 'sosnovka') sPos = m2.sosStop - 20;
         else if (id === 'bridge') sPos = m2.bridge - 40;
         else if (id === 'zarechye') sPos = m2.zarStart + 10;
         else if (id.startsWith('d:')) { road = ground.detours.find((d) => `d:${d.road.id}` === id)!.road; sPos = 30; }
+        else return;
         const f = road.frame(sPos);
         vehicle.place(f.x + f.rx * 1.2, f.z + f.rz * 1.2, Math.atan2(-f.tx, -f.tz), ground);
         ui.toast('Перенесло на место');
@@ -1110,20 +1169,9 @@ async function boot(): Promise<void> {
     audio.setRadioOnly(false);
     // the title theme gives way to the van's radio
     audio.music(null, 1.8);
+    cabRadioPending = true;
     try { await audio.unlock(); } catch (e) { console.warn('audio unavailable', e); }
-    const stop = roadStop?.saved;
-    if (!free && stop?.day === today.day && stop.outcome === 'robbed') audio.tape?.takeAway();
-    audio.radioOn();
-    // between the songs, the presenter (only on a working day: the sandbox's radio just plays)
-    if (audio.tape) audio.tape.onBreak = () => {
-      // (not while the grandfather is talking: the drive home and the first morning)
-      const text = !sandbox && !narrative.active && !ui.choiceOpen && !first && !aliaRide?.riding && !prologue ? news?.next() ?? null : null;
-      if (!text) return 0;
-      ui.dialogue('Радио «Заречье» · 101,7', text, null);
-      voice.note('Радио «Заречье»', text, 'radio');
-      audio.tape!.presenterClip = voice.bufferNow(text);
-      return text.length;
-    };
+    setupCabRadio();
     // the first morning the grandfather teaches the ignition: the engine waits for I
     if (!(at.home && profile.runs === 0)) setTimeout(crank, 700);
     if (sandbox) {
@@ -1148,12 +1196,9 @@ async function boot(): Promise<void> {
   // ---- the prologue: home from the army, the drive with the grandfather, the keys
   let prologue: Prologue | null = null;
   let prologueCam = false;
+  let prologueT = 0;
   let prologueVan: VehicleModel | null = null;
-  const runPrologue = () => {
-    ui.hideTitle();
-    if (title) { title.dispose(); title = null; }
-    audio.musicVolume(0.22, 2.5);
-    audio.startVillage(0.42);
+  const preparePrologue = () => {
     atmo.setDayWeather(today.weather || 'Золотая осень');
     dayWorld();
     placeHome();
@@ -1175,6 +1220,8 @@ async function boot(): Promise<void> {
     prologueVan.group.visible = true;
 
     prologueCam = true;
+    prologueT = 0;
+    audio.startVillage(0.42);
 
     prologue = new Prologue({
       page: (eyebrow, text, opts) => { input.enabled = false; audio.paper(); ui.storyPage(eyebrow, text, opts); },
@@ -1183,28 +1230,56 @@ async function boot(): Promise<void> {
         profile.prologue = true;
         saveProfile(profile);
         ui.hideStory();
-        prologueCam = false;
 
-        // Clean up exterior prologue van
-        if (prologueVan) {
-          scene.remove(prologueVan.group);
-          prologueVan = null;
-        }
-        audio.music(null, 1.8);
-        audio.stopVillage(2.0);
+        const curtain = document.createElement('div');
+        curtain.style.cssText = 'position:absolute;inset:0;z-index:45;background:#070807;opacity:0;pointer-events:none;transition:opacity 0.45s ease';
+        app.append(curtain);
+        void curtain.offsetWidth;
+        curtain.style.opacity = '1';
 
-        // the next morning, at home: the first working day's drive to the post office
-        toMorning();
+        setTimeout(() => {
+          prologueCam = false;
+          if (prologueVan) {
+            scene.remove(prologueVan.group);
+            prologueVan = null;
+          }
+          audio.music(null, 1.8);
+          audio.stopVillage(2.0);
+          toMorning();
+          curtain.style.transition = 'opacity 0.65s ease';
+          curtain.style.opacity = '0';
+          setTimeout(() => curtain.remove(), 700);
+        }, 460);
       },
     });
-    prologue.start();
+    return prologue;
   };
-  // «Новая игра» over a career: wiped, and straight into the opening page and the first morning
-  ui.onNewGame = () => {
-    if (started || ui.boardOpen || ui.storyOpen) return;
-    wipeCareer();
+  const runPrologue = (withTrain: boolean) => {
+    input.enabled = false;
     ui.hideTitle();
-    runPrologue();
+    if (title) { title.dispose(); title = null; }
+    if (!withTrain) {
+      audio.musicVolume(0.22, 2.5);
+      preparePrologue().start();
+      return;
+    }
+
+    ui.root.hidden = true;
+    audio.music(null, 0);
+    trainRide = new TrainRide(app, T, audio, () => {
+      preparePrologue();
+      audio.music('theme', 2.5, 0.22);
+    }, (sawOpening) => {
+      trainRide = null;
+      prologue?.start(sawOpening);
+      ui.root.hidden = false;
+    });
+  };
+  const canLeaveTitle = () => !started && !trainRide && !prologue && !ui.boardOpen && !ui.storyOpen;
+  ui.onNewGame = () => {
+    if (!canLeaveTitle()) return;
+    wipeCareer();
+    runPrologue(true);
   };
   // «В главное меню» from the pause: the day saved where the van stands, and the page starts over at the title
   // (a fresh start of everything, rather than unwinding a day in progress piece by piece)
@@ -1214,14 +1289,18 @@ async function boot(): Promise<void> {
     ui.leave(() => location.reload());
   };
   ui.onStart = () => {
-    if (started || ui.boardOpen || ui.storyOpen) return;
-    ui.hideTitle();
-    if (!profile.prologue) { runPrologue(); return; }
+    if (!canLeaveTitle()) return;
     const s = saved();
+    if (!profile.prologue) {
+      const virgin = !s && profile.day === 1 && profile.runs === 0 && !profile.returnEvening;
+      runPrologue(virgin);
+      return;
+    }
+    ui.hideTitle();
     if (s) resumeDay(s); else toMorning();
   };
   ui.onFreshDay = () => {
-    if (started || ui.boardOpen || ui.storyOpen) return;
+    if (!canLeaveTitle()) return;
     clearDay();
     ui.setResume(null);
     ui.hideTitle();
@@ -1235,6 +1314,7 @@ async function boot(): Promise<void> {
    */
   const startDay = (orders: Order[], at: 'post' | 'here' | 'home' | 'evening' = 'post') => {
     const home = at === 'home';
+    cabin.setDocumentsVisible(sandbox || profile.runs > 0 || orders.length > 0);
     eveningReturn = false; atmo.setClock(null);
     aliaRide?.dispose(); aliaRide = null;
     // a scene still playing ends now (the camera back in the cab)
@@ -1242,6 +1322,7 @@ async function boot(): Promise<void> {
     cut.finish();
     atmo.setDayWeather(today.weather); dayWorld();
     snowNow = today.snow;
+    if (home || at === 'post') country.alignHerd('morning', undefined, true);
     vehicle.engine = 'off';
     vehicle.handbrake = true;
     vehicle.fourWD = vehicle.low = false;
@@ -1291,7 +1372,7 @@ async function boot(): Promise<void> {
     const r = renderer.canvas.getBoundingClientRect();
     ndc.set(((x - r.left) / r.width) * 2 - 1, -((y - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(ndc, camera);
-    const hit = ray.intersectObjects(cabin.hotspots.map((h) => h.mesh), false)[0];
+    const hit = ray.intersectObjects(cabin.hotspots.filter((h) => h.mesh.visible).map((h) => h.mesh), false)[0];
     return hit ? cabin.hotspots.find((h) => h.mesh === hit.object)!.id : null;
   };
   input.onClick = (x, y) => { if (narrative.active) return; const id = pick(x, y); if (id) act(id); else if (started && cabin.wipeAt(ray)) audio.click(); };
@@ -1306,7 +1387,9 @@ async function boot(): Promise<void> {
     const w = window.innerWidth, h = window.innerHeight;
     renderer.resize(w, h);
     camera.aspect = w / h;
-    baseFov = title ? (w / h < 1.3 ? 62 : 46) : w / h < 1.3 ? 78 : 68;
+    // Keep the driver's mirror in the side window on narrower landscape displays.
+    const drivingFov = THREE.MathUtils.radToDeg(2 * Math.atan(1.12 / camera.aspect));
+    baseFov = title ? (camera.aspect < 1.3 ? 62 : 46) : clamp(drivingFov, 68, 80);
     camera.fov = baseFov;
     camera.updateProjectionMatrix();
   };
@@ -1329,6 +1412,9 @@ async function boot(): Promise<void> {
   const tick = () => {
     requestAnimationFrame(tick);
     const dt = Math.min(clock.getDelta(), 1 / 20);
+    // Audio initialization can outlast the bounded wait in begin().
+    if (cabRadioPending) setupCabRadio();
+    if (trainRide?.render(renderer)) return;
     if (ui.paused) { renderer.render(scene, camera); return; }
     t += dt;
     frame++;
@@ -1367,15 +1453,12 @@ async function boot(): Promise<void> {
     if (held) vehicle.handbrake = true;
     const controls = held || cut.active || narrative.active ? { steer: 0, gas: 0, brake: 0 }
       : started && input.enabled && !ui.mapOpen ? { steer: input.steer, gas: input.gas, brake: input.brake } : { steer: 0, gas: 0, brake: 0 };
-    // the first morning, while the grandfather asks to pull in at the post: the van eases off by itself
     // bees loose in the cab twitch the wheel
     if (cases?.steerNudge) controls.steer = clamp(controls.steer + cases.steerNudge, -1, 1);
-    const assist = morning ? first?.assist ?? null : null;
-    if (assist !== null && Math.abs(vehicle.speedKmh) > assist) {
-      controls.gas = 0;
-      controls.brake = Math.max(controls.brake, clamp((Math.abs(vehicle.speedKmh) - assist) / 20, 0.15, 0.6));
+    if (!narrative.active) {
+      if (morning && !sandbox) first?.assistDriving(dt, vehicle, controls);
+      vehicle.update(dt, controls, ground, world.colliders);
     }
-    if (!narrative.active) vehicle.update(dt, controls, ground, world.colliders);
     if (started && !sandbox && !narrative.active) {
       fuelStop.update(dt, vehicle, world.inFuelBay(vehicle.x, vehicle.z), profile);
       if (!fuelHinted && vehicle.fuel < 0.12) { fuelHinted = true; ui.hint('fuel', 'Стрелка бензобака у нуля. На нуле мотор тянет на парах — заправка (АЗС) у дороги, просто заезжай и стой у колонки.'); }
@@ -1415,10 +1498,12 @@ async function boot(): Promise<void> {
     if (!started) {
       titleT += dt;
       if (prologueCam) {
-        // Real in-engine 3D render framing the Bukhanka in the family yard (Angle 1)
-        const cp = world.yardPoint(3.4, 7.6);
+        // Real in-engine 3D render framing the Bukhanka in the family yard with a slow push-in
+        prologueT += dt;
+        const push = Math.min(1, prologueT / 18);
+        const cp = world.yardPoint(3.4 - push * 0.65, 7.6 - push * 0.85);
         const lp = world.yardPoint(-1.6, -1.0);
-        camera.position.set(cp.x + Math.sin(t * 0.12) * 0.08, cp.y + 1.42 + Math.cos(t * 0.16) * 0.03, cp.z);
+        camera.position.set(cp.x, cp.y + 1.42 - push * 0.04, cp.z);
         camera.lookAt(lp.x, lp.y + 1.25, lp.z);
         ui.setTitleFade(0, '#000000');
         audio.updateVillage(dt);
@@ -1432,6 +1517,12 @@ async function boot(): Promise<void> {
     } else {
       const back = input.lookBack ? 2.6 : 0;
       head.rotation.set(input.lookPitch * (1 - windowLean) + EYE_PITCH + jy * 0.4 - windowLean * .7, damp(head.rotation.y, (input.lookYaw + back) * (1 - windowLean) + windowLean * .9, 10, dt) + sway.x * 0.5, -vehicle.roll * 0.3 + jx * 0.6 + windowLean * .035);
+      // The eyes sweep around the neck when looking over a shoulder.
+      const neckRadius = 0.15;
+      const nod = 0.105 * Math.sin(Math.max(0, -input.lookPitch));
+      const eyeRadius = (neckRadius + nod) * (1 - windowLean);
+      head.position.x -= eyeRadius * Math.sin(head.rotation.y);
+      head.position.z += neckRadius * (1 - windowLean) - eyeRadius * Math.cos(head.rotation.y);
     }
 
     // a scene outside the cab has the camera
@@ -1456,6 +1547,9 @@ async function boot(): Promise<void> {
       cam: camWorld, groundY: ground.height(camWorld.x, camWorld.z),
       vx: pvx, vz: pvz, px: vehicle.x, pz: vehicle.z, yaw: vehicle.yaw, tint: rainTint,
     });
+    const visibleRain = rain.group.visible && atmo.state.rain > 0.02 && atmo.state.rain >= atmo.state.snow
+      ? atmo.state.rain : 0;
+    audio.updateRain(visibleRain, prologueCam, started && !prologueCam);
     // nothing past the fog is visible; keep the horizon rings (r = 560, 605) inside
     const far = Math.max(620, atmo.fog.far + 80);
     if (Math.abs(camera.far - far) > 20) { camera.far = far; camera.updateProjectionMatrix(); }
@@ -1463,13 +1557,16 @@ async function boot(): Promise<void> {
     ground.wet = atmo.state.wet;
     world.setAtmosphere(atmo.state.dark, atmo.state.wet, atmo.state.skyColor, atmo.state.fogColor);
     world.setSnow(snowNow);
-    world.update(dt, t, camWorld);
-    country.update(narrative.active ? 0 : dt, started ? { x: vehicle.x, z: vehicle.z, speed: Math.abs(vehicle.vx) } : { x: camWorld.x, z: camWorld.z, speed: 0 }, { rain: atmo.state.rain, dark: atmo.state.dark, snow: snowNow });
+    world.update(dt, t, camWorld, started && !narrative.active ? { x: vehicle.x, z: vehicle.z, vx: pvx, vz: pvz } : undefined);
+    const villagePhase = villageDayPart();
+    const observer = started ? { x: vehicle.x, z: vehicle.z, yaw: vehicle.yaw, speed: Math.abs(vehicle.vx) } : { x: camWorld.x, z: camWorld.z, speed: 0 };
+    world.laundry.update(t, observer, { phase: villagePhase, wind: atmo.state.wind, rain: Math.max(atmo.state.rain, snowNow), dark: atmo.state.dark });
+    country.update(narrative.active ? 0 : dt, observer, { phase: villagePhase, rain: atmo.state.rain, dark: atmo.state.dark, snow: snowNow });
     const life = world.updateLife(narrative.active ? 0 : dt, t, vehicle.x, vehicle.z, pvx, pvz, atmo.state.dark, vehicle.yaw, camWorld);
     // falling snow melts on the warm glass: the wipers have work in winter too
     const onGlass = Math.max(atmo.state.rain, atmo.state.snow * 0.5);
     cabin.update(dt, vehicle, onGlass, atmo.state.dark);
-    grandpaSeat.update(dt); aliaSeat.update(dt);
+    grandpaSeat.update(dt); aliaSeat.update(dt); rashitSeat.update(dt);
     world.honk = horn;
     world.setWeather(atmo.state.rain);
     world.watch = police.state === 'pursuit' ? { x: police.patrol.x, z: police.patrol.z } : null;
@@ -1509,7 +1606,7 @@ async function boot(): Promise<void> {
       const homeVillage = hs < 0 ? 0 : clamp((hs - ground.homeMarks.village + 60) / 60, 0, 1);
       audio.update(dt, vehicle, {
         windowOpening: cabin.windowOpening,
-        rain: atmo.state.rain, wind: atmo.state.wind, dusk: atmo.state.dark, wet: atmo.state.wet,
+        wind: atmo.state.wind, dusk: atmo.state.dark, wet: atmo.state.wet,
         village: hs >= 0 ? Math.max(homeVillage, clamp(1 - hs / 80, 0, 1)) : Math.max(near(0, m.town), ...world.hamlets.map(([a, b]) => near(a, b)), nearB(ground.branch.kaiStart, ground.branch.end)),
         forest: forestAmb = damp(forestAmb, tag === 'forest' || tag === 'bor' ? 1 : 0, 0.6, dt), river: clamp(1 - ground.waterDist(vehicle.x, vehicle.z) / 140, 0, 1),
         // FM fades with distance from the town masts, worst in the river lowland; the farm's tower helps
@@ -1535,7 +1632,7 @@ async function boot(): Promise<void> {
       if (!sandbox && !narrative.active && !ui.paused) aliaRide?.update(dt, vehicle);
       if (eveningReturn && !aliaRide?.riding && !aliaRide?.busy && vehicle.handbrake && Math.abs(vehicle.speedKmh) < 1 && Math.hypot(vehicle.x-world.homePose.x,vehicle.z-world.homePose.z)<18) finishEvening();
       bees.update(dt, beeLevel);
-      if (morning && !birth && !aliaRide?.riding && !aliaRide?.busy && !ui.boardOpen && (!first || first.atDoor) && vehicle.handbrake && Math.abs(vehicle.speedKmh) < 1 && Math.hypot(world.postDoor.x - vehicle.x, world.postDoor.z - vehicle.z) < (first ? 22 : 16)) atPostDoor();
+      if (morning && !birth && !aliaRide?.riding && !aliaRide?.busy && !ui.boardOpen && (!first || first.atDoor) && vehicle.handbrake && Math.abs(vehicle.speedKmh) < 1 && Math.hypot(world.postDoor.x - vehicle.x, world.postDoor.z - vehicle.z) < TOWN.post.arrivalRadius) atPostDoor();
       // the autosave on the road, every so often
       saveT -= dt;
       if (saveT < 0) { saveT = 20; checkpoint(); }
@@ -1556,10 +1653,19 @@ async function boot(): Promise<void> {
         const next = mission.nextStop;
         const len = ground.main.length;
         const sv = ground.main.nearestS(vehicle.x, vehicle.z);
-        const homeHit = eveningReturn ? ground.nearestRoad(vehicle.x,vehicle.z,40) : null;
-        const homeLeft = homeHit?.sample.road === ground.homeRoad ? ground.homeRoad.length-homeHit.s : Math.abs(sv-ground.marks.home)+ground.homeRoad.length;
+        const localRoad = morning || eveningReturn ? ground.nearestRoad(vehicle.x, vehicle.z, 40) : null;
+        const onHomeRoad = localRoad?.sample.road === ground.homeRoad;
+        const homeLeft = onHomeRoad ? ground.homeRoad.length - localRoad.s : Math.abs(sv - ground.marks.home) + ground.homeRoad.length;
+        const morningTarget = birth ? world.hospital.pos : world.postDoor;
+        const townLeft = Math.hypot(vehicle.x - morningTarget.x, vehicle.z - morningTarget.z);
+        const turnS = birth ? TOWN.hospital.turnS : TOWN.post.parkingS;
+        const fromTurn = birth ? TOWN.hospital.drop : TOWN.post.parkingLat;
+        let morningLeft = townLeft;
+        if (onHomeRoad) morningLeft = localRoad.s + ground.marks.home - turnS + fromTurn;
+        else if (localRoad?.sample.road === ground.main && Math.abs(localRoad.lat) < 3.5) morningLeft = Math.abs(sv - turnS) + fromTurn;
         ui.setRoute({
-          next: eveningReturn ? 'дома в Урманлы' : morning ? (departure ? 'почты, с картатаем' : 'почты, за путевым листом') : next?.name ?? null, dist: eveningReturn ? Math.max(0,homeLeft) : morning ? Math.max(0, mission.routeS - 40) : next ? next.s - mission.routeS : 0, progress: mission.routeS / len,
+          next: eveningReturn ? 'дома в Урманлы' : morning ? (birth ? 'приёмного отделения' : departure ? 'почты, с картатаем' : 'почты, за путевым листом') : next?.name ?? null,
+          dist: eveningReturn ? Math.max(0,homeLeft) : morning ? morningLeft : next ? next.s - mission.routeS : 0, progress: mission.routeS / len,
           stops: mission.stops.map((st) => ({ at: st.s / len, done: st.done })),
           left: mission.dueLeft, urgent: mission.urgentLabel, cargo: mission.fragileAboard ? mission.cargo : null,
           kmh: vehicle.speedKmh, limit: (sv > m.town + 170 && sv < m.town + 490) || world.hamlets.some(([a, b]) => sv > a - 20 && sv < b + 20) ? 60 : null,

@@ -5,6 +5,10 @@ import dogNearUrl from '../assets/village/dog_near.ogg?url';
 import dogFarUrl from '../assets/village/dog_far.ogg?url';
 import beeUrl from '../assets/village/bee.ogg?url';
 import birdsUrl from '../assets/village/birds.ogg?url';
+import geeseUrl from '../assets/village/geese.ogg?url';
+
+const GOOSE_CALL_OFFSETS = [0.65, 3.65, 6.55];
+const GOOSE_CALL_DURATION = 1.65;
 
 interface VillageBuffers {
   rooster: AudioBuffer;
@@ -33,6 +37,8 @@ export class VillageAmbience {
   private birdsSource: AudioBufferSourceNode | null = null;
 
   private buffers: VillageBuffers | null = null;
+  private geese: AudioBuffer | null = null;
+  private nextGooseCallAt = 0;
   private loadPromise: Promise<void> | null = null;
   private loaded = false;
   private running = false;
@@ -63,6 +69,9 @@ export class VillageAmbience {
 
     // Preload real audio recordings
     this.loadPromise = this.loadBuffers();
+    void this.fetchDecode(geeseUrl)
+      .then((buffer) => { this.geese = buffer; })
+      .catch((error) => { console.warn('VillageAmbience: failed to load goose calls', error); });
   }
 
   /** The title is heard outdoors; driving routes the same sounds through the cabin. */
@@ -73,21 +82,20 @@ export class VillageAmbience {
     this.dest = dest;
   }
 
+  private async fetchDecode(url: string): Promise<AudioBuffer> {
+    const res = await fetch(url);
+    return await this.ctx.decodeAudioData(await res.arrayBuffer());
+  }
+
   private async loadBuffers(): Promise<void> {
     try {
-      const fetchDecode = async (url: string): Promise<AudioBuffer> => {
-        const res = await fetch(url);
-        const data = await res.arrayBuffer();
-        return await this.ctx.decodeAudioData(data);
-      };
-
       const [rooster, chickens, dogNear, dogFar, bee, birds] = await Promise.all([
-        fetchDecode(roosterUrl),
-        fetchDecode(chickensUrl),
-        fetchDecode(dogNearUrl),
-        fetchDecode(dogFarUrl),
-        fetchDecode(beeUrl),
-        fetchDecode(birdsUrl),
+        this.fetchDecode(roosterUrl),
+        this.fetchDecode(chickensUrl),
+        this.fetchDecode(dogNearUrl),
+        this.fetchDecode(dogFarUrl),
+        this.fetchDecode(beeUrl),
+        this.fetchDecode(birdsUrl),
       ]);
 
       this.buffers = { rooster, chickens, dogNear, dogFar, bee, birds };
@@ -185,8 +193,35 @@ export class VillageAmbience {
     // The birds bed is already playing the real 62s bird recording continuously
   }
 
-  triggerDogs(): void {
-    this.playRealDogs();
+  playBark(destination: AudioNode): void {
+    if (!this.buffers) return;
+    // The first bark is isolated from the next one at about 1.17 seconds.
+    this.playClip(this.buffers.dogNear, destination, 0.15, 0.37, 0.28);
+  }
+
+  playGooseCall(distance: number, destination: AudioNode): void {
+    const now = this.ctx.currentTime;
+    if (!this.geese || now < this.nextGooseCallAt) return;
+    const proximity = clamp((40 - distance) / 36, 0, 1);
+    if (!proximity) return;
+
+    const offset = GOOSE_CALL_OFFSETS[Math.floor(Math.random() * GOOSE_CALL_OFFSETS.length)];
+    this.playClip(this.geese, destination, offset, GOOSE_CALL_DURATION, 0.8 * proximity ** 2);
+    this.nextGooseCallAt = now + GOOSE_CALL_DURATION + 3;
+  }
+
+  private playClip(buffer: AudioBuffer, destination: AudioNode, offset: number, duration: number, level: number): void {
+    const now = this.ctx.currentTime;
+    const fade = Math.min(0.14, duration / 8);
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0, now);
+    gain.gain.linearRampToValueAtTime(level, now + fade);
+    gain.gain.setValueAtTime(level, now + duration - fade);
+    gain.gain.linearRampToValueAtTime(0, now + duration);
+    source.connect(gain).connect(destination);
+    source.start(now, offset, duration);
   }
 
   playRooster(): void {

@@ -102,7 +102,7 @@ export class Input {
   look(dx: number, dy: number, gain = 0.0042): void {
     gain *= this.lookScale;
     this.lookYaw = clamp(this.lookYaw - dx * gain, -1.9, 1.9);
-    this.lookPitch = clamp(this.lookPitch - dy * gain, -0.55, 0.45);
+    this.lookPitch = clamp(this.lookPitch - dy * gain, -0.78, 0.45);
     this.lookReturn = 1.4;
   }
 

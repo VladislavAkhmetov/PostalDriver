@@ -148,6 +148,9 @@ export class Atmosphere {
   /** Cycle fixed times of day (sandbox); null = follow the route. */
   setClock(hour: number | null): void { this.clockHour = hour; }
 
+  /** The selected light in free drive, shared by the village routines. */
+  get fixedHour(): number | null { return this.clockHour; }
+
   cycleClock(): string {
     const hours = [6, 12, 18.5, 23.5];
     const names = ['Рассвет', 'День', 'Закат', 'Ночь'];

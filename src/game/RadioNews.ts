@@ -86,16 +86,16 @@ export class RadioNews {
     // the district's news while it is news: the sawmill until chapter three, the cigarettes until the sawmill
     if (m?.saw && (m.step === 'after2' || m.step === 'wait' || m.step === 'pressed')) story.push('Новости района: на пилораме у Заречья сменился хозяин. Говорят, теперь пиловочник принимают по новым ценам. Какие цены — не говорят.');
     if (m?.outcome === 'seized' && !m.saw) story.push('ГАИ Ключевского района сообщает: на посту изъята партия сигарет без акцизных марок. Сержант Кузьмин просит граждан внимательнее относиться к посылкам незнакомых людей.');
-    if (m?.ending === 'quit' && m.step === 'end') story.push('Отделение связи сообщает: у почты новый грузчик — Евгений Мухин. Мешки носит бегом. Зинаида Павловна говорит — пока не нарадуется.');
+    if (m?.ending === 'quit' && m.step === 'end') story.push('Отделение связи сообщает: у почты новый грузчик — Женька. Мешки носит бегом. Зинаида Павловна говорит — пока не нарадуется.');
     const rs = profile.roadStop;
     const fresh = rs?.day !== undefined && day - rs.day <= 3;
     if (fresh && rs?.outcome === 'robbed') story.push('Участились кражи автомагнитол. ГАИ советует снимать магнитолу на ночь. И, как выяснилось, днём тоже.');
-    if (fresh && rs?.outcome === 'fled') story.push('Жители Сосновки жалуются: по большаку гоняют с музыкой — то «девятка» за почтовой машиной, то почтовая от «девятки». Просьба соблюдать скоростной режим.');
+    if (fresh && rs?.outcome === 'fled') story.push('Жители Сосновки жалуются: по большаку гоняют с музыкой — то зелёная «девятка» за почтовой машиной, то почтовая от «девятки». Просьба соблюдать скоростной режим.');
     if ((profile.letters?.done.length ?? 0) > 0) story.push('Хорошие новости от почты: письма «до востребования», пролежавшие в шкафу с девяностого года, находят адресатов. Если вы кого-то ждали — подождите ещё. Может, и вам.');
     const pick = <T>(l: T[]) => l.splice(Math.floor(r() * l.length), 1)[0];
     const { m: mon, d: dd } = dateParts(day);
     const season = seasonOf(mon, dd);
-    if (m?.ending === 'quit' && m.step === 'end' && (season === 'first-snow' || season === 'winter')) story.push('Котельная Ключевска сообщает: батареи потеплели. Новый кочегар, Евгений Мухин, уголь кидает так, будто за ним гонятся. Весной, говорят, уходит на почту.');
+    if (m?.ending === 'quit' && m.step === 'end' && (season === 'first-snow' || season === 'winter')) story.push('Котельная Ключевска сообщает: батареи потеплели. Новый кочегар, Женька, уголь кидает так, будто за ним гонятся. Весной, говорят, уходит на почту.');
     const notices = season === 'winter' || season === 'first-snow' ? [...WINTER_NOTICES]
       : mon === 4 ? [...NOTICES, ...SPRING_NOTICES.slice(1), ...SUMMER_NOTICES.slice(0, 3)]
       : mon === 5 ? [...NOTICES, ...SUMMER_NOTICES]

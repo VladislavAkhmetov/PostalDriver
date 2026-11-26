@@ -7,14 +7,16 @@ import womanUrl from '../assets/people/woman.glb?url';
 import dressUrl from '../assets/people/woman-dress.glb?url';
 import timurUrl from '../assets/people/timur-mitten.glb?url';
 import gaiUrl from '../assets/people/gai-mx.glb?url';
+import gaiSaluteUrl from '../assets/people/gai-salute.glb?url';
 import heroUrl from '../assets/people/hero-mx.glb?url';
 import muhaUrl from '../assets/people/muha-mx.glb?url';
-import marsUrl from '../assets/people/mars-mx.glb?url';
-import snickersUrl from '../assets/people/snickers-mx.glb?url';
 import kartatayUrl from '../assets/people/kartatay-mx.glb?url';
 import zinaidaUrl from '../assets/people/zinaida-mx.glb?url';
 import olosayUrl from '../assets/people/olosay-mx.glb?url';
 import gulnaraUrl from '../assets/people/gulnara-mx.glb?url';
+import marsUrl from '../assets/people/mars-mx.glb?url';
+import snickersUrl from '../assets/people/snickers-mx.glb?url';
+import rashitUrl from '../assets/people/rashit-apiary.glb?url';
 import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
 
 /**
@@ -35,14 +37,15 @@ import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
  * `kartatay` the grandfather (cap, moustache, an old jacket over a patterned sweater, boots);
  * `zinaida` the postmaster, with her own idle animation; `olosay` is Timur's grandmother (өләсәй);
  * `gulnara` is his mother (әсәй), seen inside hospital reception during patient deliveries.
+ * `mars` and `snickers` are the twins in the roadside encounter, and `rashit` is the beekeeper.
  */
-export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara' | 'mars' | 'snickers';
+export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara' | 'mars' | 'snickers' | 'rashit';
 
-const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl, mars: marsUrl, snickers: snickersUrl };
+const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl, mars: marsUrl, snickers: snickersUrl, rashit: rashitUrl };
 // the officer, Timur and the grandfather are measured to the top of their caps (he is 72 and stoops a little)
-const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64, mars: 1.78, snickers: 1.77 };
+const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64, mars: 1.78, snickers: 1.77, rashit: 1.70 };
 /** The bodies on Mixamo's skeleton: they share one set of clips (mixamo-clips.glb). */
-const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara', 'mars', 'snickers']);
+const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara', 'mars', 'snickers', 'rashit']);
 /**
  * BaseHuman's bone names (which the procedural layer, the props and the scenes use) on Mixamo's
  * skeleton. Only the driver has the optional mitten bones.
@@ -93,10 +96,15 @@ export function loadPeople(): Promise<void> {
     const loader = new GLTFLoader();
     const shared = loader.loadAsync(mixamoClipsUrl);
     await Promise.all((Object.keys(URLS) as Body[]).map(async (b) => {
-      const g = await loader.loadAsync(URLS[b]);
+      const [g, salute] = await Promise.all([
+        loader.loadAsync(URLS[b]),
+        b === 'gai' ? loader.loadAsync(gaiSaluteUrl) : null,
+      ]);
       const mx = MIXAMO.has(b);
       let clips: Record<string, THREE.AnimationClip> = {};
       for (const c of g.animations) clips[c.name.split('|').pop()!.replace(/^(Man|Female)_/, '')] = c;
+      const nativeSalute = salute?.animations.find((c) => c.name === 'Salute');
+      if (nativeSalute) clips.Salute = nativeSalute;
       if (mx) {
         const sc = await shared;
         let srcHips: Record<string, number> = {};
@@ -163,6 +171,7 @@ const _q = new THREE.Quaternion(), _qp = new THREE.Quaternion(), _qd = new THREE
 const UP = new THREE.Vector3(0, 1, 0);
 const ARM = /Arm|Palm|Hand|Finger|Thumb/;
 const DRIVEN = ['Torso', 'Neck', 'Head', 'UpperArmL', 'LowerArmL', 'UpperArmR', 'LowerArmR', 'PalmL', 'PalmR'];
+const RASHIT_DRIVEN = [...DRIVEN, 'LowerLegL', 'LowerLegR', 'FootL', 'FootR'];
 /** BaseHuman's Sitting clip, last frame: the hips against the feet, file units (down and back). */
 const BH_SIT_Y = 1.1, BH_SIT_Z = -0.6;
 
@@ -227,7 +236,7 @@ export class Human {
       for (const s of ['L', 'R']) this.bones[`Fingers${s}`] ??= this.bones[`Palm${s}`];
     }
     this.mixer = new THREE.AnimationMixer(this.model);
-    for (const n of DRIVEN) if (this.bones[n]) this.driven.push([this.bones[n], this.bones[n].quaternion.clone()]);
+    for (const n of (body === 'rashit' ? RASHIT_DRIVEN : DRIVEN)) if (this.bones[n]) this.driven.push([this.bones[n], this.bones[n].quaternion.clone()]);
     this.group.updateMatrixWorld(true);
     // the rest pose (arms down, head forward) is not the pose the mesh was
     // modelled in; props measured on the mesh must be bound through the bind pose
@@ -259,7 +268,16 @@ export class Human {
   /** True if the figure has a clip by this name. */
   has(clip: string): boolean { return !!this.tpl.clips[clip]; }
 
-  duration(clip: string): number { return this.tpl.clips[clip]?.duration ?? 0; }
+  duration(name: string): number { return this.tpl.clips[name]?.duration ?? 0; }
+
+  /** A one-shot has reached its held final pose. */
+  get clipFinished(): boolean { return this.action?.paused ?? false; }
+
+  rewindClip(): void {
+    this.mixer.stopAllAction();
+    this.rememberAuthoredPose();
+    this.action?.reset().play();
+  }
 
   private readonly seatAt = new Map<string, { y: number; z: number }>();
   /**
@@ -279,6 +297,7 @@ export class Human {
       // measured once on the clip's first frame
       this.model.position.set(0, 0, 0);
       this.mixer.update(0);
+      this.rememberAuthoredPose();
       this.group.updateMatrixWorld(true);
       const hp = this.at('Hips');
       o = { y: hp.y, z: hp.z };
@@ -447,11 +466,17 @@ export class Human {
   /** Collapse bones (and the mesh skinned to them): a first-person figure has no head to see. */
   hideBones(names: string[]): void { this.hidden = names.map((n) => this.bones[n]).filter(Boolean); }
 
+  /** The mixer can skip unchanged keys. Keep the authored pose underneath the cab and handover adjustments. */
+  private rememberAuthoredPose(): void {
+    if (this.body === 'rashit') for (const [bone, pose] of this.driven) pose.copy(bone.quaternion);
+  }
+
   /** Advance the clips; procedural overrides (look, reach) go after this. */
   tick(dt: number): void {
     // overrides are absolute per frame: undo last frame's before the clips apply
     for (const [b, q] of this.driven) b.quaternion.copy(q);
     this.mixer.update(dt);
+    this.rememberAuthoredPose();
     for (const b of this.hidden) b.scale.setScalar(0.001);
     this.group.updateMatrixWorld(true);
   }
@@ -627,6 +652,7 @@ export class Person {
   /** A clip played for a while over whatever the figure was doing, and what to go back to. */
   private acting: string | null = null;
   private rest = 'Idle';
+  private scanWait = 1.2;
 
   constructor(body: Body, outfit: Outfit) {
     this.human = new Human(body, outfit);
@@ -643,6 +669,8 @@ export class Person {
     if (this.talkT <= 0) this.talkClip = h.has('Talking2') && Math.random() < 0.5 ? 'Talking2' : 'Talking';
     this.talkT = Math.max(this.talkT, seconds);
   }
+
+  stopTalking(): void { this.talkT = 0; }
 
   /** Play a clip for a while (a handshake), then go back to what the figure was doing. */
   act(clip: string, seconds: number): void {
@@ -668,18 +696,39 @@ export class Person {
     this.gesturePending = false;
   }
 
-  update(dt: number, t: number): void {
+  resetRoadsidePose(): void {
+    this.scanWait = 1.2;
+    this.wave = this.w = this.talkT = this.actT = 0;
+    this.gesturePending = false;
+    this.acting = null;
+    this.rest = 'Idle';
+    this.human.play('Idle', { fade: 0 });
+    this.human.rewindClip();
+    this.human.tick(0);
+  }
+
+  update(dt: number, t: number, waitForVan = false): void {
     const h = this.human;
     this.wave = Math.max(0, this.wave - dt);
     this.talkT = Math.max(0, this.talkT - dt);
     this.actT = Math.max(0, this.actT - dt);
     // the clip of the moment over the figure's own: a handshake, the wave, talking; back when it is over
     const clipWave = this.waveClip && h.has('Waving');
-    const want = this.actT > 0 ? this.actClip : clipWave && this.wave > 0 ? 'Waving' : this.talkT > 0 ? this.talkClip : null;
+    let want = this.actT > 0 ? this.actClip : clipWave && this.wave > 0 ? 'Waving' : this.talkT > 0 ? this.talkClip : null;
+    if (h.body === 'rashit' && h.has('Looking')) {
+      if (want || this.wave > 0 || this.w > 0.01) this.scanWait = 5;
+      else if (this.acting === 'Looking') {
+        if (h.clipFinished) this.scanWait = 9 + Math.random() * 6;
+        else want = 'Looking';
+      } else if (waitForVan && (this.scanWait -= dt) <= 0) want = 'Looking';
+    }
     if (want !== this.acting || this.gesturePending) {
       if (want) {
         if (!this.acting) this.rest = h.clip || 'Idle';
-        h.play(want, { fade: 0.35, once: this.gesturePending, restart: this.gesturePending });
+        h.play(want, {
+          fade: 0.35, once: this.gesturePending || h.body === 'rashit' && want === 'Looking',
+          restart: this.gesturePending,
+        });
       }
       else h.play(this.rest, { fade: 0.4 });
       this.acting = want;

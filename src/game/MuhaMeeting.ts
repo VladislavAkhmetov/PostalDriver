@@ -2,21 +2,24 @@ import * as THREE from 'three';
 import { smoothstep } from '../core/math';
 import { Human } from '../world/People';
 import { Muha } from '../world/Muha';
+import type { Collider } from '../world/Props';
 import { buildUaz } from '../world/Uaz';
 import type { World } from '../world/World';
 import type { VanPose } from './Cutscene';
 import type { SceneBeat, StorySceneScript } from './StoryScene';
 
-const MUHA = 'Женька Муха', TIMUR = 'Тимур';
+const MUHA = 'Женька Малой', TIMUR = 'Тимур';
 const UP = new THREE.Vector3(0, 1, 0);
+const CAR_FOV = 49;
 
-/** Authored blocking for the first meeting. StoryScene owns dialogue/branching and camera return;
- * this set owns only actors, props, gestures and the three sides of the conversation. */
+/** Authored blocking for the first meeting. StoryScene owns dialogue, branching and camera return;
+ * this set owns actors, props, gestures and framing. */
 export class MuhaMeeting {
   readonly root = new THREE.Group();
   readonly timur = new Human('timur');
   readonly muha = new Muha('L');
   private readonly vanFrame = new THREE.Group();
+  private readonly vanBounds: THREE.Box3;
   private readonly center = new THREE.Vector3();
   private readonly axis = new THREE.Vector3();
   private readonly side = new THREE.Vector3();
@@ -35,6 +38,7 @@ export class MuhaMeeting {
     van.group.rotation.y = Math.PI;
     van.group.position.set(0, -0.75, 0.25);
     if (van.lights) van.lights.visible = false;
+    this.vanBounds = new THREE.Box3().setFromObject(van.group).expandByScalar(0.12);
     this.vanFrame.rotation.order = 'YXZ';
     this.vanFrame.add(van.group);
     this.muha.staged = true;
@@ -49,21 +53,21 @@ export class MuhaMeeting {
       beats: {
         arrival: { shot: 'wide', pose: 'arrive', seconds: 1.8, next: 'greeting' },
         greeting: { shot: 'two', pose: 'handshake', speaker: MUHA,
-          line: 'Тимурка?! Живой! Дембель! А чего на почтовом вездеходе — картатай пристроил?', seconds: 6.3,
-          choices: [{ text: 'Здорово, Жень! Сам-то как?', next: 'friendly' }, { text: 'Работаю. Некогда, Жень', next: 'busy' }] },
-        friendly: { shot: 'timur', speaker: TIMUR, line: 'Здорово, Жень! Сам-то как?', next: 'brag' },
-        busy: { shot: 'timur', speaker: TIMUR, line: 'Работаю. Некогда, Жень.', next: 'busyReply' },
+          line: 'Муха?! Живой! Дембель! А чего на почтовом вездеходе — картатай пристроил?', seconds: 6.3,
+          choices: [{ text: 'Здорово, Малой! Сам-то как?', next: 'friendly' }, { text: 'Работаю. Некогда, Малой', next: 'busy' }] },
+        friendly: { shot: 'timur', speaker: TIMUR, line: 'Здорово, Малой! Сам-то как?', next: 'brag' },
+        busy: { shot: 'timur', speaker: TIMUR, line: 'Работаю. Некогда, Малой.', next: 'busyReply' },
         brag: { shot: 'car', speaker: MUHA,
-          line: 'Я? Кручусь. При деле теперь — у одного серьёзного человека в райцентре. Видал тачку? Своя.',
-          choices: [{ text: 'Откуда деньги-то, Жень?', next: 'money' }, { text: 'Красивая. Поздравляю', next: 'congrats' }] },
-        money: { shot: 'timur', speaker: TIMUR, line: 'Откуда деньги-то, Жень?', next: 'secret' },
+          line: 'Я? Кручусь потихоньку, дембель. Видал «семёрку»? Своя. Ты сам как — насовсем вернулся, или как?',
+          choices: [{ text: 'Откуда на «семёрку»-то, Малой?', next: 'money' }, { text: 'Красивая. Поздравляю', next: 'congrats' }] },
+        money: { shot: 'timur', speaker: TIMUR, line: 'Откуда на «семёрку»-то, Малой?', next: 'secret' },
         congrats: { shot: 'timur', speaker: TIMUR, line: 'Красивая. Поздравляю.', next: 'pleased' },
         secret: { shot: 'muha', speaker: MUHA,
-          line: 'Много будешь знать — скоро состаришься. Ладно, свои люди. Заезжай как-нибудь — дело есть, лёгкое. Почта ж везде ездит.', next: 'goodbye' },
+          line: 'Не всё сразу рассказывать. Свои дела, Тимур. Но если подработать захочешь — заезжай на неделе. Почтальон везде ездит, дело есть.', next: 'goodbye' },
         pleased: { shot: 'muha', speaker: MUHA,
-          line: 'То-то! Слушай, заезжай как-нибудь — дело есть, лёгкое. Почта ж везде ездит. Бывай, дембель!', next: 'goodbye' },
+          line: 'От души, брат! Слушай, заезжай на неделе — дело есть, лёгкое. Почтальон везде ездит, выручишь. Бывай, дембель!', next: 'goodbye' },
         busyReply: { shot: 'muha', speaker: MUHA,
-          line: 'Ну работай, работай, почтальон. Заезжай как-нибудь — дело есть. Лёгкое. Почта ж везде ездит.', next: 'goodbyeBusy' },
+          line: 'Ну работай, работай, почтальон. Как освободишься — заскакивай, дело есть. Почтальон везде ездит.', next: 'goodbyeBusy' },
         goodbye: { shot: 'wide', pose: 'bye', seconds: 2, next: 'end' },
         goodbyeBusy: { shot: 'wide', pose: 'bye', seconds: 2, next: 'endBusy' },
         end: { shot: 'wide', pose: 'bye', seconds: 0.2 },
@@ -114,8 +118,9 @@ export class MuhaMeeting {
     this.slam();
   }
 
-  private free(p: THREE.Vector3, radius: number): boolean {
+  private free(p: THREE.Vector3, radius: number, except?: Collider): boolean {
     return !this.world.colliders.query(p.x, p.z, radius + 1).some(c => {
+      if (c === except) return false;
       if (!c.box) return Math.hypot(p.x - c.x, p.z - c.z) < c.r + radius;
       const x = p.x - c.x, z = p.z - c.z, co = Math.cos(c.rot), si = Math.sin(c.rot);
       return Math.abs(x * co - z * si) < c.hw + radius && Math.abs(x * si + z * co) < c.hd + radius;
@@ -170,16 +175,13 @@ export class MuhaMeeting {
   private chooseShot(shot: string): void {
     this.shot = shot; this.shotT = 0;
     this.shotAspect = this.camera.aspect;
+    if (shot === 'car') { this.chooseCarShot(); return; }
     const portrait = Math.max(1, 1.45 / this.camera.aspect);
-    let distance = (shot === 'wide' || shot === 'car' ? 5.6 : shot === 'two' ? 3.6 : 2.5) * portrait;
+    const distance = (shot === 'wide' ? 5.6 : shot === 'two' ? 3.6 : 2.5) * portrait;
     const along = shot === 'muha' ? -1.65 : shot === 'timur' ? 1.65 : 0.5;
     const aim = this.center.clone().addScaledVector(UP, shot === 'wide' ? 1.05 : 1.3);
     if (shot === 'muha') aim.addScaledVector(this.axis, 0.4);
     if (shot === 'timur') aim.addScaledVector(this.axis, -0.4);
-    if (shot === 'car') {
-      const car = this.world.muhaCar.group.position.clone(); car.y = aim.y;
-      if (car.distanceTo(aim) < 14) { aim.lerp(car, 0.22); distance += 1.3; }
-    }
     this.cameraAim.copy(aim);
     // Keep the camera on one side of the dialogue axis, trying nearby eye-level angles first.
     let clear = false;
@@ -200,11 +202,76 @@ export class MuhaMeeting {
     this.cameraAt.y = Math.max(this.cameraAt.y, this.world.ground.height(this.cameraAt.x, this.cameraAt.z) + 0.8);
   }
 
+  private chooseCarShot(): void {
+    const { group, col } = this.world.muhaCar;
+    const bounds = new THREE.Box3().setFromObject(group, true);
+    const center = bounds.getCenter(new THREE.Vector3());
+    center.x = col.x; center.z = col.z;
+    const corners: THREE.Vector3[] = [];
+    for (const x of [-col.hw - 0.06, col.hw + 0.06]) {
+      for (const y of [bounds.min.y - center.y, bounds.max.y - center.y]) {
+        for (const z of [-col.hd - 0.06, col.hd + 0.06]) {
+          corners.push(new THREE.Vector3(x, y, z).applyAxisAngle(UP, col.rot));
+        }
+      }
+    }
+
+    this.vanFrame.updateWorldMatrix(true, false);
+    const toVan = this.vanFrame.matrixWorld.clone().invert();
+    const actors = [this.timur.group, this.muha.group].map(({ position }) => new THREE.Box3(
+      position.clone().add(new THREE.Vector3(-0.65, -0.1, -0.65)),
+      position.clone().add(new THREE.Vector3(0.65, 2, 0.65)),
+    ));
+    const ray = new THREE.Ray(), vanRay = new THREE.Ray(), hit = new THREE.Vector3();
+    const visible = (offset: THREE.Vector3): boolean => {
+      const at = this.cameraAt;
+      ray.origin.copy(at);
+      ray.direction.copy(center).add(offset).sub(at);
+      const length = ray.direction.length();
+      ray.direction.divideScalar(length);
+      vanRay.copy(ray).applyMatrix4(toVan);
+      if (vanRay.intersectBox(this.vanBounds, hit) && vanRay.origin.distanceTo(hit) < length) return false;
+      if (actors.some(box => ray.intersectBox(box, hit) && at.distanceTo(hit) < length)) return false;
+      for (let d = 0; d < length; d += 0.25) {
+        if (!this.free(ray.at(d, hit), 0.16, col)) return false;
+      }
+      return true;
+    };
+
+    const vertical = Math.tan(THREE.MathUtils.degToRad(CAR_FOV / 2));
+    const horizontal = vertical * this.camera.aspect * 0.84;
+    // Fit the whole car between the upper letterbox and the subtitle above the answers.
+    const top = vertical * 0.73, bottom = vertical * (this.camera.aspect < 1 ? -0.10 : -0.28);
+    const shift = (top + bottom) / 2;
+    const halfHeight = (top - bottom) / 2;
+    const targets = [new THREE.Vector3(), ...corners];
+    // Prefer a front three-quarter view, stepping higher when the parking angle blocks it.
+    for (const elevation of [0.33, 0.6, 0.95, 1.28, 1.5]) {
+      for (const angle of [55, -55, 85, -85, 125, -125]) {
+        const azimuth = col.rot + THREE.MathUtils.degToRad(angle);
+        const back = new THREE.Vector3(Math.sin(azimuth), Math.tan(elevation), Math.cos(azimuth)).normalize();
+        const right = UP.clone().cross(back).normalize(), up = back.clone().cross(right);
+        let distance = 0;
+        for (const corner of corners) {
+          const depth = corner.dot(back);
+          const width = Math.abs(corner.dot(right)) / horizontal;
+          const height = Math.abs(corner.dot(up) + shift * depth) / halfHeight;
+          distance = Math.max(distance, depth + Math.max(width, height));
+        }
+        this.cameraAim.copy(center).addScaledVector(up, -shift * distance);
+        this.cameraAt.copy(this.cameraAim).addScaledVector(back, distance);
+        if (this.cameraAt.y >= this.world.ground.height(this.cameraAt.x, this.cameraAt.z) + 0.8 &&
+            targets.every(visible)) return;
+      }
+    }
+  }
+
   private frame(): void {
     const cam = this.camera;
-    cam.position.copy(this.cameraAt).lerp(this.cameraAim, Math.min(this.shotT, 8) * 0.006);
+    cam.position.copy(this.cameraAt);
+    if (this.shot !== 'car') cam.position.lerp(this.cameraAim, Math.min(this.shotT, 8) * 0.006);
     cam.lookAt(this.cameraAim);
-    cam.fov = this.shot === 'wide' || this.shot === 'car' ? 49 : 43;
+    cam.fov = this.shot === 'car' ? CAR_FOV : this.shot === 'wide' ? 49 : 43;
     cam.updateProjectionMatrix();
   }
 }

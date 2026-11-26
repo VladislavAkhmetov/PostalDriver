@@ -138,22 +138,46 @@ try {
 
   const moving = new Set(world.colliders.dynamic);
   for (const horse of traffic.horses) {
-    let previousYaw;
+    let previousYaw, previousY;
     let maxTurn = 0;
+    const roads = new Set();
+    const cartCrossings = [];
+    let lastLane;
     const offsets = horse.kind === 'cart'
       ? [[0, 1.1], [0, 0], [-.7, -1.6], [.7, -1.6], [-.7, -2.9], [.7, -2.9], [-.68, -3.3], [.68, -3.3]]
       : [[-.33, -.8], [.33, -.8], [0, 0], [-.32, .8], [.32, .8]];
+    const contactPoints = horse.kind === 'cart'
+      ? [[-.24, .65], [.24, .65], [-.24, -.65], [.24, -.65], [-.69, -1.605], [.69, -1.605], [-.69, -2.907], [.69, -2.907]]
+      : [[-.24, .65], [.24, .65], [-.24, -.65], [.24, -.65]];
+    const contactPoint = new THREE.Vector3();
     for (let progress = 0; progress < horse.length + .5; progress += .5) {
       horse.progress = progress;
       traffic.place(horse);
       traffic.groundRig(horse);
       const { x, y, z } = horse.root.position, yaw = horse.yaw;
       assert(y > ground.waterAt(x, z), `${horse.kind} stays out of the water`);
+      const near = ground.nearestRoad(x, z, 10);
+      if (near && Math.abs(near.lat) <= near.sample.road.zoneAt(near.s).width / 2) {
+        roads.add(near.sample.road.id);
+        if (horse.kind === 'cart' && near.sample.road === ground.main) {
+          const lane = Math.sign(near.lat);
+          if (lastLane && lane && lane !== lastLane) cartCrossings.push(near.s);
+          if (lane) lastLane = lane;
+        }
+      }
+      for (const [lat, along] of contactPoints) {
+        contactPoint.set(lat, 0, along).applyQuaternion(horse.root.quaternion).add(horse.root.position);
+        const surface = world.surfaceHeightAt(contactPoint.x, contactPoint.z);
+        assert(Math.abs(contactPoint.y - surface) < .18,
+          `${horse.kind} loses contact with rendered ground at ${x.toFixed(2)}, ${z.toFixed(2)}`);
+      }
       if (previousYaw !== undefined) {
         const dyaw = yaw - previousYaw;
         maxTurn = Math.max(maxTurn, Math.abs(Math.atan2(Math.sin(dyaw), Math.cos(dyaw))));
+        assert(Math.abs(y - previousY) < .24, `${horse.kind} has an abrupt height change at ${x.toFixed(2)}, ${z.toFixed(2)}`);
       }
       previousYaw = yaw;
+      previousY = y;
       const tx = Math.sin(yaw), tz = Math.cos(yaw);
       for (const prop of world.colliders.query(x, z, 5)) {
         if (moving.has(prop) || prop.soft) continue;
@@ -167,6 +191,14 @@ try {
       }
     }
     assert(maxTurn < (horse.kind === 'cart' ? .15 : .5), 'Continuous heading through turns and the lap seam');
+    if (horse.kind === 'rider') {
+      for (const id of ['main', 'village-lane', 'forestry-ring', 'forest-bypass']) {
+        assert(roads.has(id), `Rider route reaches ${id} on the built roads`);
+      }
+    } else {
+      assert.equal(cartCrossings.length, 2, 'The cart crosses the main road at both turnarounds');
+      assert(cartCrossings[0] > ground.marks.zarEnd && cartCrossings[1] < ground.marks.zarStart);
+    }
     console.log(`${horse.root.name}: ${horse.length.toFixed(1)} m loop clear of static obstacles`);
   }
 

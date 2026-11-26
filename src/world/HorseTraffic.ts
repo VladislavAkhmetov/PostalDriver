@@ -236,7 +236,10 @@ export class HorseTraffic {
   private readonly reinCurve = new THREE.QuadraticBezierCurve3();
   private disposed = false;
 
-  constructor(private readonly ground: Ground, private readonly colliders: Collider[], private readonly actors: Actor[]) {
+  constructor(
+    ground: Ground, private readonly colliders: Collider[], private readonly actors: Actor[],
+    private readonly supportHeight: (x: number, z: number) => number = (x, z) => ground.height(x, z),
+  ) {
     this.group.name = 'HorseTraffic';
     this.horses = [
       this.makeHorse('rider', 'SosnovkaRider', riderRoute(ground), 1.46, 0.36, 1.12),
@@ -305,7 +308,7 @@ export class HorseTraffic {
   private groundRig(horse: Horse): void {
     const { position, rotation } = horse.root;
     const tx = Math.sin(horse.yaw), tz = Math.cos(horse.yaw);
-    const groundAt = (lat: number, along: number) => this.ground.height(
+    const groundAt = (lat: number, along: number) => this.supportHeight(
       position.x + tz * lat + tx * along, position.z - tx * lat + tz * along,
     );
     const contacts = horse.kind === 'cart' ? CART_CONTACTS : HOOF_CONTACTS;

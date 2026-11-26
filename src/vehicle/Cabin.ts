@@ -7,12 +7,12 @@ import { IDLE, Vehicle } from './Vehicle';
 import { Hands, ReachTask } from './Hands';
 import { Smoker } from './Smoking';
 import { Dashboard, DASH_CONTROLS } from './Dashboard';
-import { addCabinDocuments, makeDocumentAtlas } from './CabinDocuments';
-import { addCabinStructure, cabinOutline, cabinCushion, SIDE_WINDOW, makeCabinVinyl, sideWindowPane, WINDSCREEN, windscreenSlantHeight, windscreenZ } from './CabinStructure';
+import { addCabinDocuments, DOCUMENT_CONTACT, makeDocumentAtlas } from './CabinDocuments';
+import { addCabinStructure, cabinOutline, cabinCushion, SIDE_MIRRORS, SIDE_WINDOW, makeCabinVinyl, sideWindowPane, WINDSCREEN, windscreenSlantHeight, windscreenZ } from './CabinStructure';
 import { WindowWinder } from './WindowWinder';
 
 /** Driver eye in vehicle space (y=0 is 0.75 m above ground, forward is -Z). */
-export const EYE = new THREE.Vector3(-0.42, 1.06, -1.08);
+export const EYE = new THREE.Vector3(-0.42, 1.00, -1.08);
 /** Resting downward gaze so the wheel, gauges and bonnet line sit in frame. */
 export const EYE_PITCH = -0.25;
 /** Seconds a hand takes to let go of the rim and take it again further round. */
@@ -20,6 +20,21 @@ const REGRIP = 0.32;
 const WHEEL_Y = 0.5;
 const WHEEL_R = 0.245;
 const FLOOR = 0.12;
+const COVER_X = 0.055;
+const COVER_TOP = 0.48;
+const LEVER_DECK_Y = 0.24;
+const LEVER_PIVOT_RISE = 0.022;
+const GEAR_LEVER_LENGTH = 0.365;
+const TRANSFER_LEVER_LENGTH = 0.28;
+const HANDBRAKE_GRIP_Y = 0.415;
+const GEAR_NEUTRAL = 0.15;
+const GEAR_GRASP_TIME = 0.09;
+// Drop the elbow beside the torso as the palm reaches over the gear knob.
+const GEAR_ELBOW = new THREE.Vector3(0.18, -0.9, -0.15);
+// Lever angles away from neutral, through the fore/aft and cross-gate slots.
+const GEAR_GATE: Readonly<Record<number, readonly [number, number]>> = {
+  [-1]: [-0.18, -0.14], 0: [0, 0], 1: [-0.18, 0.14], 2: [0.18, 0.14], 3: [-0.18, 0], 4: [0.18, 0],
+};
 const D2R = Math.PI / 180;
 /** Windscreen overlay resolution (per pane) and wiper sweep radius in those pixels. */
 const PW = 192, PH = 144, ARM = 156, ARM_IN = 34;
@@ -98,6 +113,7 @@ export class Cabin {
   private needles: Record<'speed' | 'fuel' | 'temp' | 'oil' | 'amp', THREE.Object3D>;
   private lamps: Record<'brake' | 'oil' | 'charge' | 'beam', THREE.MeshBasicMaterial>;
   private gearLever = new THREE.Group();
+  private gearKnob!: THREE.Mesh;
   private lever4 = new THREE.Group();
   private leverLow = new THREE.Group();
   private handbrake = new THREE.Group();
@@ -117,6 +133,7 @@ export class Cabin {
   private filmTime = 0;
   private mirrors: Mirror[] = [];
   private fresh = new THREE.Group();
+  private readonly award = new THREE.Group();
   private freshState = { ax: 0, vx: 0, az: 0, vz: 0 };
   private spots: THREE.SpotLight[] = [];
   private dashLight: THREE.PointLight;
@@ -137,7 +154,12 @@ export class Cabin {
   private wheelTilt = new THREE.Group();
   private key = new THREE.Group();
   private lastGear = 1;
+  private gearTask: ReachTask | null = null;
+  private gearGripTime = -1;
+  private readonly gearContact = new THREE.Object3D();
   private hornHeld = false;
+  private readonly documents: THREE.Group;
+  private readonly mapHit: THREE.Mesh;
   private cassetteMesh!: THREE.Mesh;
   onWiperEnd?: (dir: number) => void;
 
@@ -145,14 +167,14 @@ export class Cabin {
     const b = new Bucket();
     this.buildShell(b);
     const cabinVinyl=makeCabinVinyl();
+    const flat = new THREE.MeshLambertMaterial({ vertexColors: true });
     this.group.add(b.build({
       paint: new THREE.MeshLambertMaterial({ map: T.paintMetal, color: '#d8dee2', vertexColors: true }),
       vinyl: new THREE.MeshLambertMaterial({ map: T.vinyl, vertexColors: true }),
       rubber: new THREE.MeshLambertMaterial({ map: T.rubber, vertexColors: true }),
       seat: new THREE.MeshLambertMaterial({ map: cabinVinyl, vertexColors: true }),
       doorCard: new THREE.MeshLambertMaterial({ map: T.doorCard, vertexColors: true }),
-      flat: new THREE.MeshLambertMaterial({ vertexColors: true }),
-      documents: new THREE.MeshLambertMaterial({ map: makeDocumentAtlas(), vertexColors: true }),
+      flat,
       sack: new THREE.MeshLambertMaterial({ map: T.sack, vertexColors: true }),
       sticker: new THREE.MeshLambertMaterial({ map: T.sticker, vertexColors: true }),
       icon: new THREE.MeshLambertMaterial({ map: T.icon, vertexColors: true }),
@@ -160,6 +182,16 @@ export class Cabin {
       mirrorInner: new THREE.MeshBasicMaterial({ map: T.mirrorInner, vertexColors: true }),
       van: new THREE.MeshLambertMaterial({ map: T.vanSide, vertexColors: true }),
     }, 'cabin'));
+    const documents = new Bucket();
+    addCabinDocuments(documents);
+    this.documents = documents.build({
+      flat,
+      documents: new THREE.MeshLambertMaterial({ map: makeDocumentAtlas(), vertexColors: true }),
+    }, 'cabin-documents');
+    const sheets = this.documents.getObjectByName('cabin-documents:documents') as THREE.Mesh;
+    sheets.name = 'cabin:documents';
+    this.documents.position.set(-0.035, COVER_TOP, -0.815);
+    this.group.add(this.documents);
 
     this.dashboard = new Dashboard(T);
     this.group.add(this.dashboard.group);
@@ -175,7 +207,7 @@ export class Cabin {
     this.buildFreshener();
     this.buildTrinkets();
     this.addHit('tape', 'Магнитола · C', new THREE.BoxGeometry(0.20, 0.065, 0.035), DASH_CONTROLS.radio.x, DASH_CONTROLS.radio.y, DASH_CONTROLS.radio.z);
-    this.addHit('map', 'Путевой лист и схема · M', new THREE.BoxGeometry(0.25, 0.05, 0.32), 0.0, 0.61, -1.05);
+    this.mapHit = this.addHit('map', 'Путевой лист и схема · M', sheets.geometry, 0, 0, 0, this.documents);
 
     for (const s of [-1, 1]) {
       const sp = new THREE.SpotLight('#fff1d6', 0, 90, 0.45, 0.55, 1);
@@ -264,6 +296,8 @@ export class Cabin {
     const fingers = (side: 'L' | 'R') => () => fingOf[side].copy(radial(side)).multiplyScalar(0.62).addScaledVector(away, 0.78).normalize();
     this.hands.setHome('L', home('L', new THREE.Vector3()), palm('L'), pose('L'), fingers('L'));
     this.hands.setHome('R', home('R', new THREE.Vector3()), palm('R'), pose('R'), fingers('R'));
+    this.gearContact.position.set(0, 0.075, -0.035);
+    this.hands.rigR.group.add(this.gearContact);
     this.smoker = new Smoker(this.group, this.hands, EYE, 0.4955);
     this.addHit('stub', 'Потушить · Y', new THREE.BoxGeometry(0.1, 0.05, 0.1), -0.13, 0.52, -1.715);
     this.addHit('smoke', 'Закурить · J', new THREE.BoxGeometry(0.12, 0.06, 0.12), -0.01, 0.52, -1.7);
@@ -279,9 +313,9 @@ export class Cabin {
     const toggle = (x: number) => () => v.set(x, DASH_CONTROLS.y, DASH_CONTROLS.z + .018);
     const SIDE = new THREE.Vector3(1, -0.15, -0.25), DOWNF = new THREE.Vector3(0, -1, -0.3);
     switch (id) {
-      case 'handbrake': t('R', 'grip', 0.55, () => this.tipOf(this.handbrake, 0.44, v), SIDE); break;
-      case '4wd': t('R', 'knob', 0.6, () => this.tipOf(this.lever4, 0.30, v), SIDE); break;
-      case 'low': t('R', 'knob', 0.6, () => this.tipOf(this.leverLow, 0.30, v), SIDE); break;
+      case 'handbrake': t('R', 'grip', 0.55, () => this.tipOf(this.handbrake, HANDBRAKE_GRIP_Y, v), SIDE); break;
+      case '4wd': t('R', 'knob', 0.6, () => this.tipOf(this.lever4, TRANSFER_LEVER_LENGTH, v), SIDE); break;
+      case 'low': t('R', 'knob', 0.6, () => this.tipOf(this.leverLow, TRANSFER_LEVER_LENGTH, v), SIDE); break;
       case 'wipers': t('R', 'point', 0.35, toggle(DASH_CONTROLS.wipers), DOWNF); break;
       case 'lights': t('R', 'point', 0.35, toggle(DASH_CONTROLS.lights), DOWNF); break;
       case 'vent': t('R', 'point', 0.35, toggle(DASH_CONTROLS.vent), DOWNF); break;
@@ -293,7 +327,7 @@ export class Cabin {
           t('R', 'pinch', 0.9, () => v.copy(DASH_CONTROLS.radio).add(new THREE.Vector3(0, 0, .015)), new THREE.Vector3(0, -0.5, -0.8), { carry: this.cassetteMesh, push: new THREE.Vector3(0, 0, -0.05) });
         } else t('R', 'point', 0.4, () => v.copy(DASH_CONTROLS.radio).add(new THREE.Vector3(0, 0, .015)), DOWNF);
         break;
-      case 'map': t('R', 'pinch', 0.8, () => v.set(0, 0.62, -1.05), new THREE.Vector3(0, -1, 0)); break;
+      case 'map': t('R', 'pinch', 0.8, () => v.copy(this.documents.position).add(DOCUMENT_CONTACT), new THREE.Vector3(0, -1, 0)); break;
       case 'start': t('L', 'pinch', opts.until ? 0.15 : 1.4, () => v.copy(DASH_CONTROLS.ignition).add(new THREE.Vector3(0, .012, .015)), new THREE.Vector3(0.5, -0.2, -0.8), { until: opts.until }); break;
     }
   }
@@ -342,33 +376,8 @@ export class Cabin {
       add('flat', boxGeo(0.44, 0.024, 0.006), s * 0.45, 1.2, windscreenZ(s*.45,1.2)+.203, 0.1, 0, 0, '#6e6e6a');
       add('flat', new THREE.CylinderGeometry(0.006, 0.006, 0.46, 5), s * 0.45, 1.214, windscreenZ(s*.45,1.214)+.035, 0, 0, Math.PI / 2, CHROME);
     }
-    // Continuous rounded engine cover: its nose descends below the fascia instead
-    // of covering the radio and switch rail with a vertical half-cylinder end cap.
-    const rings = [[-.43,.49],[-.52,.58],[-.80,.60],[-1.12,.60],[-1.30,.54],[-1.52,.29],[-1.73,.17]];
-    const vertices: number[] = [], indices: number[] = [];
-    for (const [z, top] of rings) {
-      const round = Math.min(.16,(top-FLOOR)*.65);
-      for (const [x,y] of [[-.29,FLOOR],[-.29,top-round],[-.26,top-round*.5],[-.18,top-round*.15],[0,top],[.18,top-round*.15],[.26,top-round*.5],[.29,top-round],[.29,FLOOR]]) vertices.push(x+.055,y,z);
-    }
-    const n=9;
-    for(let k=0;k<rings.length-1;k++)for(let j=0;j<n;j++){
-      const a=k*n+j, c=k*n+(j+1)%n, d=(k+1)*n+j, e=(k+1)*n+(j+1)%n;
-      indices.push(a,d,e,a,e,c);
-    }
-    for(let j=1;j<n-1;j++) { indices.push(0,j,j+1); const o=(rings.length-1)*n; indices.push(o,o+j+1,o+j); }
-    for(let i=0;i<indices.length;i+=3) [indices[i+1],indices[i+2]]=[indices[i+2],indices[i+1]];
-    const cover=new THREE.BufferGeometry();cover.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));cover.setIndex(indices);cover.computeVertexNormals();
-    const coverUV:number[]=[];for(let i=0;i<vertices.length;i+=3)coverUV.push(vertices[i]*2,vertices[i+2]*2);
-    cover.setAttribute('uv',new THREE.Float32BufferAttribute(coverUV,2));
-    add('seat',cover,0,0,0,0,0,0,'#a7aca5');
-    // Rear seam only; the sloping nose remains clear of floating trim and papers.
-    add('flat',boxGeo(.012,.005,.28),.055,.603,-.96,0,0,0,'#343a33');
-    for(const x of [-.235,.345])for(const z of [-1.12,-.92]) {
-      add('flat',boxGeo(.014,.04,.04),x,.36,z,0,0,0,'#343a33');
-      add('flat',boxGeo(.016,.012,.025),x,.38,z,0,0,0,CHROME);
-    }
-    addCabinDocuments(b);
-    // Thermos beside the passenger footwell, clear of the extended engine cover.
+    this.buildEngineCover(b);
+    // Thermos beside the passenger footwell.
     add('flat', new THREE.CylinderGeometry(0.045, 0.045, 0.27, 8), 0.79, FLOOR + 0.135, -1.18, 0, 0, 0, '#5a7a5a');
     add('flat', new THREE.CylinderGeometry(0.047, 0.047, 0.05, 8), 0.79, FLOOR + 0.285, -1.18, 0, 0, 0, '#9a9a98');
     // ---- steering column rising steeply out of the floor
@@ -383,6 +392,63 @@ export class Cabin {
       for (const z of [-1.15, 1.15]) {
         add('flat', new THREE.CylinderGeometry(0.4, 0.4, 0.22, 10), s * 0.82, -0.35, z, 0, 0, Math.PI / 2, '#1a1a1a');
         add('flat', new THREE.CylinderGeometry(0.17, 0.17, 0.23, 8), s * 0.82, -0.35, z, 0, 0, Math.PI / 2, '#5a6a5a');
+      }
+    }
+  }
+
+  private buildEngineCover(b: Bucket): void {
+    const deckHeight = LEVER_DECK_Y - FLOOR;
+    b.add('paint', cabinCushion(.58, .64, deckHeight + .008, .047, .012),
+      mat(COVER_X, LEVER_DECK_Y - (deckHeight + .008) / 2, -1.53, -Math.PI / 2), '#979a91');
+
+    // The front of the lid overlaps the tunnel, with extra roll on the driver's side.
+    const seam = [-1.045, .440, .274, .67];
+    const rings = [
+      [-.43, .425, .264], [-.50, .465, .285], [-.555, COVER_TOP, .29],
+      [-.90, COVER_TOP, .29], [-.95, COVER_TOP, .29, .70], [-.985, COVER_TOP, .29, .67],
+      seam, [-1.105, .405, .260, .67],
+      [-1.168, .315, .246], [-1.230, .232, .232],
+    ];
+    const sections = rings.map(([z, top, halfWidth, driverCrown = .76]) => {
+      const round = Math.min(.125, (top - FLOOR) * .65);
+      const driverDrop = .18 + (.76 - driverCrown) * 3;
+      return [
+        [-1, FLOOR], [-1, top - round], [-.95, top - round * .60], [-(1 + driverCrown) / 2, top - round * driverDrop],
+        [-driverCrown, top], [.76, top],
+        [.85, top - round * .18], [.95, top - round * .53], [1, top - round], [1, FLOOR],
+      ].map(([x, y]) => new THREE.Vector3(COVER_X + x * halfWidth, y, z));
+    });
+    const outlineSize = sections[0].length;
+    const points = sections.flat();
+    const indices: number[] = [];
+    for (let k = 0; k < sections.length - 1; k++) {
+      for (let j = 0; j < outlineSize; j++) {
+        const a = k * outlineSize + j, c = k * outlineSize + (j + 1) % outlineSize;
+        const d = a + outlineSize, e = c + outlineSize;
+        indices.push(a, e, d, a, c, e);
+      }
+    }
+    const front = points.length - outlineSize;
+    for (let j = 1; j < outlineSize - 1; j++) indices.push(0, j + 1, j, front, front + j, front + j + 1);
+    const cover = new THREE.BufferGeometry().setFromPoints(points);
+    cover.setIndex(indices);
+    cover.setAttribute('uv', new THREE.Float32BufferAttribute(points.flatMap(p => [p.x * 2, (p.z + p.y * .5) * 2]), 2));
+    cover.computeVertexNormals();
+    b.add('seat', cover, undefined, '#a7aca5');
+
+    const seamPoints = sections[rings.indexOf(seam)];
+    for (let i = 1; i < seamPoints.length - 2; i++) {
+      const a = seamPoints[i], end = seamPoints[i + 1];
+      const piping = new THREE.CylinderGeometry(.003, .003, a.distanceTo(end) + .002, 6);
+      piping.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), end.clone().sub(a).normalize()));
+      const center = a.clone().lerp(end, .5);
+      b.add('flat', piping, mat(center.x, center.y, center.z), '#424741');
+    }
+    for (const side of [-1, 1]) {
+      const x = COVER_X + side * .29;
+      for (const z of [-.964, -.65]) {
+        b.add('flat', boxGeo(.012, .037, .033), mat(x, .318, z), '#343a33');
+        b.add('flat', boxGeo(.010, .012, .026), mat(x + side * .009, .33, z), '#b8b8b2');
       }
     }
   }
@@ -538,6 +604,10 @@ export class Cabin {
     add('sack', new THREE.SphereGeometry(0.28, 7, 5), 0.06, 0.3, 0.30, 0, 0.4, 0);
   }
 
+  setDocumentsVisible(visible: boolean): void {
+    this.documents.visible = this.mapHit.visible = visible;
+  }
+
   private addHit(id: HotspotId, label: string, g: THREE.BufferGeometry, x: number, y: number, z: number, parent: THREE.Object3D = this.group): THREE.Mesh {
     const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ visible: false }));
     m.position.set(x, y, z);
@@ -594,35 +664,54 @@ export class Cabin {
     this.addHit('horn', 'Клаксон · H', new THREE.CylinderGeometry(0.08, 0.08, 0.08, 8), 0, 0, 0, tilt).rotation.x = Math.PI / 2;
   }
 
-  private lever(g: THREE.Group, x: number, z: number, len: number, knob: string): void {
-    g.position.set(x, FLOOR, z);
-    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.013, len, 5), M('#1c1c1c'));
+  private lever(b: Bucket, g: THREE.Group, x: number, z: number, len: number, knob: string, shaft: number, boot: number): THREE.Mesh {
+    g.position.set(x, LEVER_DECK_Y + LEVER_PIVOT_RISE, z);
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(shaft, shaft + .001, len, 6), M('#797c73'));
     rod.position.y = len / 2;
     const k = new THREE.Mesh(new THREE.SphereGeometry(0.026, 7, 5), M(knob));
     k.position.y = len;
-    const boot = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.08, 7), M('#262626'));
-    boot.position.y = 0.04;
-    g.add(rod, k, boot);
+    g.add(rod, k);
     this.group.add(g);
+
+    // Keep the plate and bellows seated while the shaft pivots within the cuff.
+    b.add('flat', new THREE.CylinderGeometry(boot + .008, boot + .008, .008, 10),
+      mat(x, LEVER_DECK_Y + .003, z), '#666b60');
+    const rubber = [
+      [1, .004], [1, .011], [.80, .016], [.87, .022], [.67, .028],
+      [.73, .034], [.56, .04], [.61, .046], [.59, .054], [0, .054],
+    ].map(([r, y]) => new THREE.Vector2(r * boot, y));
+    b.add('flat', new THREE.LatheGeometry(rubber, 10), mat(x, LEVER_DECK_Y, z), '#282b28');
+    for (const side of [-1, 1]) {
+      b.add('flat', new THREE.CylinderGeometry(.0035, .0035, .003, 6),
+        mat(x + side * (boot + .004), LEVER_DECK_Y + .008, z), '#a6a99b');
+    }
+    return k;
   }
 
   private buildLevers(): void {
-    // long cranked gear lever and the two transfer-case levers rising out of the floor
-    this.lever(this.gearLever, -0.13, -1.4, 0.66, '#151515');
-    this.lever(this.lever4, .20, -1.56, .30, '#25251f');
-    this.lever4.position.y=.235;
-    this.lever(this.leverLow, .30, -1.50, .30, '#151515');
-    this.leverLow.position.y=.235;
-    this.addHit('4wd', 'Передний мост · Z', new THREE.BoxGeometry(.065, .075, .065), 0, .30, 0, this.lever4);
-    this.addHit('low', 'Понижающая передача · X', new THREE.BoxGeometry(.065, .075, .065), 0, .30, 0, this.leverLow);
-    this.handbrake.position.set(-0.2, FLOOR, -1.58);
-    const rod = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.42, 0.03), M('#2a2a2a'));
-    rod.position.y = 0.21;
-    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.1, 6), M('#151515'));
-    grip.position.y = 0.44;
+    const mounts = new Bucket();
+    this.gearKnob = this.lever(mounts, this.gearLever, .007, -1.48, GEAR_LEVER_LENGTH, '#151515', .0055, .043);
+    this.gearLever.rotation.set(GEAR_NEUTRAL + GEAR_GATE[1][0], 0, GEAR_GATE[1][1]);
+    this.lever(mounts, this.lever4, .177, -1.58, TRANSFER_LEVER_LENGTH, '#25251f', .007, .034);
+    this.lever(mounts, this.leverLow, .280, -1.51, TRANSFER_LEVER_LENGTH, '#151515', .007, .034);
+    this.addHit('4wd', 'Передний мост · Z', new THREE.BoxGeometry(.065, .075, .065), 0, TRANSFER_LEVER_LENGTH, 0, this.lever4);
+    this.addHit('low', 'Понижающая передача · X', new THREE.BoxGeometry(.065, .075, .065), 0, TRANSFER_LEVER_LENGTH, 0, this.leverLow);
+
+    const brakeX = -.275, brakeZ = -1.58, pivotY = FLOOR + .025;
+    mounts.add('flat', boxGeo(.058, .008, .071), mat(brakeX, FLOOR + .003, brakeZ), '#60645b');
+    for (const side of [-1, 1]) {
+      mounts.add('flat', boxGeo(.009, .034, .047), mat(brakeX + side * .018, FLOOR + .022, brakeZ), '#41453e');
+    }
+    mounts.add('flat', new THREE.CylinderGeometry(.007, .007, .051, 8),
+      mat(brakeX, pivotY, brakeZ, 0, 0, Math.PI / 2), '#73776c');
+    this.handbrake.position.set(brakeX, pivotY, brakeZ);
+    const rod = new THREE.Mesh(boxGeo(.019, HANDBRAKE_GRIP_Y, .024), M('#2a2a2a'));
+    rod.position.y = HANDBRAKE_GRIP_Y / 2;
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(.020, .020, .085, 6), M('#151515'));
+    grip.position.y = HANDBRAKE_GRIP_Y;
     this.handbrake.add(rod, grip);
-    this.group.add(this.handbrake);
-    this.addHit('handbrake', 'Ручник · Пробел', new THREE.BoxGeometry(0.055, 0.08, 0.055), 0, 0.44, 0, this.handbrake);
+    this.group.add(this.handbrake, mounts.build({ flat: new THREE.MeshLambertMaterial({ vertexColors: true }) }, 'lever-mounts'));
+    this.addHit('handbrake', 'Ручник · Пробел', new THREE.BoxGeometry(.055, .09, .055), 0, HANDBRAKE_GRIP_Y, 0, this.handbrake);
   }
 
   private toggle(x: number, id: HotspotId, label: string): THREE.Object3D {
@@ -704,22 +793,30 @@ export class Cabin {
 
   private buildMirrors(): void {
     const flip = (rt: THREE.WebGLRenderTarget) => { rt.texture.repeat.set(-1, 1); rt.texture.offset.set(1, 0); return rt.texture; };
-    // Rounded rectangular steel-backed mirrors, as in the primary cabin photo
-    for (const s of [-1, 1]) {
-      const rt = new THREE.WebGLRenderTarget(56, 64, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
-      const ry = s < 0 ? 0.25 : -0.35;
+    const halfWidth = .074, halfHeight = .092;
+    const mirrorGeometry = new THREE.ShapeGeometry(cabinOutline(-halfWidth, -halfHeight, halfWidth, halfHeight, .012));
+    // ShapeGeometry faces local +Z and writes UVs in metres. Fit the full render to the glass.
+    const uv = mirrorGeometry.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, .5 + uv.getX(i) / (2 * halfWidth), .5 + uv.getY(i) / (2 * halfHeight));
+    }
+    for (const [x, y, z] of SIDE_MIRRORS) {
+      const rt = new THREE.WebGLRenderTarget(52, 64, { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
+      const pos = new THREE.Vector3(x, y, z);
+      // Aim just outside the flank and below the horizon, with the hull at the inner edge.
+      const rearward = new THREE.Vector3(Math.sign(x) * .135, -.08, 1).normalize();
+      const normal = EYE.clone().sub(pos).normalize().add(rearward).normalize();
       const head = new THREE.Group();
-      head.position.set(s * 1.2, 0.84, -1.885);
-      head.rotation.y = ry;
+      head.position.copy(pos);
+      head.lookAt(pos.clone().add(normal));
       const shell = new THREE.Mesh(cabinCushion(.17,.21,.035,.018,.004), M('#20241f'));
-      const glass = new THREE.Mesh(new THREE.ShapeGeometry(cabinOutline(-.074,-.092,.074,.092,.012)), new THREE.MeshBasicMaterial({ map: flip(rt), color: '#c8d0d4', fog: false }));
-      glass.position.z = 0.019;
+      shell.position.z = -.019;
+      const glass = new THREE.Mesh(mirrorGeometry, new THREE.MeshBasicMaterial({ map: flip(rt), color: '#c8d0d4', fog: false }));
       head.add(shell, glass);
       this.group.add(head);
-      head.updateMatrix();
-      const pos = new THREE.Vector3(0, 0, 0.019).applyMatrix4(head.matrix);
-      const cam = new THREE.PerspectiveCamera(26, .148/.184, 0.3, 260);
-      this.mirrors.push({ glass, cam, rt, pos, normal: new THREE.Vector3(Math.sin(ry), 0, Math.cos(ry)) });
+      // Keep the world horizon rings in the reflected view.
+      const cam = new THREE.PerspectiveCamera(30, halfWidth / halfHeight, 0.3, 620);
+      this.mirrors.push({ glass, cam, rt, pos, normal });
     }
     // interior mirror on a stalk from the header, angled so the driver sees straight back through the cargo bay
     const pos = new THREE.Vector3(0, 0.99, windscreenZ(0,.99)+.11);
@@ -737,7 +834,11 @@ export class Cabin {
     const stalk = new THREE.Mesh(new THREE.CylinderGeometry(.007,.007,mount.distanceTo(neck),6),M('#1c1c1c'));
     stalk.position.copy(mount).add(neck).multiplyScalar(.5);
     stalk.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),mount.clone().sub(neck).normalize());
-    this.group.add(housing, stalk);
+    this.award.position.set(0, -.03, 0).applyQuaternion(housing.quaternion).add(housing.position);
+    this.fresh.position.set(.077, -.027, 0).applyQuaternion(housing.quaternion).add(housing.position);
+    const eyelet = new THREE.Mesh(new THREE.TorusGeometry(.004, .0015, 4, 8), M('#454a3d'));
+    eyelet.position.copy(this.award.position);
+    this.group.add(housing, stalk, eyelet, this.award);
     this.mirrors.push({ glass, cam: new THREE.PerspectiveCamera(22, 0.152 / 0.047, 0.05, 160), rt, pos, normal });
   }
 
@@ -748,19 +849,19 @@ export class Cabin {
     g.beginPath(); g.moveTo(8, 0); g.lineTo(14, 8); g.lineTo(11, 8); g.lineTo(15, 15); g.lineTo(11, 15); g.lineTo(13, 21); g.lineTo(3, 21); g.lineTo(5, 15); g.lineTo(1, 15); g.lineTo(5, 8); g.lineTo(2, 8); g.closePath(); g.fill();
     g.fillStyle = '#e8e0c0'; g.fillRect(7, 21, 2, 3);
     const tex = toTex(c, { repeat: false, mip: false });
-    this.fresh.position.set(0, .965, windscreenZ(0,.99)+.126);
     const str = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.1, 0.003), M('#d8d0b8'));
     str.position.y = -0.05;
     const card = new THREE.Mesh(new THREE.PlaneGeometry(0.05, 0.075), new THREE.MeshLambertMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide }));
     card.position.y = -0.135;
     this.fresh.add(str, card);
+    this.mergeRigid(this.fresh, 'hanging-trinkets');
     this.group.add(this.fresh);
   }
 
   toggleWipers(): void { this.wipersOn = !this.wipersOn; }
   toggleVent(): void { this.ventOn = !this.ventOn; }
 
-  /** Period keepsakes: pennant, prayer beads, TO coupon, a postal card in the windscreen. */
+  /** Period keepsakes: pennant, TO coupon, a postal card in the windscreen. */
   private buildTrinkets(): void {
     const canvasTex = (w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) => {
       const c = makeCanvas(w, h);
@@ -768,7 +869,7 @@ export class Cabin {
       draw(g);
       return toTex(c, { repeat: false, mip: false });
     };
-    // red velvet pennant with gold fringe and tassel, hung from the windscreen header
+    // red velvet pennant with gold fringe and tassel, hung from the interior mirror
     const pen = canvasTex(40, 56, (g) => {
       g.fillStyle = '#a81e1a';
       g.beginPath(); g.moveTo(2, 0); g.lineTo(38, 0); g.lineTo(38, 38); g.lineTo(20, 52); g.lineTo(2, 38); g.closePath(); g.fill();
@@ -780,40 +881,22 @@ export class Cabin {
       g.fillText('ЛУЧШЕМУ', 20, 31); g.fillText('ВОДИТЕЛЮ', 20, 38);
     });
     const pennant = new THREE.Mesh(new THREE.PlaneGeometry(0.09, 0.126), new THREE.MeshLambertMaterial({ map: pen, alphaTest: 0.5, side: THREE.DoubleSide }));
-    const award=new THREE.Group();
-    award.name='driver-award';
-    // A visible suction mount just below the top seal, left of the mirror.
-    // The cloth hangs vertically into the cab; it is not buried in the header.
-    award.position.set(-.29,1.098,windscreenZ(-.29,1.098)+.018);
-    pennant.name='driver-award-cloth';
-    pennant.position.set(0,-.099,.005);
-    const cordBucket=new Bucket();
-    for(const x of [-.043,.043]) {
-      const end=new THREE.Vector3(x,-.036,.005),mid=end.clone().multiplyScalar(.5);
-      const geo=new THREE.CylinderGeometry(.0015,.0015,end.length(),4);
-      geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),end.clone().normalize()));
-      cordBucket.add('cord',geo,mat(mid.x,mid.y,mid.z));
+    this.award.name = 'driver-award';
+    const hanger = new THREE.Group();
+    const towardDriver = EYE.clone().sub(this.award.position);
+    hanger.rotation.y = Math.atan2(towardDriver.x, towardDriver.z);
+    const cordDrop = .022;
+    pennant.name = 'driver-award-cloth';
+    pennant.position.set(0, -cordDrop - .063, .005);
+    const cordBucket = new Bucket();
+    for (const x of [-.041, .041]) {
+      const end = new THREE.Vector3(x, -cordDrop, .005);
+      const geo = new THREE.CylinderGeometry(.0015, .0015, end.length(), 4);
+      geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), end.clone().normalize()));
+      cordBucket.add('cord', geo, mat(end.x / 2, end.y / 2, end.z / 2));
     }
-    const hook=new THREE.Mesh(new THREE.CircleGeometry(.009,10),M('#454a3d'));
-    hook.rotation.x=WINDSCREEN.angle;
-    award.add(pennant,hook,cordBucket.build({cord:M('#c7a452')},'award-cord'));
-    this.group.add(award);
-
-    // amber prayer beads with a little cross, swinging with the freshener
-    const bead = new THREE.SphereGeometry(0.0065, 5, 4);
-    const amber = M('#b06a22');
-    for (let i = 0; i < 17; i++) {
-      const t = i / 16;
-      const b = new THREE.Mesh(bead, amber);
-      b.position.set(-0.026 + Math.sin(t * Math.PI * 2) * 0.012 - t * 0.004, -Math.sin(t * Math.PI) * 0.11, 0.004);
-      this.fresh.add(b);
-    }
-    const crossV = new THREE.Mesh(new THREE.BoxGeometry(0.005, 0.026, 0.003), M('#c8a848'));
-    crossV.position.set(-0.03, -0.128, 0.004);
-    const crossH = new THREE.Mesh(new THREE.BoxGeometry(0.016, 0.004, 0.003), M('#c8a848'));
-    crossH.position.set(-0.03, -0.122, 0.004);
-    this.fresh.add(crossV, crossH);
-    this.mergeRigid(this.fresh, 'hanging-trinkets');
+    hanger.add(pennant, cordBucket.build({ cord: M('#c7a452') }, 'award-cord'));
+    this.award.add(hanger);
 
     // TO coupon stuck inside the glass, lower corner of the right pane
     const to = canvasTex(32, 32, (g) => {
@@ -881,24 +964,22 @@ export class Cabin {
     for (const s of this.spots) s.intensity = this.lightsOn ? 70 : 0;
 
     // levers
-    const gpos: Record<number, [number, number]> = { [-1]: [0.14, -0.16], 0: [0, 0], 1: [-0.14, -0.16], 2: [-0.14, 0.16], 3: [0, -0.16], 4: [0, 0.16] };
-    const gp = gpos[v.gear] ?? [0, 0];
-    this.gearLever.rotation.x = damp(this.gearLever.rotation.x, 0.42 + gp[1], 14, dt);
-    this.gearLever.rotation.z = damp(this.gearLever.rotation.z, -gp[0], 14, dt);
     this.lever4.rotation.x = damp(this.lever4.rotation.x, v.fourWD ? -0.2 : 0.3, 12, dt);
     this.leverLow.rotation.x = damp(this.leverLow.rotation.x, v.low ? -0.2 : 0.3, 12, dt);
-    this.handbrake.rotation.x = damp(this.handbrake.rotation.x, v.handbrake ? 0.2 : 0.95, 12, dt);
+    // Limit the release travel so the handle clears the steering rim.
+    this.handbrake.rotation.x = damp(this.handbrake.rotation.x, v.handbrake ? 0.2 : 0.68, 12, dt);
     this.toggles.wipers.rotation.x = this.wipersOn ? -0.5 : 0.5;
     this.toggles.lights.rotation.x = this.lightsOn ? -0.5 : 0.5;
     this.toggles.vent.rotation.x = this.ventOn ? -0.5 : 0.5;
 
-    // freshener pendulum
+    // mirror hangers sway with the van
     const fs = this.freshState;
     fs.vx += (-60 * fs.ax - 1.2 * fs.vx + v.accelLong * 2.2) * dt;
     fs.vz += (-60 * fs.az - 1.2 * fs.vz - v.accelLat * 2.2) * dt;
     fs.ax = clamp(fs.ax + fs.vx * dt, -0.8, 0.8);
     fs.az = clamp(fs.az + fs.vz * dt, -0.8, 0.8);
     this.fresh.rotation.set(fs.ax - v.pitch, 0, fs.az + v.roll);
+    this.award.rotation.copy(this.fresh.rotation);
 
     this.updateWipers(dt);
     this.updateRain(dt, v, rain);
@@ -910,14 +991,7 @@ export class Cabin {
     const goal = v.engine === 'cranking' ? -0.9 : v.engine === 'running' ? -0.35 : -0.9 * this.keyTurn;
     this.key.rotation.z = damp(this.key.rotation.z, goal, 12, dt);
     this.wheel.updateMatrix();
-    // a gear change takes the right hand off the wheel onto the lever
-    if (v.gear !== this.lastGear) {
-      this.lastGear = v.gear;
-      if (v.engine === 'running' && v.gear !== 0) {
-        const p = new THREE.Vector3();
-        this.hands.reach({ hand: 'R', pose: 'knob', hold: 0.5, target: () => this.tipOf(this.gearLever, 0.66, p), palm: new THREE.Vector3(1, -0.2, -0.3).normalize() });
-      }
-    }
+    this.updateGearLever(dt, v.gear);
     this.regrip(dt);
     this.windowWinder.update(dt, this.hands);
     const windowHit = this.hotspots.find(h => h.id === 'window');
@@ -930,6 +1004,45 @@ export class Cabin {
     this.smoker.windowOpening = this.windowOpening;
     this.smoker.ventilation = this.ventOn ? 1 : 0;
     this.smoker.update(dt);
+  }
+
+  private updateGearLever(dt: number, gear: number): void {
+    if (this.gearTask !== this.hands.taskOf('R')) this.gearTask = null;
+    const changed = gear !== this.lastGear;
+    this.lastGear = gear;
+    if (changed && !this.hands.busy('R')) {
+      const point = new THREE.Vector3();
+      this.gearGripTime = -1;
+      this.gearTask = {
+        hand: 'R', approachPose: 'open', pose: 'knob', hold: 0.2, follow: true,
+        target: () => {
+          this.gearLever.updateMatrix();
+          return point.copy(this.gearKnob.position).applyMatrix4(this.gearLever.matrix);
+        },
+        palm: new THREE.Vector3(0.28, -1, -0.16).normalize(), elbowPole: GEAR_ELBOW, contact: this.gearContact,
+        onArrive: () => { this.gearGripTime = 0; },
+        until: () => {
+          const [fore, cross] = GEAR_GATE[this.lastGear] ?? GEAR_GATE[0];
+          return this.gearLever.rotation.x !== GEAR_NEUTRAL + fore || this.gearLever.rotation.z !== cross;
+        },
+      };
+      this.hands.reach(this.gearTask);
+    }
+    if (this.gearTask) {
+      if (this.gearGripTime < 0) return;
+      this.gearGripTime += dt;
+      if (this.gearGripTime < GEAR_GRASP_TIME) return;
+    }
+
+    // Track the latest selection, including neutral and shifts made with the engine off.
+    // While changing lanes, pass through the neutral gate before entering the slot.
+    const [fore, cross] = GEAR_GATE[gear] ?? GEAR_GATE[0];
+    const lever = this.gearLever.rotation;
+    const step = 2.8 * dt;
+    const move = (current: number, target: number) => Math.abs(target - current) <= step ? target : current + Math.sign(target - current) * step;
+    if (lever.z === cross) lever.x = move(lever.x, GEAR_NEUTRAL + fore);
+    else if (lever.x === GEAR_NEUTRAL) lever.z = move(lever.z, cross);
+    else lever.x = move(lever.x, GEAR_NEUTRAL);
   }
 
   /**

@@ -6,7 +6,7 @@ import { Human, type Body, type Outfit } from '../world/People';
 const SEAT_HIPS_Y = 0.465;
 /** Stooping forward onto the stick, radians (~26°): an old man on the front of the seat, his cap clear of the low cab roof, his face where the driver's glance to the right finds it. */
 const LEAN = 0.45;
-const X = new THREE.Vector3(1, 0, 0);
+const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0);
 /** The cab's roof lining, cabin space (Cabin: the roof panel's underside), and the room to leave under it for the cap. */
 const ROOF_Y = 1.22, HEADROOM = 0.03;
 /** How far he sinks into the seat cushion below the nominal hip point. */
@@ -34,7 +34,7 @@ export class Passenger {
     h.seat(SEAT_HIPS_Y);
     h.tick(0.01);
     // the top of his cap in the seated, leaning pose, against his pelvis
-    h.spin('Torso', X, this.lean);
+    if (this.lean !== 0) h.spin('Torso', X, this.lean);
     h.group.updateMatrixWorld(true);
     const hp = h.at('Hips');
     const top = Passenger.top(h);
@@ -71,19 +71,49 @@ export class Passenger {
   }
 
   get visible(): boolean { return this.human.group.visible; }
-  set visible(on: boolean) { this.human.group.visible = on; }
+  set visible(on: boolean) {
+    const h = this.human;
+    if (h.body === 'rashit' && on !== this.visible) {
+      this.talkT = this.yaw = 0;
+      h.rewindClip();
+      h.tick(0);
+      this.fitRashitBoots();
+    }
+    h.group.visible = on;
+  }
 
   /** He is saying something: a look at the driver for a few seconds. */
   speak(seconds = 3.5): void { this.talkT = seconds; }
+
+  private fitRashitBoots(): void {
+    const h = this.human;
+    // Bring the shins into the footwell, then restore the authored sole pitch.
+    const bend = 0.70;
+    for (const side of ['L', 'R']) {
+      h.spin(`LowerLeg${side}`, X, -bend);
+      h.spin(`Foot${side}`, X, bend);
+    }
+    // Tuck his right boot just inside the thermos, keeping its toe pointed forward.
+    const tuck = 0.24;
+    h.spin('LowerLegR', Y, tuck);
+    h.spin('FootR', Y, -tuck);
+  }
 
   update(dt: number): void {
     if (!this.visible) return;
     this.t += dt;
     this.talkT = Math.max(0, this.talkT - dt);
+    const h = this.human;
+    if (h.body === 'rashit') {
+      h.tick(dt);
+      this.fitRashitBoots();
+      this.yaw = damp(this.yaw, this.talkT > 0 ? 0.45 : 0, 4, dt);
+      if (this.yaw > 0.001) h.spin('Head', Y, this.yaw);
+      return;
+    }
     // to the driver (on his left, +X of the figure) while talking; otherwise the road, glancing about
     const want = this.talkT > 0 ? 0.75 + Math.sin(this.t * 1.7) * 0.05 : Math.sin(this.t * 0.23) * 0.18;
     this.yaw = damp(this.yaw, want, 4, dt);
-    const h = this.human;
     h.tick(dt);
     h.spin('Torso', X, this.lean);
     h.look(this.yaw, this.talkT > 0 ? -0.04 + Math.sin(this.t * 3.1) * 0.03 : 0.02);

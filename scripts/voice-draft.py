@@ -34,7 +34,8 @@ CAST = {
     'nina': ('kseniya', 'low', 'slow'),          # old, sing-song
     'rashit': ('eugene', 'x-low', 'slow'),       # the beekeeper: soft, wise
     'farida': ('baya', 'high', 'medium'),        # the Kainly nurse: warm
-    'brityi': ('eugene', 'low', 'medium'),
+    'mars': ('eugene', 'low', 'medium'),
+    'snickers': ('eugene', 'medium', 'medium'),
     'stepanych': ('aidar', 'x-low', 'slow'),
     'fedor': ('eugene', 'x-low', 'medium'),      # the forester: few words, low
     'shura': ('baya', 'low', 'fast'),            # gossip

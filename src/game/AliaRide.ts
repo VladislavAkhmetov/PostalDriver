@@ -3,6 +3,7 @@ import type { World } from '../world/World';
 import type { Person } from '../world/People';
 import type { Vehicle } from '../vehicle/Vehicle';
 import { makeAlia } from '../world/Alia';
+import { TOWN, townPlace } from '../world/TownLayout';
 import { ALIA, aliaScene, aliaShift, completeAlia, readAlia, type AliaShift, type AliaState } from './AliaStory';
 
 export interface AliaHooks {
@@ -23,7 +24,8 @@ export function aliaPlaces(world: World, ground: Ground) {
     const f = road.frame(s), lat = side * (road.zoneAt(s).width / 2 + 2.5);
     return {x:f.x+f.rx*lat,z:f.z+f.rz*lat,rot:Math.atan2(-f.rx*side,-f.rz*side)};
   };
-  return {home:roadPoint(ground.homeRoad,home.s,home.side),town:roadPoint(ground.main,118,1),post:world.postDoor};
+  const { aliaS, aliaLat } = TOWN.bus;
+  return {home:roadPoint(ground.homeRoad,home.s,home.side),town:townPlace(ground.main,aliaS,aliaLat),post:world.postDoor};
 }
 
 /** One optional commute. No mission time, reward, penalty or main-route passenger. */
@@ -97,7 +99,8 @@ export class AliaRide {
     if(speed>5)this.chat-=dt;
     if(this.chat<=0&&!this.said){this.said=true;h.say(ALIA,this.scene.chatter);}
     const to=this.shift==='morning'?this.places.post:this.places.home;
-    this.still=Math.hypot(v.x-to.x,v.z-to.z)<20&&speed<2&&v.handbrake?this.still+dt:0;
+    const arrivalRadius = this.shift === 'morning' ? TOWN.post.arrivalRadius : 20;
+    this.still=Math.hypot(v.x-to.x,v.z-to.z)<arrivalRadius&&speed<2&&v.handbrake?this.still+dt:0;
     if(this.still<.6)return;
     this.state='arrival';
     // Even a very short/fast trip keeps its biographical beat at the stop.
@@ -106,7 +109,11 @@ export class AliaRide {
       if(this.state!=='arrival'||!this.scene.answers[i])return;
       h.complete(completeAlia(this.before,this.day,this.shift,i));
       h.seat(false);h.say(ALIA,this.scene.answers[i].reply);
-      if(this.person){this.person.group.position.set(to.x,this.ground.height(to.x,to.z),to.z);this.person.group.visible=true;this.person.wave=3;}
+      if(this.person){
+        this.person.group.position.set(to.x,this.ground.height(to.x,to.z),to.z);
+        this.person.group.rotation.y=Math.atan2(v.x-to.x,v.z-to.z);
+        this.person.group.visible=true;this.person.wave=3;
+      }
       this.state='leaving';this.leave=6;
     });
   }

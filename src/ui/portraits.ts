@@ -8,8 +8,9 @@ const FILES = import.meta.glob('../assets/portraits/*.{jpg,jpeg,png,webp}', { ea
 
 const WHO: [RegExp, string][] = [
   [/^Алия/, 'alia'],
-  [/Муха|Малой/, 'muha'], [/Картатай|Урал-агай/, 'kartatay'], [/Зинаида/, 'zinaida'], [/Гульнара|^Әсәй/, 'esay'], [/Өләсәй/, 'olesey'],
-  [/Кузьмин/, 'kuzmin'], [/^Марс/, 'mars'], [/^Сникерс/, 'snickers'], [/Пацан/, 'kid'], [/Серый/, 'seryi'],
+  [/^(?:Женька(?: Малой| Муха)?|Малой)(?:$|,)/, 'muha'], [/Картатай|Урал-агай/, 'kartatay'], [/Зинаида/, 'zinaida'], [/Гульнара|^Әсәй/, 'esay'], [/Өләсәй/, 'olesey'],
+  [/Кузьмин/, 'kuzmin'], [/^Марс(?:ель)?(?:$|,)/, 'mars'], [/^Сникерс(?:$|,)/, 'snickers'],
+  [/Пацан/, 'kid'], [/^Серый(?:$|,)/, 'seryi'],
   [/Нина Петровна/, 'nina'], [/Валентина/, 'valentina'], [/Степанович/, 'stepanych'], [/Галина Ивановна/, 'galina'],
   [/Фёдор/, 'fedor'], [/Рашит/, 'rashit'], [/Фарида/, 'farida'], [/Михалыч/, 'mikhalych'],
   [/Баба Шура/, 'shura'], [/[Дд]ед Митяй/, 'mityai'], [/Оля/, 'olya'], [/Петрович/, 'petrovich'], [/Тамара/, 'tamara'], [/Колька/, 'kolka'],
@@ -22,11 +23,12 @@ const FACELESS = /Радио|Под сиденьем|Колесо|Мегафон
 
 export interface Face { id: string; url: string | null; initials: string }
 
+export const portraitId = (speaker: string): string => WHO.find(([re]) => re.test(speaker))?.[1] ?? '';
+
 /** The portrait for a speaker, or null for voices without a face. */
 export function faceFor(speaker: string): Face | null {
   if (FACELESS.test(speaker)) return null;
-  const hit = WHO.find(([re]) => re.test(speaker));
-  const id = hit ? hit[1] : '';
+  const id = portraitId(speaker);
   let url: string | null = null;
   if (id) for (const ext of ['webp', 'jpg', 'jpeg', 'png']) { url = FILES[`../assets/portraits/${id}.${ext}`] ?? null; if (url) break; }
   const name = speaker.split(',')[0].replace(/^(Сержант|Дед|Баба)\s+/, '');

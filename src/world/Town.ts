@@ -19,6 +19,20 @@ export function localAt(p: Place, lx: number, lz: number, ground: (x: number, z:
   return { x, y: ground(x, z), z, rot: p.rot + turn };
 }
 
+export function districtHospital(b: Bucket, p: Place, doorX: number, sign: string, cols: Collider[]): void {
+  b.add('plaster', boxGeo(18, 7.4, 11, 2), T(p, 0, 3.5, 0), '#ebe7de');
+  b.add('flat', boxGeo(18.6, 0.35, 11.6), T(p, 0, 7.3, 0), '#6a6a66');
+  for (const y of [1.6, 4.9]) {
+    for (const x of [-7, -4.2, -1.4, 4.2, 7]) b.add('bigWinLit', planeGeo(1.3, 1.4), T(p, x, y, 5.53));
+  }
+  b.add('flat', boxGeo(2.2, 2.4, 0.08), T(p, doorX, 1.2, 5.54), '#5a6a74');
+  b.add('bigWinLit', planeGeo(1.7, 0.64), T(p, doorX, 1.65, 5.59));
+  b.add('concrete', boxGeo(3.4, 0.17, 1.8), T(p, doorX, 2.75, 6.25), '#b8b4aa');
+  b.add('lamp', boxGeo(0.45, 0.12, 0.24), T(p, doorX, 2.61, 6.42));
+  b.add(sign, planeGeo(5.4, 0.73), T(p, doorX, 3.35, 5.6));
+  cols.push(boxCollider(p, 0, 0, 18, 11));
+}
+
 const PASTEL = ['#9fb6c8', '#a8c094', '#d6c48e', '#c8a090', '#b8b4ac', '#86a0b8'];
 const WASH = ['#f0ece4', '#e8d8a8', '#9ab8d8', '#d88a7a', '#8ab08a', '#e8e4f0', '#c84a3a', '#4a6a9a'];
 
@@ -88,19 +102,39 @@ export function carpetRack(b: Bucket, p: Place, carpet: string, cols: Collider[]
   cols.push(boxCollider(p, 0, 0, 3.4, 0.2));
 }
 
-/** T-posts and lines across the yard, sheets out. */
-export function clothesLines(b: Bucket, p: Place, r: RNG, cols: Collider[]): void {
-  for (const x of [-3.5, 3.5]) {
+export const CLOTHES_LINE_HALF_SPAN = 3.5;
+
+export function clothesLineHeight(x: number): number {
+  return 2.02 - 0.19 * (1 - (x / CLOTHES_LINE_HALF_SPAN) ** 2);
+}
+
+/** T-posts and lines across the yard. A live load supplies its own fabric. */
+export function clothesLines(b: Bucket, p: Place, r: RNG, cols: Collider[], live = false): void {
+  const half = CLOTHES_LINE_HALF_SPAN;
+  for (const x of [-half, half]) {
     b.add('flat', new THREE.CylinderGeometry(0.05, 0.05, 2.1, 5), T(p, x, 1.05, 0), '#6a6a62');
     b.add('flat', boxGeo(0.06, 0.06, 1.4), T(p, x, 2.05, 0), '#6a6a62');
     cols.push({ ...boxCollider(p, x, 0, 0.2, 0.2), box: false, r: 0.15 });
   }
   for (const z of [-0.6, 0, 0.6]) {
-    b.add('flat', boxGeo(7, 0.015, 0.015), T(p, 0, 2.02, z), '#3a3a38');
+    if (live) {
+      const segments = 12;
+      for (let i = 0; i < segments; i++) {
+        const x0 = -half + 2 * half * i / segments, x1 = -half + 2 * half * (i + 1) / segments;
+        const y0 = clothesLineHeight(x0), y1 = clothesLineHeight(x1);
+        const angle = Math.atan2(y1 - y0, x1 - x0);
+        b.add('flat', boxGeo(Math.hypot(x1 - x0, y1 - y0) + 0.013, 0.018, 0.018),
+          T(p, (x0 + x1) / 2, (y0 + y1) / 2, z, 0, 0, angle), '#3a3a38');
+      }
+    } else {
+      b.add('flat', boxGeo(2 * half, 0.015, 0.015), T(p, 0, 2.02, z), '#3a3a38');
+    }
+    // Roll the original load at both sites so replacing its meshes keeps the town RNG in step.
     for (let x = -3.1; x < 2.8; x += rand(r, 0.9, 1.6)) {
       const w = rand(r, 0.7, 1.4), h = rand(r, 0.6, 1.1);
       if (x + w > 3.2) break;
-      b.add('flat', boxGeo(w, h, 0.02), T(p, x + w / 2, 2.0 - h / 2, z), r() < 0.6 ? '#f2efe8' : pick(r, WASH));
+      const tint = r() < 0.6 ? '#f2efe8' : pick(r, WASH);
+      if (!live) b.add('flat', boxGeo(w, h, 0.02), T(p, x + w / 2, 2.0 - h / 2, z), tint);
     }
   }
 }
@@ -321,16 +355,6 @@ export function milkStand(b: Bucket, p: Place, r: RNG, cols: Collider[]): void {
   cols.push(boxCollider(p, 0, 0, 2.1, 1.5));
 }
 
-/** A hen about the gate, brown or white or speckled, pecking now and then. */
-export function hen(b: Bucket, p: Place, r: RNG): void {
-  const c = pick(r, ['#8a5a32', '#f0ece2', '#6a4a32', '#b8885a', '#3a3230']);
-  const peck = r() < 0.4;
-  b.add('flat', new THREE.SphereGeometry(0.15, 5, 4), T(p, 0, 0.22, 0, 0, 0, 0, 0.85, 0.9, 1.25), c);
-  b.add('flat', new THREE.SphereGeometry(0.07, 5, 3), T(p, 0, peck ? 0.14 : 0.36, peck ? 0.24 : 0.15), c);
-  b.add('flat', boxGeo(0.03, 0.05, 0.04), T(p, 0, peck ? 0.18 : 0.42, peck ? 0.26 : 0.17), '#c8241c');
-  b.add('flat', boxGeo(0.05, 0.1, 0.12), T(p, 0, 0.3, -0.18, -0.6, 0, 0), c);
-}
-
 /** A stool and a box by the road: a bucket of radishes, jars, a cardboard sign — what the garden gave, for sale to whoever passes. */
 export function roadsideSale(b: Bucket, p: Place, sign: string, r: RNG, cols: Collider[]): void {
   b.add('boards', boxGeo(0.9, 0.6, 0.55), T(p, 0, 0.3, 0.6), '#9a7a52');
@@ -362,6 +386,10 @@ export function kvassBarrel(sign: THREE.Texture): THREE.Group {
   kb.add('flat', boxGeo(0.8, 0.05, 0.5), T(P, 0.4, 0.8, 1.15), '#d8d4c8');
   kb.add('flat', boxGeo(0.06, 0.8, 0.06), T(P, 0.4, 0.4, 1.15), '#6a6a66');
   for (let k = 0; k < 3; k++) kb.add('flat', new THREE.CylinderGeometry(0.04, 0.04, 0.12, 6), T(P, 0.2 + k * 0.15, 0.89, 1.15), '#d8c890');
+  kb.add('flat', boxGeo(0.17, 0.018, 0.21), T(P, 0.67, 0.832, 1.00), '#898c83');
+  kb.add('flat', new THREE.CylinderGeometry(0.029, 0.029, 0.4, 6), T(P, 0.67, 1.01, 0.8, Math.PI / 2), '#9f8149');
+  kb.add('flat', boxGeo(0.051, 0.105, 0.057), T(P, 0.67, 0.978, 0.994), '#9f8149');
+  kb.add('flat', boxGeo(0.12, 0.021, 0.036), T(P, 0.67, 1.077, 0.925), '#493d31');
   kb.add('sign', planeGeo(1.4, 0.45), T(P, 0, 1.2, 0.63));
   return kb.build({ flat: new THREE.MeshLambertMaterial({ vertexColors: true }), sign: new THREE.MeshLambertMaterial({ map: sign }) }, 'kvass');
 }
