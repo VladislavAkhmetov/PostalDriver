@@ -26,11 +26,13 @@ export class Passenger {
   private talkT = 0;
   private t = Math.random() * 10;
   private lean: number;
+  private readonly seatSpeech: THREE.AnimationAction | null;
 
   /** `hips`: where his pelvis sits in the seat, cabin space. */
   constructor(parent: THREE.Object3D, hips: THREE.Vector3, options: { body?: Body; outfit?: Outfit; lean?: number; stick?: boolean } = {}) {
     this.lean = options.lean ?? LEAN;
     const h = this.human = new Human(options.body ?? 'kartatay', options.outfit);
+    this.seatSpeech = h.body === 'alia' ? h.additiveAction('Talking', ['Neck', 'Head']) : null;
     h.seat(SEAT_HIPS_Y);
     h.tick(0.01);
     // the top of his cap in the seated, leaning pose, against his pelvis
@@ -45,8 +47,9 @@ export class Passenger {
     this.clearance = ROOF_Y - (seat + (top - hp.y) * k);
     // the figure faces -Z in the cab (the road), its pelvis on the cushion
     h.group.scale.setScalar(k);
-    h.group.rotation.y = Math.PI;
-    h.group.position.set(hips.x + hp.x * k, seat - hp.y * k, hips.z + hp.z * k);
+    h.group.rotation.y = Math.PI - (h.body === 'alia' ? 0.4 : 0);
+    hp.multiplyScalar(k).applyAxisAngle(Y, h.group.rotation.y);
+    h.group.position.set(hips.x, seat, hips.z).sub(hp);
     // the stick, leaning between his knees against the dashboard
     const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.018, 0.92, 6), new THREE.MeshLambertMaterial({ color: '#5a4632' }));
     stick.position.set(0, 0.42, 0.42);
@@ -73,11 +76,13 @@ export class Passenger {
   get visible(): boolean { return this.human.group.visible; }
   set visible(on: boolean) {
     const h = this.human;
-    if (h.body === 'rashit' && on !== this.visible) {
+    if ((h.body === 'rashit' || h.body === 'alia') && on !== this.visible) {
       this.talkT = this.yaw = 0;
       h.rewindClip();
       h.tick(0);
-      this.fitRashitBoots();
+      if (h.body === 'rashit') this.fitRashitBoots();
+      if (h.body === 'alia') this.fitAliaFootwell();
+      if (on) this.seatSpeech?.reset().setEffectiveWeight(0).play();
     }
     h.group.visible = on;
   }
@@ -99,11 +104,26 @@ export class Passenger {
     h.spin('FootR', Y, -tuck);
   }
 
+  private fitAliaFootwell(): void {
+    // Lift the trailing shoe above the floor and clear the engine cover with the crossed leg.
+    const h = this.human;
+    h.spin('LowerLegL', X, -1.05);
+    h.spin('FootL', X, 0.4);
+    h.spin('UpperLegR', Y, -0.35);
+  }
+
   update(dt: number): void {
     if (!this.visible) return;
     this.t += dt;
     this.talkT = Math.max(0, this.talkT - dt);
     const h = this.human;
+    if (h.body === 'alia') {
+      const speech = this.seatSpeech;
+      if (speech) speech.setEffectiveWeight(damp(speech.getEffectiveWeight(), this.talkT > 0 ? 1 : 0, 8, dt));
+      h.tick(dt);
+      this.fitAliaFootwell();
+      return;
+    }
     if (h.body === 'rashit') {
       h.tick(dt);
       this.fitRashitBoots();
