@@ -8,8 +8,8 @@ const FILES = import.meta.glob('../assets/portraits/*.{jpg,jpeg,png,webp}', { ea
 
 const WHO: [RegExp, string][] = [
   [/^Алия/, 'alia'],
-  [/Муха/, 'muha'], [/Картатай|Урал-агай/, 'kartatay'], [/Зинаида/, 'zinaida'], [/Гульнара|^Әсәй/, 'esay'], [/Өләсәй/, 'olesey'],
-  [/Кузьмин/, 'kuzmin'], [/Бритый/, 'brityi'], [/Пацан/, 'kid'], [/кожанке/, 'leather'], [/Серый/, 'seryi'],
+  [/Муха|Малой/, 'muha'], [/Картатай|Урал-агай/, 'kartatay'], [/Зинаида/, 'zinaida'], [/Гульнара|^Әсәй/, 'esay'], [/Өләсәй/, 'olesey'],
+  [/Кузьмин/, 'kuzmin'], [/^Марс/, 'mars'], [/^Сникерс/, 'snickers'], [/Пацан/, 'kid'], [/Серый/, 'seryi'],
   [/Нина Петровна/, 'nina'], [/Валентина/, 'valentina'], [/Степанович/, 'stepanych'], [/Галина Ивановна/, 'galina'],
   [/Фёдор/, 'fedor'], [/Рашит/, 'rashit'], [/Фарида/, 'farida'], [/Михалыч/, 'mikhalych'],
   [/Баба Шура/, 'shura'], [/[Дд]ед Митяй/, 'mityai'], [/Оля/, 'olya'], [/Петрович/, 'petrovich'], [/Тамара/, 'tamara'], [/Колька/, 'kolka'],

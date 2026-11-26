@@ -1111,6 +1111,8 @@ async function boot(): Promise<void> {
     // the title theme gives way to the van's radio
     audio.music(null, 1.8);
     try { await audio.unlock(); } catch (e) { console.warn('audio unavailable', e); }
+    const stop = roadStop?.saved;
+    if (!free && stop?.day === today.day && stop.outcome === 'robbed') audio.tape?.takeAway();
     audio.radioOn();
     // between the songs, the presenter (only on a working day: the sandbox's radio just plays)
     if (audio.tape) audio.tape.onBreak = () => {
@@ -1463,7 +1465,7 @@ async function boot(): Promise<void> {
     world.setSnow(snowNow);
     world.update(dt, t, camWorld);
     country.update(narrative.active ? 0 : dt, started ? { x: vehicle.x, z: vehicle.z, speed: Math.abs(vehicle.vx) } : { x: camWorld.x, z: camWorld.z, speed: 0 }, { rain: atmo.state.rain, dark: atmo.state.dark, snow: snowNow });
-    const life = world.updateLife(narrative.active ? 0 : dt, t, vehicle.x, vehicle.z, pvx, pvz, atmo.state.dark, vehicle.yaw);
+    const life = world.updateLife(narrative.active ? 0 : dt, t, vehicle.x, vehicle.z, pvx, pvz, atmo.state.dark, vehicle.yaw, camWorld);
     // falling snow melts on the warm glass: the wipers have work in winter too
     const onGlass = Math.max(atmo.state.rain, atmo.state.snow * 0.5);
     cabin.update(dt, vehicle, onGlass, atmo.state.dark);

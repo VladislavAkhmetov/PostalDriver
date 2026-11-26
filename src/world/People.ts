@@ -9,6 +9,8 @@ import timurUrl from '../assets/people/timur-mitten.glb?url';
 import gaiUrl from '../assets/people/gai-mx.glb?url';
 import heroUrl from '../assets/people/hero-mx.glb?url';
 import muhaUrl from '../assets/people/muha-mx.glb?url';
+import marsUrl from '../assets/people/mars-mx.glb?url';
+import snickersUrl from '../assets/people/snickers-mx.glb?url';
 import kartatayUrl from '../assets/people/kartatay-mx.glb?url';
 import zinaidaUrl from '../assets/people/zinaida-mx.glb?url';
 import olosayUrl from '../assets/people/olosay-mx.glb?url';
@@ -34,13 +36,13 @@ import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
  * `zinaida` the postmaster, with her own idle animation; `olosay` is Timur's grandmother (өләсәй);
  * `gulnara` is his mother (әсәй), seen inside hospital reception during patient deliveries.
  */
-export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara';
+export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara' | 'mars' | 'snickers';
 
-const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl };
+const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl, mars: marsUrl, snickers: snickersUrl };
 // the officer, Timur and the grandfather are measured to the top of their caps (he is 72 and stoops a little)
-const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64 };
+const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64, mars: 1.78, snickers: 1.77 };
 /** The bodies on Mixamo's skeleton: they share one set of clips (mixamo-clips.glb). */
-const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara']);
+const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara', 'mars', 'snickers']);
 /**
  * BaseHuman's bone names (which the procedural layer, the props and the scenes use) on Mixamo's
  * skeleton. Only the driver has the optional mitten bones.
@@ -257,6 +259,8 @@ export class Human {
   /** True if the figure has a clip by this name. */
   has(clip: string): boolean { return !!this.tpl.clips[clip]; }
 
+  duration(clip: string): number { return this.tpl.clips[clip]?.duration ?? 0; }
+
   private readonly seatAt = new Map<string, { y: number; z: number }>();
   /**
    * Sit with the hips `hipsY` metres over the feet's origin (a seat there): BaseHuman's Sitting clip
@@ -413,10 +417,10 @@ export class Human {
     return obj;
   }
 
-  play(name: string, opts: { fade?: number; speed?: number; once?: boolean; at?: number } = {}): void {
+  play(name: string, opts: { fade?: number; speed?: number; once?: boolean; at?: number; restart?: boolean } = {}): void {
     // Mixamo's seated clips are loops of sitting, not BaseHuman's sitting-down to hold on its last frame
     if (this.mixamo && (name === 'Sitting' || name === 'Driving')) opts = { ...opts, once: false, at: undefined };
-    if (name === this.clip) {
+    if (name === this.clip && !opts.restart) {
       if (this.action && opts.speed !== undefined) this.action.timeScale = opts.speed;
       return;
     }
@@ -430,8 +434,10 @@ export class Human {
     if (opts.at !== undefined) a.time = opts.at * clip.duration;
     a.play();
     const prev = this.action;
-    if (prev && (opts.fade ?? 0.3) > 0) a.crossFadeFrom(prev, opts.fade ?? 0.3, false);
-    else prev?.stop();
+    if (prev && prev !== a) {
+      if ((opts.fade ?? 0.3) > 0) a.crossFadeFrom(prev, opts.fade ?? 0.3, false);
+      else prev.stop();
+    }
     this.action = a;
     this.clip = name;
   }
@@ -643,9 +649,24 @@ export class Person {
     if (!this.human.has(clip)) return;
     this.actClip = clip;
     this.actT = seconds;
+    this.gesturePending = false;
   }
   private actClip = '';
   private actT = 0;
+  private gesturePending = false;
+
+  /** Play the first available gesture once, then blend back to the current rest pose. */
+  gesture(...clips: string[]): void {
+    const clip = clips.find((name) => this.human.duration(name) > 0);
+    if (!clip) return;
+    this.act(clip, this.human.duration(clip));
+    this.gesturePending = true;
+  }
+
+  stopGesture(): void {
+    this.actT = 0;
+    this.gesturePending = false;
+  }
 
   update(dt: number, t: number): void {
     const h = this.human;
@@ -655,10 +676,14 @@ export class Person {
     // the clip of the moment over the figure's own: a handshake, the wave, talking; back when it is over
     const clipWave = this.waveClip && h.has('Waving');
     const want = this.actT > 0 ? this.actClip : clipWave && this.wave > 0 ? 'Waving' : this.talkT > 0 ? this.talkClip : null;
-    if (want !== this.acting) {
-      if (want) { if (!this.acting) this.rest = h.clip || 'Idle'; h.play(want, { fade: 0.35 }); }
+    if (want !== this.acting || this.gesturePending) {
+      if (want) {
+        if (!this.acting) this.rest = h.clip || 'Idle';
+        h.play(want, { fade: 0.35, once: this.gesturePending, restart: this.gesturePending });
+      }
       else h.play(this.rest, { fade: 0.4 });
       this.acting = want;
+      this.gesturePending = false;
     }
     this.w = damp(this.w, this.wave > 0 && !clipWave ? 1 : 0, 7, dt);
     h.tick(dt);

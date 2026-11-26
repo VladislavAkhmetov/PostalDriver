@@ -7,8 +7,8 @@ import { seasonOf } from './Season';
 import type { Mission } from './Mission';
 
 /**
- * Muha's story, chapter one (docs/design.md, «Муха»): Zhenka, Timur's best friend from before the
- * army, hangs about by the shop in Klyuchevsk next to a tinted saloon and works for "a serious man"
+ * Zhenka’s story, chapter one (docs/design.md): Zhenka, Timur's best friend from before the
+ * army, hangs about by the shop in Klyuchevsk next to a tinted saloon and works for the twins
  * in the district town. Their first meeting is an exterior conversation; later chapters use
  * roadside dialogue and can adopt the same StoryScene runner independently.
  *
@@ -21,21 +21,21 @@ import type { Mission } from './Mission';
  *  3. `after` — next time by the shop Muha has heard how it went, and says so.
  *
  * Chapter two, «разборки у лесопилки»:
- *  4. `saw`   — a couple of days on, a day whose route goes past the sawmill in the forest: Lysyi's
- *     people and the Zarechye lot are settling whose it is, two cars stand across the track and the
- *     cassette thumps through the trees. Muha, by the shop that morning, warns him off if the van
- *     stops ("go round by the forestry"); at the block a man in a leather jacket sends him back.
+ *  4. `saw`   — a couple of days on, a day whose route goes past the sawmill in the forest: the twins
+ *     and the Zarechye lot are settling whose it is, two cars stand across the track and the
+ *     cassette thumps through the trees. Zhenka, by the shop that morning, warns him off if the van
+ *     stops ("go round by the forestry"); at the block Mars sends him back.
  *     The way round is the forestry ring. Tension and sound only — nobody lays a finger on anyone.
  *  5. `after2` — next time by the shop: Muha knows whether the van went near, and what was said.
  *
- * Chapter three, «Муху прижали»:
- *  6. `pressed` — some days on, Lysyi's people have "had a word" with him: no car, no jacket, a
+ * Chapter three, «Малого прижали»:
+ *  6. `pressed` — some days on, the twins have "had a word" with him: no car, no jacket, a
  *     cracked rib. He sits by the last house before the fork, on every route. Stopped for, he asks
  *     to be hidden or seen to: the hospital in Klyuchevsk (әсәй is on her shift), Stepanych's farm,
  *     or the sergeant at the post — or Timur has the post to do. Driven past, that is an answer too.
  *  7. `after3` — the next morning, a word of how he is (from әсәй, the postmistress, the shop).
  * Chapter four, the end of it:
- *  8. `finale` — by what was chosen and how things stand: he has quit Lysyi (back by the shop
+ *  8. `finale` — by what was chosen and how things stand: he has quit working for the twins (back by the shop
  *     without the car — «грузчиком на почту, с понедельника»), he has gone north on a shift (a letter under
  *     the wiper), or «сказали, сел» (the shop's girl on the step). Then `end`.
  *
@@ -107,21 +107,21 @@ const PRESS_BEFORE_FORK = 170;
 const AFTER3: Record<NonNullable<MuhaState['pressed']>, string> = {
   hospital: 'Әсәй вечером, за чаем: «Женю твоего подлатали — два ребра. Лежит, молчит. Какие-то приходили — я их не пустила. Он про тебя спрашивал».',
   hid: 'Зинаида Павловна, утром: «Степаныч звонил из Берёзовки. Говорит, гость сидит тихо и ест за двоих. Какой ещё гость, Тимур?»',
-  police: 'Зинаида Павловна, утром: «Кузьмин заходил. Твой Мухин, говорит, бумагу подписал — на Лысого. Ты, Тимур, осторожнее теперь по району».',
+  police: 'Зинаида Павловна, утром: «Кузьмин заходил. Твой Женька, говорит, бумагу подписал — на Марса. Ты, Тимур, осторожнее теперь по району».',
   left: 'У магазина говорят: Муху избили, и он пропал. Мать его по деревням ищет.',
   passed: 'У магазина говорят: Муху избили, и он пропал. Будто сидел у дороги перед развилкой — да никто не остановился.',
 };
 /** Talk in the cab on the way, Muha hurting. */
 const RIDE: string[] = [
   'Не гони, а… На ямах больно.',
-  'Я ж думал — свои. Лысый говорил: «Мы семья». Ага. Семья.',
+  'Я ж думал — свои. Марс всё говорил: «Мы семья». Ага. Семья.',
   'Ты это… маме своей не говори, кто меня так. Хотя она сама поймёт.',
   'Помнишь, в седьмом классе с горки на велике? Тоже рёбра. Только тогда смешно было.',
 ];
 const SERYI = 'Серый';
 const KUZMIN = 'Сержант Кузьмин, ГАИ';
 const BOX = 'muha-box';
-const GUY = 'Парень в кожанке';
+const MARS = 'Марс';
 /** Working days between the end of chapter one and the sawmill. */
 const SAW_GAP = 2;
 /** Missed days before a note under the wiper, and before the scene closes on its own. */
@@ -186,7 +186,7 @@ export class MuhaStory {
     }
     // the end that needs no meeting comes by itself
     if (this.s.step === 'finale' && this.s.ending !== 'quit' && day >= this.s.day + FINALE_GAP) {
-      if (this.s.ending === 'north') this.note = 'Под дворником письмо, сложенное треугольником: «Тимур, я на вахту, в Сургут. Лысому туда не достать. Мамке скажи — живой, пишу. Спасибо за всё. Женя».';
+      if (this.s.ending === 'north') this.note = 'Под дворником письмо, сложенное треугольником: «Тимур, я на вахту, в Сургут. Марсу туда не достать. Мамке скажи — живой, пишу. Спасибо за всё. Женя».';
       else this.shopNews = 'У магазина пусто — ни Мухи, ни тачки. Продавщица курит на крыльце: «Женьку-то забрали. Говорят, сел — за ту коробку и ещё за что-то. Мать третий день плачет».';
       this.s.step = 'end';
       this.s.day = day;
@@ -387,10 +387,12 @@ export class MuhaStory {
       h.say(MUHA, 'Ну смотри. Я-то думал, свой пацан… Ладно, бывай, почтальон.');
       this.done('after', -1);
     };
-    h.choice(MUHA, `Тимур, выручи по старой дружбе. Коробку надо ${to} закинуть, Серому — он тебя сам найдёт. Я сегодня никак, а он ждёт. Тебе ж по пути.`,
-      ['Что внутри?', 'Давай, отвезу', 'Не, Жень. Почта — не такси для коробок'], (i) => {
+    h.choice(MUHA, `Тимур, выручи по старой дружбе. Надо коробку ${to} закинуть — Серому, приезжему из Уфы. Я сейчас на Марса со Сникерсом работаю, сам сегодня никак, а человек ждёт.`,
+      ['Что внутри?', 'Давай, отвезу', 'Не, Жень. Почта — не такси для коробок', 'Кто такие Марс и Сникерс?'], (i) => {
         if (i === 1) take();
         else if (i === 2) refuse();
+        else if (i === 3) h.choice(MUHA, 'Да тут близнецы всем заправляют — Марс со Сникерсом. Старшего-то Марсель зовут, оттуда и Марс. Головастый, хитрый мужик. А младшего Сникерсом прозвали — потому что они сроду вдвоём ходят, не разлей вода, как в киоске на одной витрине.',
+          ['Ладно, давай', 'Нет, без меня'], (j) => (j === 0 ? take() : refuse()));
         else h.choice(MUHA, 'Запчасти. Ну… почти запчасти. Не бойся, не взрывается. Скотч только не трогай.', ['Ладно, давай', 'Нет, без меня'], (j) => (j === 0 ? take() : refuse()));
       });
   }
@@ -450,10 +452,10 @@ export class MuhaStory {
     const h = this.hooks;
     const o = this.s.outcome;
     if (o === 'delivered') {
-      h.say(MUHA, 'Ну ты красава! Серый доволен, Лысый тоже. Говорил же — ерунда. Будет ещё что — свистну.');
+      h.say(MUHA, 'Ну ты красава! Серый доволен, Марс тоже. Говорил же — ерунда. Будет ещё что — свистну.');
       this.done('saw', 1);
     } else if (o === 'seized') {
-      h.choice(MUHA, 'Ты чё, коробку ментам отдал?! Это ж не моя, это Лысого… Мне теперь за неё отвечать.', ['Жень, во что ты ввязался?', 'Сам виноват — не надо было'], (i) => {
+      h.choice(MUHA, 'Ты чё, коробку ментам отдал?! Это ж не моя, это Марса со Сникерсом… Мне теперь за неё отвечать.', ['Жень, во что ты ввязался?', 'Сам виноват — не надо было'], (i) => {
         h.say(MUHA, i === 0 ? 'Не лезь, Тимур. Я сам разберусь. Правда — сам.' : 'Нормально. Я запомню, почтальон.');
         this.done('saw', i === 0 ? 0 : -1);
       });
@@ -469,7 +471,7 @@ export class MuhaStory {
   private warn(): void {
     const h = this.hooks;
     this.warnedNow = true;
-    h.choice(MUHA, 'Тимур, стой. Ты сегодня через лес, за реку? Слушай сюда: мимо пилорамы не езди. Там сегодня… разговор. У Лысого с заречными — кто лесопилку держит.',
+    h.choice(MUHA, 'Тимур, стой. Ты сегодня через лес, за реку? Слушай сюда: мимо пилорамы не езди. Там сегодня… разговор. У Марса со Сникерсом с заречными тёрки — кто лесопилку держит.',
       ['Какой ещё разговор, Жень?', 'Понял. Объеду через лесничество'], (i) => {
         this.s.warned = true;
         if (i === 1) {
@@ -515,15 +517,17 @@ export class MuhaStory {
       if (d < 70 && !this.slammed) { this.slammed = true; h.slam(0.7); }
     }
     // drove off with the question still open
-    if (this.talking && d > 40) { this.talking = false; h.closeChoice(); }
+    if (this.talking && d > 40) { this.talking = false; b.stopMarsGesture(); h.closeChoice(); }
     this.blockStill = d < 30 && kmh < 3 ? this.blockStill + dt : 0;
     if (this.talk < 0 && !this.talking && this.blockStill > 1 && !h.choiceOpen()) {
       this.talking = true;
-      h.choice(GUY, 'Э, почта! Куда прёшь? Закрыто. Разворачивай свой вездеход.', ['Мне дальше, почту везу', 'Понял, разворачиваюсь', 'Мужики, а что случилось-то?'], (i) => {
+      b.marsGesture('Point');
+      h.choice(MARS, 'Э, Печкин! Куда прёшь? Закрыто. Разворачивай свой вездеход.', ['Мне дальше, почту везу', 'Понял, разворачиваюсь', 'Мужики, а что случилось-то?'], (i) => {
         this.talking = false;
         this.talk = i;
         this.blockStill = 0;
-        h.say(GUY, i === 0
+        b.marsGesture(i === 1 ? 'Gesture' : 'Point');
+        h.say(MARS, i === 0
           ? 'Почту он везёт… Через лесничество объедешь, не маленький. Давай-давай, не стой тут.'
           : i === 1
             ? 'Вот и молодец. Шустрее.'
@@ -534,7 +538,8 @@ export class MuhaStory {
     if (this.talk >= 0 && !this.toldTwice && this.blockStill > 14) {
       this.toldTwice = true;
       h.slam(1);
-      h.say(GUY, 'Я непонятно сказал? Разворачивай, почта. По-хорошему.');
+      b.marsGesture('Point');
+      h.say(MARS, 'Я непонятно сказал? Разворачивай, почтальон. По-хорошему.');
     }
   }
 
@@ -545,29 +550,29 @@ export class MuhaStory {
     const o = this.s.saw, warned = this.s.warned;
     const end = (bond: number) => this.done('pressed', bond);
     if (o === 'asked') {
-      h.choice(MUHA, 'Ты ещё и спрашивать к ним полез — «что случилось»?! Тимур, ты дурак? Лысый меня потом полчаса пытал, что за почта такая любопытная.',
+      h.choice(MUHA, 'Ты ещё и спрашивать к ним полез — «что случилось»?! Тимур, ты дурак? Марс меня потом полчаса пытал, что за почтальон такой любопытный.',
         ['Жень, уходи ты от них', 'Сам разберусь, Жень'], (i) => {
           h.say(MUHA, i === 0 ? 'Куда я уйду? На почту, газеты таскать? …Ладно. Подумаю. Только не лезь туда больше, а.' : 'Ну разбирайся. Только потом не говори, что я не предупреждал.');
           end(i === 0 ? 1 : -1);
         });
     } else if (o === 'talked') {
-      h.choice(MUHA, `${warned ? 'Я ж тебе говорил — не езди мимо пилорамы! ' : ''}Ты чё к ним подъехал-то? Мне Лысый вечером: «Чья это почта у лесопилки крутилась?» Я сказал — моя, свой пацан, не трогай.`,
+      h.choice(MUHA, `${warned ? 'Я ж тебе говорил — не езди мимо пилорамы! ' : ''}Ты чё к ним подъехал-то? Мне Марс вечером: «Чья это машина у лесопилки крутилась?» Я сказал — своя, наш пацан, не трогай.`,
         ['Спасибо, Жень', 'Я на работе был. Дорога общая'], (i) => {
-          h.say(MUHA, i === 0 ? 'Да ладно, свои же. Разъехались там, кстати, без всего — покричали и разъехались. Пилорама теперь Лысого.' : 'Общая… Была общая. Теперь всё чьё-то. Ладно, проехали.');
+          h.say(MUHA, i === 0 ? 'Да ладно, свои же. Разъехались там, кстати, без всего — покричали и разъехались. Пилорама теперь под Марсом.' : 'Общая… Была общая. Теперь всё чьё-то. Ладно, проехали.');
           end(i === 0 ? 1 : 0);
         });
     } else if (o === 'detour') {
       h.choice(MUHA, warned
-        ? 'Ну что, объехал? Молодец, что послушал. Разъехались там без всего — покричали и разъехались. Пилорама теперь Лысого.'
+        ? 'Ну что, объехал? Молодец, что послушал. Разъехались там без всего — покричали и разъехались. Пилорама теперь под Марсом.'
         : 'Слыхал, ты в тот день к пилораме подъезжал — пацаны почтовик видели. Хорошо, что развернулся. Я тебя утром предупредить хотел, а ты мимо пролетел.',
       ['Жень, а ты там был?', 'Мне-то что, я почту вожу'], (i) => {
         h.say(MUHA, i === 0
-          ? 'Был. Позвали всё-таки, под конец. Стоял у машины, как дурак. Витьку жалко — он там двадцать лет пилил, а теперь «под Лысым». Ладно, не бери в голову.'
+          ? 'Был. Позвали всё-таки, под конец. Стоял у машины, как дурак. Витьку жалко — он там двадцать лет пилил, а теперь «под Марсом». Ладно, не бери в голову.'
           : 'Во-во. Вози. Так спокойнее. Мне б так.');
         end(i === 0 ? 1 : 0);
       });
     } else {
-      h.say(MUHA, 'В тот день у пилорамы шумно было. Хорошо, что ты туда не сунулся. Пилорама теперь Лысого — вот так, Тимур.');
+      h.say(MUHA, 'В тот день у пилорамы шумно было. Хорошо, что ты туда не сунулся. Пилорама теперь под Марсом — вот так, Тимур.');
       end(0);
     }
   }
@@ -578,7 +583,7 @@ export class MuhaStory {
     const h = this.hooks;
     const g = this.world;
     const box = this.s.outcome === 'seized' ? ' За коробку, за пилораму — за всё сразу.' : '';
-    h.choice(MUHA, `Тимур… Тормозни, а. Лысый своих прислал — поговорить. Поговорили.${box} Машину забрали, куртку тоже. Ребро, кажись… Мне бы спрятаться где. Или к врачу.`,
+    h.choice(MUHA, `Тимур… Тормозни, а. Марс со Сникерсом заехали — поговорить. Поговорили.${box} Машину забрали, куртку тоже. Ребро, кажись… Мне бы спрятаться где. Или к врачу.`,
       ['В больницу. Мама сегодня на смене', 'Спрячу у Степаныча в Берёзовке', 'Поехали к Кузьмину — пусть разбирается', 'Жень, у меня почта. Не могу'], (i) => {
         if (i === 3) {
           h.say(MUHA, 'Понял. Иди, почтальон, работай. Я сам как-нибудь.');
@@ -626,7 +631,7 @@ export class MuhaStory {
 
   private finale(): void {
     const h = this.hooks;
-    h.choice(MUHA, 'Здорово, почтальон. Тачку Лысый забрал — и пусть. Я, Тимур, всё. Завязал. Зинаида Павловна сказала — на почту грузчик нужен, с понедельника. Ты в Уфу уедешь — а я при вездеходе. Возьмёшь пока в напарники?',
+    h.choice(MUHA, 'Здорово, почтальон. Тачку Марс забрал — и пусть. Я, Тимур, всё. Завязал. Зинаида Павловна сказала — на почту грузчик нужен, с понедельника. Ты в Уфу уедешь — а я при вездеходе. Возьмёшь пока в напарники?',
       ['Возьму, Жень', 'Посмотрим, как себя покажешь'], (i) => {
         h.say(MUHA, i === 0 ? 'Я ж знал. С меня пельмени. Ну, с мамки моей.' : 'Справедливо. Покажу. Ты ещё увидишь, какой я грузчик.');
         this.done('end', i === 0 ? 1 : 0);

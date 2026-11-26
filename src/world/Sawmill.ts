@@ -1,14 +1,16 @@
 import * as THREE from 'three';
 import { damp } from '../core/math';
 import { buildCar } from './Cars';
+import { buildDevyatka } from './Devyatka';
 import type { Ground } from './Ground';
-import { makeMan, type Person } from './People';
+import { makeMan, Person } from './People';
 import type { Collider } from './Props';
 import type { Actor, Traffic } from './Traffic';
+import type { VehicleModel } from './Vehicles';
 
 /**
  * The sawmill in the forest past Sosnovka on the day the district's "serious people" settle whose it
- * is (docs/design.md, «Муха», chapter two): two cars across the track by the yard gate, a log rolled
+ * is (docs/design.md, «Малой», chapter two): two cars across the track by the yard gate, a log rolled
  * onto the far verge, men in leather jackets standing about and watching the road. No weapons, no
  * fight — the danger is in the look of it and in the cassette thumping through the trees (the sound
  * is the game's). Hidden, with its colliders out of the world, on every other day; the yard itself is
@@ -22,6 +24,8 @@ export class SawmillBlock {
   private readonly actors: Actor[] = [];
   /** The men; the ones by the cars turn to watch the van. */
   private readonly men: { p: Person; watch: boolean; yaw0: number }[] = [];
+  private readonly mars = new Person('mars', {});
+  private readonly snickers = new Person('snickers', {});
   on = false;
 
   constructor(ground: Ground, readonly s: number, private people: Person[], private dynamic: Collider[], private traffic: Traffic) {
@@ -32,9 +36,8 @@ export class SawmillBlock {
       return new THREE.Vector3(x, ground.height(x, z), z);
     };
     this.pos.copy(at(1.5, 0.5));
-    // a black jeep square across the lane, a cherry saloon nosed into the yard gate behind it
-    const car = (kind: 'suv' | 'sedan', color: string, seed: number, along: number, lat: number, yaw: number) => {
-      const m = buildCar(kind, color, seed);
+    // a black jeep square across the lane, the brothers' VAZ-2109 nosed into the yard gate
+    const car = (m: VehicleModel, along: number, lat: number, yaw: number) => {
       if (m.lights) m.lights.visible = false;
       const p = at(along, lat);
       m.group.position.set(p.x, p.y + 0.02, p.z);
@@ -43,8 +46,8 @@ export class SawmillBlock {
       this.cols.push({ x: p.x, z: p.z, r: Math.hypot(m.width, m.length) / 2, hw: m.width / 2, hd: m.length / 2, rot: yaw, box: true });
       this.actors.push({ x: p.x, z: p.z, vx: 0, vz: 0, yaw, hw: m.width / 2, hl: m.length / 2 });
     };
-    car('suv', '#1a1c20', 7, 0, -0.6, ry + Math.PI / 2 + 0.12);
-    car('sedan', '#5a1a20', 9, 5.5, 2.4, ry + Math.PI / 2 - 0.5);
+    car(buildCar('suv', '#1a1c20', 7), 0, -0.6, ry + Math.PI / 2 + 0.12);
+    car(buildDevyatka(), 5.5, 2.4, ry + Math.PI / 2 - 0.5);
     // a sawlog rolled onto the other verge, so the ditch is no way round either
     {
       const p = at(-1, -5.6);
@@ -59,8 +62,7 @@ export class SawmillBlock {
       this.cols.push({ x: p.x, z: p.z, r: 3.3, hw: 0.36, hd: 3.2, rot: yaw, box: true });
     }
     // two by the cars facing whoever comes up the track, two in the yard talking it over
-    const man = (shirt: string, trousers: string, along: number, lat: number, yaw: number, watch: boolean) => {
-      const p = makeMan(shirt, trousers, '#2a2420');
+    const man = (p: Person, along: number, lat: number, yaw: number, watch: boolean) => {
       const q = at(along, lat);
       p.group.position.copy(q);
       p.group.rotation.y = yaw;
@@ -69,10 +71,10 @@ export class SawmillBlock {
       this.cols.push({ x: q.x, z: q.z, r: 0.35, hw: 0, hd: 0, rot: 0, box: false });
     };
     const back = ry + Math.PI;
-    man('#1e1c1c', '#1c1e24', -3.8, 0.8, back, true);
-    man('#2a2422', '#2e3440', -2.6, -2.8, back - 0.3, true);
-    man('#2a3a5a', '#1c1e24', 14, 9.5, ry + Math.PI / 2 + 0.4, false);
-    man('#1e1c1c', '#22252c', 15.4, 11.2, ry - Math.PI / 2 + 0.4, false);
+    man(this.mars, -3.8, 0.8, back, true);
+    man(this.snickers, -2.6, -2.8, back - 0.3, true);
+    man(makeMan('#2a3a5a', '#1c1e24', '#2a2420'), 14, 9.5, ry + Math.PI / 2 + 0.4, false);
+    man(makeMan('#1e1c1c', '#22252c', '#2a2420'), 15.4, 11.2, ry - Math.PI / 2 + 0.4, false);
     this.group.visible = false;
   }
 
@@ -80,6 +82,7 @@ export class SawmillBlock {
   setOn(on: boolean): void {
     if (on === this.on) return;
     this.on = on;
+    if (!on) this.stopMarsGesture();
     this.group.visible = on;
     const swap = <T>(list: T[], items: T[]) => {
       for (const it of items) {
@@ -93,6 +96,12 @@ export class SawmillBlock {
     swap(this.people, this.men.map((m) => m.p));
     this.traffic.closedAt = on ? this.s : null;
   }
+
+  marsGesture(clip: 'Point' | 'Gesture'): void {
+    this.mars.gesture(clip, clip === 'Point' ? 'Gesture' : 'Point', 'Talking');
+  }
+
+  stopMarsGesture(): void { this.mars.stopGesture(); }
 
   /** The two by the cars keep their eyes on the van while it is near. */
   update(dt: number, van: THREE.Vector3): void {

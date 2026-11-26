@@ -17,7 +17,9 @@ const LOCAL_SERIES = 'БА';
 
 export const POST_PLATE = { kind: 'russian', main: 'М 417 ВН', region: REGION } satisfies Plate;
 export const KOSMICH_PLATE = { kind: 'russian', main: 'К 109 УМ', region: REGION } satisfies Plate;
-export const MUHA_PLATE = { kind: 'russian', main: 'Е 247 КХ', region: REGION } satisfies Plate;
+export const BROTHERS_PLATE = { kind: 'russian', main: 'Е 247 КХ', region: REGION } satisfies Plate;
+export const MUHA_PLATE = { kind: 'russian', main: 'В 358 НС', region: REGION } satisfies Plate;
+const STORY_REGISTRATIONS = new Set([POST_PLATE, KOSMICH_PLATE, BROTHERS_PLATE, MUHA_PLATE].map((plate) => plate.main));
 
 export function plateFor(seed: number, use: PlateUse): Plate {
   const r = mulberry32(seed);
@@ -36,7 +38,7 @@ export function plateFor(seed: number, use: PlateUse): Plate {
   }
   const main = `${letter(LAT)} ${number(999, 3)} ${letter(LAT)}${letter(LAT)}`;
   // Story vehicles keep their assigned numbers.
-  return main === POST_PLATE.main || main === KOSMICH_PLATE.main || main === MUHA_PLATE.main ? plateFor(seed + 1, use) : { kind: 'russian', main, region: REGION };
+  return STORY_REGISTRATIONS.has(main) ? plateFor(seed + 1, use) : { kind: 'russian', main, region: REGION };
 }
 
 /** Physical size in metres. The rear of a Soviet heavy vehicle uses the same digits and series. */

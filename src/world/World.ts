@@ -12,9 +12,11 @@ import {
 import { Railway, RailSound } from './Railway';
 import { barrierArm, BILLBOARDS, billboard, billboardTex, cafe, chimney, crossingBooth, gaiPost, gasStation, grainElevator, pylon, stela, vendorStall } from './Roadside';
 import { Traffic, TrafficSound } from './Traffic';
+import { HorseTraffic } from './HorseTraffic';
 import { buildVehicle, setVehicleLamps } from './Vehicles';
 import { buildCar } from './Cars';
 import { buildDevyatka } from './Devyatka';
+import { MUHA_PLATE } from './Plates';
 import type { GaiPatrol } from './Police';
 import { Officer } from './Officer';
 import { Muha } from './Muha';
@@ -188,6 +190,7 @@ export class World {
   readonly farRidge: THREE.Mesh;
   readonly rail: Railway;
   readonly traffic: Traffic;
+  readonly horseTraffic: HorseTraffic;
   private smoke: { sprite: THREE.Sprite; age: number; life: number }[] = [];
   private smokeSrc = new THREE.Vector3();
   /** Family and the postmistress: they wave the van by, once each time it comes near. */
@@ -285,6 +288,8 @@ export class World {
     }, { repeat: false });
     this.traffic = new Traffic(ground, this.rail, this.colliders.dynamic, spray);
     this.group.add(this.traffic.group);
+    this.horseTraffic = new HorseTraffic(ground, this.colliders.dynamic, this.traffic.actors);
+    this.group.add(this.horseTraffic.group);
     this.sawmill = new SawmillBlock(ground, m.sawmill, this.people, this.colliders.dynamic, this.traffic);
     this.group.add(this.sawmill.group);
   }
@@ -1638,7 +1643,7 @@ export class World {
       // Muha by the shop, smoking beside his 2109. Lamps on this side stand at s = 6, 44, 82…
       // The old saloon's nose sat in the one at 82, so the nine is parked short of it.
       const cp = this.place(78, -(half + 2.6), false);
-      const car = buildDevyatka();
+      const car = buildDevyatka(MUHA_PLATE);
       if (car.lights) car.lights.visible = false;
       car.group.position.set(cp.x, cp.y + 0.02, cp.z);
       car.group.rotation.y = cp.rot;
@@ -2913,7 +2918,7 @@ export class World {
   private wetNow = 0;
 
   /** Traffic, train, crossing and mangal smoke; returns what the audio needs. */
-  updateLife(dt: number, t: number, px: number, pz: number, pvx: number, pvz: number, dark: number, pyaw = 0): { rail: RailSound; traffic: TrafficSound } {
+  updateLife(dt: number, t: number, px: number, pz: number, pvx: number, pvz: number, dark: number, pyaw = 0, cam?: THREE.Vector3): { rail: RailSound; traffic: TrafficSound } {
     const rail = this.rail.update(dt, t, px, pz, pvx, pvz, dark);
     this.pigeons?.update(dt, { x: px, z: pz }, dark, this.rainNow);
     const van = { x: px, z: pz, vx: pvx, vz: pvz, honk: this.honk };
@@ -2922,6 +2927,7 @@ export class World {
     this.cowPats.update(dt);
     this.updateEvents(dt, van, this.honk && !this.honkWas);
     this.honkWas = this.honk;
+    this.horseTraffic.update(dt, cam ?? van, van, pyaw);
     const traffic = this.traffic.update(dt, t, px, pz, pvx, pvz, this.wetNow, pyaw);
     setVehicleLamps(smoothstep(0.3, 0.7, dark));
     for (const s of this.smoke) {
