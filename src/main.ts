@@ -16,6 +16,7 @@ import { Mission } from './game/Mission';
 import { morningAway } from './game/MorningLines';
 import { freshProfile, grandpaLine, loadProfile, repair, saveProfile, type RepairKind } from './game/Profile';
 import { clearDay, dayLabel, loadDay, replayedExtra, saveDay, type DaySave } from './game/Autosave';
+import { HorseDayClock } from './game/HorseDayClock';
 import { boardFor, daysBetween, destName, newPlaceToday, paydays, reckon, TALONS_DAY, TALONS_MAX, type Order } from './game/Career';
 import { Encounters } from './game/Encounters';
 import { Cases, GRANDPA_HOME, GRANDPA_SISTER, morningCase, weekBefore, type MorningCase } from './game/Cases';
@@ -128,6 +129,12 @@ async function boot(): Promise<void> {
 
   const input = new Input(renderer.canvas);
   const ui = new UI(input);
+  const horseClock = new HorseDayClock();
+  let blackouts = 0;
+  const blackout: UI['blackout'] = (title, text, seconds, mid, done, stamp, skip) => {
+    blackouts++;
+    ui.blackout(title, text, seconds, mid, () => { blackouts--; done(); }, stamp, skip);
+  };
   const profile = loadProfile();
   // a day saved part-way (Autosave.ts) offers «Продолжить» from where the van stood
   const saved = () => loadDay(profile.day, profile.runs);
@@ -157,7 +164,7 @@ async function boot(): Promise<void> {
     const sister = played >= GRANDPA_SISTER && played < GRANDPA_HOME;
     if (kind === 'grandpa') {
       // first a few seconds in the yard, the van before the garage and Timur at it; then the evening's card
-      const card = () => ui.blackout('Гараж картатая, вечер', home
+      const card = () => blackout('Гараж картатая, вечер', home
       ? `Лампочка над ямой, радио «Маяк». Картатай на табуретке у ямы — подаёт ключи и не молчит:<br><br>«${grandpaLine(profile)}»${part}`
       : sister
       ? `Лампочка над ямой, радио «Маяк», дедовы ключи на табуретке — сам. Потом — межгород из Уфы, картатай от Хадии-апа:<br><br>«${grandpaLine(profile, 'sister')}»${part}`
@@ -238,7 +245,7 @@ async function boot(): Promise<void> {
     megaphone: (line) => { ui.dialogue('Мегафон · ГАИ', line, null); audio.megaphone(line); },
     cuffs: () => audio.cuffs(),
     hold: (on) => { held = on; vehicle.handbrake = on; },
-    blackout: (title, text, sec, mid, done) => ui.blackout(title, text, sec, mid, done),
+    blackout,
     // «без квитанции» comes out of Timur's pocket and goes on no protocol: no fine on the run's record
     record: (r) => {
       // (the sandbox's fines go on no run: there is none)
@@ -341,7 +348,7 @@ async function boot(): Promise<void> {
       setTimeout(() => {
         ui.showEvening(day, st, rec, profile, { onRepair: (kind) => ui.onRepair?.(kind), onNext: skipEvening, onHome: profile.returnEvening ? () => void startEvening() : undefined, pay, premium });
         // the evening the grandfather's own letter went home: before the journal, his story
-        if (grandpa) ui.blackout('Вечер, лавка у ворот', GRANDPA_LETTER, 9, () => {}, () => {}, '');
+        if (grandpa) blackout('Вечер, лавка у ворот', GRANDPA_LETTER, 9, () => {}, () => {}, '');
       }, 600);
       audio.chime(); input.enabled = false;
     },
@@ -426,17 +433,6 @@ async function boot(): Promise<void> {
   let baseFov = 68;
   let sandbox = false;
   let sandboxS = 0;
-  function villageDayPart() {
-    const hour = atmo.fixedHour;
-    if (hour !== null) {
-      if (hour < 5 || hour >= 22) return 'night';
-      if (hour < 10) return 'morning';
-      return hour < 17 ? 'day' : 'evening';
-    }
-    if (eveningReturn) return 'evening';
-    if (sandbox) return 'day';
-    return morning || mission.time < 360 ? 'morning' : 'day';
-  }
   let lastKeyboard = 0;
   let hornTap = 0;
   /** How long I has been held toward the starter this press. */
@@ -471,7 +467,8 @@ async function boot(): Promise<void> {
       case 'timeOfDay':
         if (sandbox) {
           ui.toast(`Время суток: ${atmo.cycleClock()}`);
-          country.alignHerd(villageDayPart());
+          horseClock.setSandboxHour(atmo.fixedHour);
+          country.alignHerd(horseClock.phase(atmo.fixedHour));
         } else ui.toast('Время суток меняется только в песочнице');
         break;
       case 'lights': cabin.toggleLights(); audio.click(0.65, cabin.lightsOn); ui.clearHint('lights'); break;
@@ -568,7 +565,7 @@ async function boot(): Promise<void> {
       choiceOpen: () => ui.choiceOpen,
       hint: (id, text, keys) => ui.hint(id, text, keys),
       toast: (text) => ui.toast(text, 3),
-      blackout: (title, text, sec, mid, done, stamp) => ui.blackout(title, text, sec, mid, done, stamp),
+      blackout,
       scene: (kind, title, text, sec, mid, done) => film(kind, title, text, sec, mid, done),
     }, () => vehicle.flat || (police.state !== 'idle' && police.state !== 'cool') || mission.stops.some((s) => !s.done && Math.hypot(s.pos.x - vehicle.x, s.pos.z - vehicle.z) < 40));
     cases?.dispose();
@@ -579,7 +576,7 @@ async function boot(): Promise<void> {
       say: (who, line) => { ui.dialogue(who, line, null); audio.paper(); },
       hint: (id, text, keys) => ui.hint(id, text, keys),
       toast: (text) => ui.toast(text, 3),
-      blackout: (title, text, sec, mid, done, stamp) => ui.blackout(title, text, sec, mid, done, stamp),
+      blackout,
       bees: (k) => { beeLevel = k; audio.buzz(k); },
       rashitSeat: (on) => { rashitSeat.visible = on; if (!on) rashitSeat.speak(0); },
       bleat: () => audio.animal('sheep'),
@@ -594,7 +591,7 @@ async function boot(): Promise<void> {
       say: (who, line) => { ui.dialogue(who, line, null); audio.paper(); },
       hint: (id, text, keys) => ui.hint(id, text, keys),
       toast: (text) => ui.toast(text, 3),
-      blackout: (title, text, sec, mid, done, stamp) => ui.blackout(title, text, sec, mid, done, stamp),
+      blackout,
       flat: () => { audio.impact(3); shake = Math.min(1.4, shake + 0.7); },
       seatTaken,
     }, today.day, cs.roadRider);
@@ -617,7 +614,7 @@ async function boot(): Promise<void> {
       say: (who, line) => { ui.dialogue(who, line, null); audio.paper(); },
       hint: (id, text, keys) => ui.hint(id, text, keys),
       toast: (text) => ui.toast(text, 3),
-      blackout: (title, text, sec, mid, done, stamp) => { audio.stamp(); ui.blackout(title, text, sec, mid, done, stamp); },
+      blackout: (title, text, sec, mid, done, stamp) => { audio.stamp(); blackout(title, text, sec, mid, done, stamp); },
       fine: (amount, note) => { mission.record('fine', amount); ui.toast(`Протокол · ${note}`, 3); },
       boom: (level) => audio.boombox(level),
       shout: (level) => audio.shout(level),
@@ -634,7 +631,7 @@ async function boot(): Promise<void> {
       say: (who, line) => { ui.dialogue(who, line, null); audio.paper(); },
       hint: (id, text, keys) => ui.hint(id, text, keys),
       toast: (text) => ui.toast(text, 3),
-      blackout: (title, text, sec, mid, done, stamp) => ui.blackout(title, text, sec, mid, done, stamp),
+      blackout,
       boom: (level) => audio.boombox(level),
       shout: (level) => audio.shout(level),
       horn: (level) => audio.otherHorn(level),
@@ -689,7 +686,7 @@ async function boot(): Promise<void> {
     if (police.state !== 'idle' && police.state !== 'cool') return;
     const m = mission.snapshot();
     saveDay({
-      v: 1, day: profile.day, runs: profile.runs, at: Date.now(), planned: mission.planned, ...m,
+      v: 1, day: profile.day, runs: profile.runs, at: Date.now(), planned: mission.planned, ...m, horseTime: horseClock.time,
       extras: m.extras.filter(([label]) => !replayedExtra(label)),
       van: { x: vehicle.x, z: vehicle.z, yaw: vehicle.yaw, fuel: vehicle.fuel, damage: vehicle.damage, steer: vehicle.steerWear, rad: vehicle.radWear, pull: vehicle.pullDir, flat: vehicle.flat, coolant: vehicle.coolant, odometer: vehicle.odometer },
       roadStop: roadStop?.saved, letters: letters?.saved, herd: country.savedHerd,
@@ -804,14 +801,16 @@ async function boot(): Promise<void> {
     morning = false; eveningReturn = true; fromMorning = false;
     first = null; birth = null; seatGrandpa(false); showPorch(false);
     reset(); mission.relocate(vehicle.x, vehicle.z);
+    horseClock.enterEvening();
     atmo.setClock(18.5); input.enabled = true;
     ui.hideEnd(); ui.clearHint();
     startAlia(profile.returnEvening!, 'evening');
     ui.hint('homeward', aliaRide ? 'Вечер · домой в Урманлы. У своих ворот остановитесь и затяните ручник. Алия ждёт у остановки в Ключевске.' : 'Вечер · домой в Урманлы. У своих ворот остановитесь и затяните ручник.', 'M');
   };
-  const startEvening = async () => {
+  const startEvening = async (restart = false) => {
     if (!profile.returnEvening) { toMorning(); return; }
     today = boardFor(profile.returnEvening, profile.trust);
+    if (restart) horseClock.reset();
     if (!started) await begin(false, [], {evening:true});
     else startDay([], 'evening');
   };
@@ -824,7 +823,7 @@ async function boot(): Promise<void> {
     profile.wear = {steer:vehicle.steerWear,rad:vehicle.radWear,pull:vehicle.pullDir};
     delete profile.returnEvening; saveProfile(profile);
     input.enabled = false; ui.clearHint('homeward');
-    ui.blackout('Урманлы · дома', 'Мотор стих. За воротами горит свет, из дома зовут пить чай.', 2.5, () => {}, toMorning, 'Дома');
+    blackout('Урманлы · дома', 'Мотор стих. За воротами горит свет, из дома зовут пить чай.', 2.5, () => {}, toMorning, 'Дома');
   };
   const morningStart = () => {
     morning = true;
@@ -906,7 +905,7 @@ async function boot(): Promise<void> {
       const mc = morningCase(day, profile.cases);
       const then = () => { if (morning) { if (mc) playMorningCase(mc, card); else card(); } };
       const week = weekBefore(day, profile.cases);
-      if (week) ui.blackout(weekTitle(day), week, clamp(2.5 + week.length * 0.035, 4, 9), () => {}, then, '', true);
+      if (week) blackout(weekTitle(day), week, clamp(2.5 + week.length * 0.035, 4, 9), () => {}, then, '', true);
       else then();
     }, 900);
   };
@@ -925,7 +924,7 @@ async function boot(): Promise<void> {
       mark('done');
       if (mc.fade) {
         const f = mc.fade;
-        ui.blackout(f.title, f.text, 4.5, () => {}, () => {
+        blackout(f.title, f.text, 4.5, () => {}, () => {
           if (!morning) return;
           ui.dialogue(mc.who, f.thanks, null);
           morningExtra = [`Выручил соседа · ${mc.who.toLowerCase()}`, f.money, 2];
@@ -1115,7 +1114,9 @@ async function boot(): Promise<void> {
     if (!free) { mission = newMission(orders); atmo.setDayWeather(today.weather); dayWorld(); snowNow = today.snow; if (!quiet) newEncounters(at.resume); else endDaySystems(); if (!quiet && muhaHelps()) mission.grantHeadStart(90); }
     else { atmo.setDayWeather(null); story?.dispose(); story = null; }
     if (at.resume) mission.restore(at.resume);
-    country.alignHerd(at.evening ? 'evening' : villageDayPart(), at.resume?.herd, true);
+    horseClock.reset(mission.time, at.resume?.horseTime);
+    if (at.evening) horseClock.enterEvening();
+    country.alignHerd(horseClock.phase(atmo.fixedHour), at.resume?.herd, true);
     policeDay();
     if (!free) seatGrandpa(false);
     // a run starts with the van as the last one left it; the sandbox is always a fresh one
@@ -1316,6 +1317,7 @@ async function boot(): Promise<void> {
     const home = at === 'home';
     cabin.setDocumentsVisible(sandbox || profile.runs > 0 || orders.length > 0);
     eveningReturn = false; atmo.setClock(null);
+    if (home || at === 'post') horseClock.reset();
     aliaRide?.dispose(); aliaRide = null;
     // a scene still playing ends now (the camera back in the cab)
     narrative.cancel();
@@ -1361,7 +1363,7 @@ async function boot(): Promise<void> {
     checkpoint();
   };
   // the morning's drive has no orders yet: «заново» is the yard again
-  ui.onRestart = () => { if (eveningReturn) void startEvening(); else if (morning) startDay([], 'home'); else startDay(mission.planned); };
+  ui.onRestart = () => { if (eveningReturn) void startEvening(true); else if (morning) startDay([], 'home'); else startDay(mission.planned); };
   input.onAnyKey = () => { lastKeyboard = performance.now(); ui.setTouchMode(false); };
   window.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') ui.setTouchMode(true); }, { capture: true });
 
@@ -1525,6 +1527,13 @@ async function boot(): Promise<void> {
       head.position.z += neckRadius * (1 - windowLean) - eyeRadius * Math.cos(head.rotation.y);
     }
 
+    const previousHorseTime = horseClock.time;
+    if (sandbox) horseClock.setSandboxHour(atmo.fixedHour);
+    const villageRunning = started && !mission.finished && !fromMorning && !cut.active && !narrative.active
+      && !blackouts && !ui.storyOpen && !ui.choiceOpen && !ui.boardOpen;
+    const horseTime = horseClock.advance(villageRunning ? dt : 0, sandbox);
+    if (sandbox && atmo.fixedHour === null && horseTime < previousHorseTime) country.alignHerd('morning');
+
     // a scene outside the cab has the camera
     cut.update(dt);
     narrative.update(dt);
@@ -1558,11 +1567,11 @@ async function boot(): Promise<void> {
     world.setAtmosphere(atmo.state.dark, atmo.state.wet, atmo.state.skyColor, atmo.state.fogColor);
     world.setSnow(snowNow);
     world.update(dt, t, camWorld, started && !narrative.active ? { x: vehicle.x, z: vehicle.z, vx: pvx, vz: pvz } : undefined);
-    const villagePhase = villageDayPart();
+    const villagePhase = horseClock.phase(atmo.fixedHour);
     const observer = started ? { x: vehicle.x, z: vehicle.z, yaw: vehicle.yaw, speed: Math.abs(vehicle.vx) } : { x: camWorld.x, z: camWorld.z, speed: 0 };
     world.laundry.update(t, observer, { phase: villagePhase, wind: atmo.state.wind, rain: Math.max(atmo.state.rain, snowNow), dark: atmo.state.dark });
     country.update(narrative.active ? 0 : dt, observer, { phase: villagePhase, rain: atmo.state.rain, dark: atmo.state.dark, snow: snowNow });
-    const life = world.updateLife(narrative.active ? 0 : dt, t, vehicle.x, vehicle.z, pvx, pvz, atmo.state.dark, vehicle.yaw, camWorld);
+    const life = world.updateLife(narrative.active ? 0 : dt, t, vehicle.x, vehicle.z, pvx, pvz, atmo.state.dark, vehicle.yaw, camWorld, horseClock.time);
     // falling snow melts on the warm glass: the wipers have work in winter too
     const onGlass = Math.max(atmo.state.rain, atmo.state.snow * 0.5);
     cabin.update(dt, vehicle, onGlass, atmo.state.dark);

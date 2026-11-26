@@ -3253,7 +3253,7 @@ export class World {
   private wetNow = 0;
 
   /** Traffic, train, crossing and mangal smoke; returns what the audio needs. */
-  updateLife(dt: number, t: number, px: number, pz: number, pvx: number, pvz: number, dark: number, pyaw = 0, cam?: THREE.Vector3): { rail: RailSound; traffic: TrafficSound } {
+  updateLife(dt: number, t: number, px: number, pz: number, pvx: number, pvz: number, dark: number, pyaw = 0, cam?: THREE.Vector3, horseTime = t): { rail: RailSound; traffic: TrafficSound } {
     const rail = this.rail.update(dt, t, px, pz, pvx, pvz, dark);
     this.pigeons?.update(dt, { x: px, z: pz }, dark, this.rainNow);
     const van = { x: px, z: pz, vx: pvx, vz: pvz, honk: this.honk };
@@ -3266,7 +3266,7 @@ export class World {
     this.cowPats.update(dt);
     this.updateEvents(dt, van, this.honk && !this.honkWas);
     this.honkWas = this.honk;
-    this.horseTraffic.update(dt, cam ?? van, van, pyaw);
+    this.horseTraffic.update(dt, cam ?? van, van, pyaw, horseTime);
     const traffic = this.traffic.update(dt, t, px, pz, pvx, pvz, this.wetNow, pyaw);
     setVehicleLamps(smoothstep(0.3, 0.7, dark));
     for (const s of this.smoke) {

@@ -40,6 +40,7 @@ const { outputFiles } = await build({
     export * as THREE from 'three';
     export { World } from './src/world/World';
     export { Ground } from './src/world/Ground';
+    export { HORSE_DAY, HORSE_EVENING, HORSE_NIGHT } from './src/world/HorseErrands';
     export { createTextures } from './src/core/textures';
     export { loadPeople } from './src/world/People';
     export { loadCars } from './src/world/Cars';
@@ -59,7 +60,7 @@ const { outputFiles } = await build({
 });
 
 try {
-  const { THREE, World, Ground, createTextures, loadPeople, loadCars, loadUaz, loadSoviet, loadAnimals } =
+  const { THREE, World, Ground, HORSE_DAY, HORSE_EVENING, HORSE_NIGHT, createTextures, loadPeople, loadCars, loadUaz, loadSoviet, loadAnimals } =
     await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
   await Promise.all([loadPeople(), loadCars(), loadUaz(), loadSoviet(), loadAnimals()]);
   const ground = new Ground();
@@ -70,7 +71,11 @@ try {
   assert.equal(traffic.group.parent, world.group);
   const remote = new THREE.Vector3(world.startPose.x, 0, world.startPose.z);
   const camera = new THREE.Vector3();
-  const tick = (dt, eye, van = remote) => world.updateLife(dt, 0, van.x, van.z, 0, 0, 0, 0, eye);
+  let time = 55;
+  const tick = (dt, eye, van = remote) => {
+    time += dt;
+    return world.updateLife(dt, 0, van.x, van.z, 0, 0, 0, 0, eye, time);
+  };
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   async function loadNear(root) {
     // A stationary cinematic camera can preload the rig even though the player's van is elsewhere.
@@ -136,6 +141,109 @@ try {
   tick(0, cart.position);
   assert.equal(requests.length, 3, 'Returning reuses the loaded rigs');
 
+  const [saddle, team] = traffic.horses;
+  const home = horse => horse.path.getPointAt(0);
+  const stop = horse => horse.path.getPointAt(horse.errand.outbound.to / horse.length);
+  const seek = (seconds, eye = remote) => traffic.update(0, eye, remote, 0, seconds);
+  const flatDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+  const wood = team.firewood;
+  const logCount = pile => pile.logs.filter(log => log.visible).length;
+  const counts = () => [logCount(wood.source), logCount(wood.aboard), logCount(wood.home)];
+  const pose = () => [team.distance, wheel.quaternion.toArray(), cartRig.mixer.time, driver.position.toArray(),
+    hand.getWorldPosition(new THREE.Vector3()).toArray().map(metres => metres.toFixed(5)), wood.inHand.visible, counts()];
+  seek(0, cart.position);
+  assert(flatDistance(rider.position, home(saddle)) < 1e-7 && flatDistance(cart.position, home(team)) < 1e-7);
+  assert.deepEqual(counts(), [8, 0, 0], 'Both start from home and the cart is empty');
+  seek(25);
+  assert(saddle.distance > 10 && team.distance > 5);
+  seek(team.errand.outbound.end + 10, stop(team));
+  assert(flatDistance(cart.position, stop(team)) < 1e-7, 'Cart pulls off and waits before loading');
+  assert.deepEqual(counts(), [8, 0, 0]);
+  const workTime = HORSE_DAY + 6.5;
+  seek(workTime, stop(team));
+  assert(driver.position.x > .6 && wood.inHand.visible, 'Driver dismounts and carries firewood while the cart waits');
+  assert.equal(counts().reduce((a, b) => a + b, 0) + 2, 8, 'Wood is conserved during handling');
+  const workingPose = pose();
+  seek(workTime, stop(team));
+  assert.deepEqual(pose(), workingPose, 'Paused worker, hooves, wheel and cargo remain in place');
+  seek(0);
+  seek(workTime, stop(team));
+  assert.deepEqual(pose(), workingPose, 'Seeking to the loading stop restores the same work pose');
+  seek(team.errand.inbound.start + 10, stop(team));
+  assert(team.distance > team.errand.outbound.to);
+  assert.equal(driver.position.length(), 0, 'Driver mounts again before leaving');
+  assert.deepEqual(counts(), [0, 8, 0]);
+  assert(wood.aboard.lashings.every(rope => rope.visible), 'Full stack is secured for travel');
+
+  const model = cartRig.model;
+  const boxInModel = object => {
+    object.updateWorldMatrix(true, true);
+    const bounds = new THREE.Box3();
+    for (let i = 0; i < object.geometry.attributes.position.count; i++) {
+      const point = object.getVertexPosition(i, new THREE.Vector3()).applyMatrix4(object.matrixWorld);
+      bounds.expandByPoint(model.worldToLocal(point));
+    }
+    return bounds;
+  };
+  const cargo = wood.aboard.logs.reduce((box, log) => box.union(boxInModel(log)), new THREE.Box3());
+  assert(cargo.min.x > -.55 && cargo.max.x < .55 && cargo.min.z > -3.33 && cargo.max.z < -2.48,
+    'Logs stay inside the rear bed and clear of the seat plank');
+  const probe = model.localToWorld(new THREE.Vector3(0, 1.1, -2.89));
+  const down = new THREE.Vector3(0, -1, 0).transformDirection(model.matrixWorld);
+  const [deck] = new THREE.Raycaster(probe, down).intersectObject(model.getObjectByName('CartChassis'));
+  assert(deck && Math.abs(model.worldToLocal(deck.point).y - cargo.min.y) < .012 && cargo.max.y < 1.02,
+    'The stack sits on the actual GLB deck');
+  const seatedDriver = boxInModel(driver.getObjectByName('Driver'));
+  assert(!seatedDriver.intersectsBox(cargo), 'Loaded firewood clears the seated driver');
+  for (const { node } of cartRig.wheels) assert(!boxInModel(node).intersectsBox(cargo), 'Cargo clears spinning wheels');
+  seek(team.errand.inbound.end + 10.5, home(team));
+  assert(flatDistance(cart.position, home(team)) < 1e-7 && wood.inHand.visible, 'Driver unloads at home');
+  seek(HORSE_EVENING, stop(saddle));
+  assert(flatDistance(rider.position, stop(saddle)) < 1e-7);
+  assert.deepEqual(counts(), [0, 0, 8]);
+  assert.equal(wood.source.collider.x, 1e9, 'Empty wood pickup no longer obstructs the verge');
+  assert.equal(wood.home.collider.x, wood.home.group.position.x, 'Unloaded wood occupies the home verge');
+  seek(HORSE_EVENING + 35, stop(saddle));
+  assert(saddle.distance > saddle.errand.outbound.to, 'Rider leaves the hay meadow in the evening');
+  seek(HORSE_NIGHT, home(saddle));
+  assert(flatDistance(rider.position, home(saddle)) < 1e-7, 'Rider spends the night at home');
+  const nightGait = saddle.rig.mixer.time;
+  traffic.update(.05, home(saddle), remote, 0, HORSE_NIGHT + .05);
+  assert.equal(saddle.rig.mixer.time, nightGait);
+  assert.equal(saddle.speed, 0);
+  for (const horse of [saddle, team]) {
+    for (const endpoint of [home(horse), stop(horse)]) {
+      assert(ground.nearestRoad(endpoint.x, endpoint.z, 9).d > 3.5, 'Stops leave the through lane clear');
+    }
+  }
+
+  const samples = [0, 24, 180, HORSE_DAY, HORSE_DAY + 8, 415, 620, HORSE_EVENING, HORSE_EVENING + 100, HORSE_NIGHT];
+  function simulate(dt) {
+    seek(0);
+    let elapsed = 0;
+    return samples.map(target => {
+      while (elapsed < target) {
+        const next = Math.min(elapsed + dt, target);
+        traffic.update(next - elapsed, remote, remote, 0, next);
+        elapsed = next;
+      }
+      return [saddle.distance, team.distance].map(metres => metres.toFixed(7)).concat(counts());
+    });
+  }
+  assert.deepEqual(simulate(.05), simulate(.2), 'Unobstructed day is frame-rate and speed invariant while culled');
+  const stepped = simulate(.2);
+  assert.deepEqual(stepped, samples.map(seconds => {
+    const fresh = new traffic.constructor(ground, [], []);
+    fresh.update(0, remote, remote, 0, seconds);
+    const [riderState, cartState] = fresh.horses;
+    const freshWood = cartState.firewood;
+    const state = [riderState.distance, cartState.distance].map(metres => metres.toFixed(7))
+      .concat(logCount(freshWood.source), logCount(freshWood.aboard), logCount(freshWood.home));
+    fresh.dispose();
+    return state;
+  }), 'Fresh loads reproduce the full daily cycle');
+  console.log('PASS: clock seeks, full day at two step sizes, both stops, hauling, driver work, cargo bounds and night rest');
+
   const moving = new Set(world.colliders.dynamic);
   for (const horse of traffic.horses) {
     let previousYaw, previousY;
@@ -196,8 +304,34 @@ try {
         assert(roads.has(id), `Rider route reaches ${id} on the built roads`);
       }
     } else {
-      assert.equal(cartCrossings.length, 2, 'The cart crosses the main road at both turnarounds');
-      assert(cartCrossings[0] > ground.marks.zarEnd && cartCrossings[1] < ground.marks.zarStart);
+      const stationed = (distance) => {
+        horse.progress = distance;
+        traffic.place(horse);
+        const { x, z } = horse.root.position;
+        const yaw = horse.yaw;
+        const tx = Math.sin(yaw), tz = Math.cos(yaw);
+        let clearance = Infinity;
+        let rootLat = 0;
+        let rootS = 0;
+        for (const [lat, along] of offsets) {
+          const px = x + tz * lat + tx * along, pz = z - tx * lat + tz * along;
+          const at = ground.nearestRoad(px, pz, 12);
+          assert(at && at.sample.road === ground.main, 'Planned cart stop stays on the Zarechye road');
+          const half = at.sample.road.zoneAt(at.s).width / 2;
+          clearance = Math.min(clearance, Math.abs(at.lat) - half);
+          if (lat === 0 && along === 0) { rootLat = at.lat; rootS = at.s; }
+        }
+        assert(clearance > 0, `Cart clears the road edge at ${x.toFixed(2)}, ${z.toFixed(2)}`);
+        return { rootLat, rootS };
+      };
+      const homeStop = stationed(0);
+      const woodStop = stationed(horse.errand.outbound.to);
+      assert(homeStop.rootLat * woodStop.rootLat < 0, 'Home and the woodlot stand on opposite verges');
+      assert.equal(cartCrossings.length, 2, 'The cart crosses back only at the two turnarounds');
+      const lo = Math.min(homeStop.rootS, woodStop.rootS), hi = Math.max(homeStop.rootS, woodStop.rootS);
+      const nearTurn = Math.min(...cartCrossings), farTurn = Math.max(...cartCrossings);
+      assert(nearTurn < lo - 6 && farTurn > hi + 6, 'Turnarounds sit beyond this home and woodlot');
+      assert(lo - nearTurn < 70 && farTurn - hi < 70, 'Both turnarounds stay within the neighbourhood of their stops');
     }
     console.log(`${horse.root.name}: ${horse.length.toFixed(1)} m loop clear of static obstacles`);
   }
@@ -206,6 +340,7 @@ try {
   assert(!traffic.group.parent);
   assert.equal(world.traffic.actors.length, 0);
   assert(traffic.horses.every(horse => !world.colliders.dynamic.includes(horse.collider) && !horse.root.children.length));
+  assert(traffic.sceneryColliders.every(collider => !world.colliders.dynamic.includes(collider)));
 
   const unloaded = new traffic.constructor(ground, [], []);
   const loadingRider = unloaded.horses[0];
