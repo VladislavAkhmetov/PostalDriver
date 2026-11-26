@@ -66,8 +66,8 @@ function roadPoint(road: Road, s: number, lat: number, along = 0): THREE.Vector3
 }
 
 /** Each part includes its start and meets the next part at its end. */
-function appendRoad(points: THREE.Vector3[], road: Road, from: number, to: number, lane: (s: number) => number, step = 5): void {
-  const count = Math.max(1, Math.ceil(Math.abs(to - from) / step));
+function appendRoad(points: THREE.Vector3[], road: Road, from: number, to: number, lane: (s: number) => number): void {
+  const count = Math.ceil(Math.abs(to - from) / 5);
   for (let i = 0; i < count; i++) {
     const s = THREE.MathUtils.lerp(from, to, i / count);
     points.push(roadPoint(road, s, lane(s)));
@@ -116,28 +116,26 @@ function cartRoute(ground: Ground) {
   const road = ground.main;
   const { zarStart } = ground.marks;
   const points: THREE.Vector3[] = [];
-  // Opposite verges on the open approach, short of the yards and the bog.
-  // The bulb near zarStart+113 put an axle past the rendered shoulder.
-  const start = zarStart - 52, end = zarStart - 6;
-  const home = zarStart - 18, pickup = zarStart - 34;
-  const radius = 4.35;
+  const start = zarStart - 34, end = zarStart + 138;
+  const home = zarStart + 83, pickup = zarStart - 20;
+  const radius = 4.65;
   const right = (s: number) => THREE.MathUtils.lerp(radius, 1.95, smoothstep(0, 20, Math.min(s - start, end - s)));
   const outboundLane = (s: number) => Math.max(right(s), 1.95 + 2.85 * (1 - smoothstep(3, 14, Math.abs(s - pickup))));
   const homeLane = (s: number) => -Math.max(right(s), 1.95 + 2.85 * (1 - smoothstep(3, 18, Math.abs(s - home))));
   const turn = (s: number, dir: 1 | -1) => {
-    for (let i = 0; i < 18; i++) {
-      const a = Math.PI * i / 18;
+    for (let i = 0; i < 12; i++) {
+      const a = Math.PI * i / 12;
       points.push(roadPoint(road, s, dir * radius * Math.cos(a), dir * radius * Math.sin(a)));
     }
   };
-  // Two-metre samples keep the closed spline from bulging past the shoulder edge.
-  appendRoad(points, road, home, start, homeLane, 2);
+  // The two ends widen into the verge, leaving room for a continuous forward turn.
+  appendRoad(points, road, home, start, homeLane);
   turn(start, -1);
-  appendRoad(points, road, start, pickup, outboundLane, 2);
+  appendRoad(points, road, start, pickup, outboundLane);
   const stopIndex = points.length;
-  appendRoad(points, road, pickup, end, outboundLane, 2);
+  appendRoad(points, road, pickup, end, outboundLane);
   turn(end, 1);
-  appendRoad(points, road, end, home, homeLane, 2);
+  appendRoad(points, road, end, home, homeLane);
   return { points, stopIndex };
 }
 
