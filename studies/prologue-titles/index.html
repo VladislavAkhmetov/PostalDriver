@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Village Post</title>
+<style>
+  :root { color-scheme: dark; text-size-adjust: 100%; }
+  body { margin: 0; overflow: hidden; background: #000; }
+
+  #train, #courtyard, #shade, #blackout {
+    position: absolute;
+    inset: 0;
+  }
+
+  #train canvas { display: block; }
+  #courtyard { width: 100%; height: 100%; object-fit: cover; }
+
+  #shade {
+    background: radial-gradient(ellipse 58% 21% at 50% 45.5%,
+      rgb(12 12 9 / .74), rgb(12 12 9 / .55) 48%, rgb(12 12 9 / .25) 76%, transparent);
+    opacity: 0;
+  }
+
+  .card {
+    position: absolute;
+    top: 45.5%;
+    left: 50%;
+    width: min(92%, 1080px);
+    transform: translate(-50%, -50%);
+    color: #f6edd9;
+    font: 400 clamp(16px, min(3.52vw, 6.25vh), 46px)/1.18 Georgia, 'PT Serif', serif;
+    text-align: center;
+    text-shadow: 0 1px 5px rgb(10 9 7 / .75);
+    opacity: 0;
+  }
+
+  .card p { margin: 0; text-wrap: balance; }
+  .card .place {
+    margin-bottom: .7em;
+    font-size: clamp(12px, 1.33vw, 17px);
+    line-height: 1.2;
+    font-variant-caps: small-caps;
+    letter-spacing: .12em;
+  }
+
+  #blackout { background: #000; }
+
+  @media (orientation: portrait) {
+    #courtyard { object-position: 44% center; }
+    #shade { background-size: 110% 100%; background-position: center; }
+    .card { width: 84%; font-size: clamp(18px, 5.15vw, 40px); line-height: 1.24; }
+    .card .place { font-size: clamp(12px, 3vw, 17px); }
+  }
+</style>
+<body>
+  <div id="train" aria-hidden="true"></div>
+  <img id="courtyard" src="./courtyard.jpg" alt="" hidden>
+  <div id="shade" aria-hidden="true"></div>
+  <section class="card" data-start="1.35" data-end="7.55" hidden>
+    <p class="place">Башкортостан · Май 1998</p>
+    <p>Тимур едет домой из армии.</p>
+    <p>Этот берег он помнит с детства.</p>
+  </section>
+  <section class="card" data-start="10.95" data-end="17.6" hidden>
+    <p class="place">Урманлы · Два дня спустя</p>
+    <p>Картатай уезжает в санаторий.</p>
+    <p>Пока его нет, почту будет возить внук.</p>
+  </section>
+  <section class="card" data-start="18.0" data-end="23.55" hidden>
+    <p class="place">Картатай</p>
+    <p>— Садись за руль, улым.</p>
+    <p>До автобуса успеем. Я дорогу покажу.</p>
+  </section>
+  <div id="blackout" aria-hidden="true"></div>
+
+  <script type="module">
+    import { DefaultLoadingManager } from 'three';
+    import { RetroRenderer } from '/src/core/Renderer.ts';
+    import { createTextures } from '/src/core/textures.ts';
+    import { TrainScenery } from '/src/world/TrainScenery.ts';
+    import { studyCatenary } from './rail.ts';
+
+    const duration = 24;
+    const cut = 10;
+    const dissolve = .65;
+    const train = document.querySelector('#train');
+    const courtyard = document.querySelector('#courtyard');
+    const shade = document.querySelector('#shade');
+    const blackout = document.querySelector('#blackout');
+    const cards = Array.from(document.querySelectorAll('.card'), node => ({
+      node, start: Number(node.dataset.start), end: Number(node.dataset.end),
+    }));
+
+    window.studyReady = false;
+    const previousLoad = DefaultLoadingManager.onLoad;
+    const previousError = DefaultLoadingManager.onError;
+    const sceneImages = new Promise((resolve, reject) => {
+      DefaultLoadingManager.onLoad = resolve;
+      DefaultLoadingManager.onError = url => reject(new Error(`Could not load ${url}`));
+    });
+
+    const renderer = new RetroRenderer(train);
+    const scenery = new TrainScenery(createTextures());
+    scenery.scene.add(studyCatenary());
+    scenery.reducedMotion = { matches: false };
+    // Keep the painted lettering below the title's reading area in this shot.
+    scenery.door.stencilSpace.position.y = -.13;
+    const skyStart = scenery.atmo.time;
+    let currentTime = 0;
+
+    function smooth01(value) {
+      const x = Math.max(0, Math.min(1, value));
+      return x * x * (3 - 2 * x);
+    }
+
+    window.frame = time => {
+      if (!Number.isFinite(time)) return;
+      currentTime = Math.max(0, Math.min(duration, time));
+      const yardShot = currentTime >= cut;
+      train.hidden = yardShot;
+      courtyard.hidden = !yardShot;
+      const yardTime = Math.max(0, currentTime - cut);
+      courtyard.style.transform = `scale(${1 + .015 * yardTime / (duration - cut)})`;
+
+      if (!yardShot) {
+        // TrainScenery uses a fixed weather sample. Freeze its blend and seek the sky clock directly.
+        scenery.prevT = currentTime;
+        scenery.atmo.time = skyStart + currentTime;
+        scenery.render(renderer, currentTime);
+      }
+
+      let shadeOpacity = 0;
+      for (const { node, start, end } of cards) {
+        const opacity = smooth01(Math.min(currentTime - start, end - currentTime) / dissolve);
+        node.hidden = opacity === 0;
+        node.style.opacity = opacity;
+        shadeOpacity = Math.max(shadeOpacity, opacity);
+      }
+      shade.style.opacity = shadeOpacity;
+      blackout.style.opacity = 1 - smooth01(Math.min(currentTime, duration - currentTime) / .65);
+    };
+
+    try {
+      await Promise.all([
+        sceneImages.then(() => scenery.birdCherry.image.decode()),
+        scenery.door.plateTexture.image.decode(),
+        courtyard.decode(),
+        document.fonts.ready,
+      ]);
+    } finally {
+      DefaultLoadingManager.onLoad = previousLoad;
+      DefaultLoadingManager.onError = previousError;
+    }
+
+    function resize() {
+      renderer.resize(Math.max(1, innerWidth), Math.max(1, innerHeight));
+      window.frame(currentTime);
+    }
+
+    renderer.renderer.compile(scenery.scene, scenery.camera);
+    renderer.renderer.initTexture(scenery.door.plateTexture);
+    renderer.renderer.initTexture(scenery.birdCherry);
+    resize();
+    renderer.renderer.getContext().finish();
+    window.addEventListener('resize', resize);
+    window.studyReady = true;
+  </script>
+</body>
+</html>
