@@ -582,7 +582,8 @@ export class World {
           const yBase = profile
             ? g.woodlandRoadHeight(road, s, lat, zone) + 0.012 * fade
             : p.y + road.detail(s, lat, zone) + lift + off;
-          return [x, this.rail.crossingRoadHeight(x, z, yBase), z];
+          const trackY = hunters && fade < 0.85 ? Math.max(yBase, g.terrainAt(x, z) + 0.007) : yBase;
+          return [x, this.rail.crossingRoadHeight(x, z, trackY), z];
         });
         // Darker wheel ruts on the original strips, with separate coloration for cultivated ground.
         const shade = 0.9 + noise2(s * 0.04, 1, 12) * 0.16;
@@ -608,7 +609,7 @@ export class World {
       });
       for (let i = 0; i < rows.length - 1; i++) {
         const A = rows[i], B = rows[i + 1];
-        if (A.fade < 0.05 && B.fade < 0.05) continue;
+        if (A.fade === 0 && B.fade === 0) continue;
         const midS = (A.s + B.s) / 2;
         const zone = road.zoneAt(midS);
         const surf = road.surfaceAt(midS, zone);
@@ -640,7 +641,11 @@ export class World {
             let edge = beyond > 0
               ? clamp(beyond / Math.max(physical * 0.72, 0.8), 0, 1)
               : clamp((Math.abs(lat - row.line) - 0.95) / Math.max(row.half - 0.95, 0.4), 0, 0.55);
-            if (hunters) edge = lerp(1, edge, row.fade);
+            if (hunters && row.fade < 1) {
+              const wheelWear = 1 - smoothstep(0.13, 0.40, Math.abs(Math.abs(lat - row.line) - 0.74));
+              const fadeLimit = lerp(0.67, lat < row.line ? 0.12 : 0.28, wheelWear);
+              edge = lerp(1, edge, smoothstep(0.005, fadeLimit, row.fade));
+            }
             dst.wood!.push(lat - row.line, woodlandWetness(road, row.s, lat), edge, row.s);
             dst.meta!.push(earthMix, salt);
             if (tinted) {
@@ -714,7 +719,7 @@ export class World {
           let edge = row.verge ? clamp(beyond / (physical * 0.85), 0, 1) : 0;
           if (hunters && row.verge) edge = Math.min(1, edge + (1 - row.fade) * smoothstep(0.3, 1.5, Math.abs(lat)));
           sh.wood!.push(lat - row.line, row.verge ? woodlandWetness(road, row.s, lat) : 0, edge, row.s);
-          sh.meta!.push(row.verge ? 1 : 0, salt);
+          sh.meta!.push(row.verge ? row.fade : 0, salt);
         };
         for (const side of [-1, 1] as const) {
           const SA = shoulder(A, side), SB = shoulder(B, side);

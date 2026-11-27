@@ -1245,7 +1245,9 @@ export class Ground {
     const weight = woodlandVergeWeight(road, s);
     const fall = woodlandCrossfall(road, s) * side * beyond * weight;
     const edge = y + road.detail(s, side * half, zone) + offset * weight;
-    return lerp(ground, edge + fall, end * (1 - smoothstep(0, width, beyond)));
+    const dip = smoothstep(0.6, 3.5, beyond) * (1 - smoothstep(3.5, width, beyond));
+    const swale = (noise2(s * 0.085, side * 5.3, 418) - 0.52) * 0.24 * dip * weight;
+    return lerp(ground, edge + fall + swale, end * (1 - smoothstep(0, width, beyond)));
   }
 
   private buildHomeForestCells(): void {

@@ -135,7 +135,15 @@ export function shadeWoodlandVerge(mat: THREE.MeshLambertMaterial, textures: Tex
         ${noise}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec3 terrainLook = diffuseColor.rgb;
-        ${blend}`)
+        ${blend}
+        if (vWoodMeta.x > 0.001) {
+          float margin = max(vWood.z, 0.0);
+          float scatter = woodNoise(vWoodXZ * 0.39) + 0.31 * woodNoise(vWoodXZ * 1.26);
+          float width = 0.10 + 0.59 * woodNoise(vec2(vWood.w * 0.16, sign(vWood.x) * 4.0 + vWoodMeta.y));
+          float exposed = (1.0 - smoothstep(width * 0.26, width + 0.07, margin)) * smoothstep(0.23, 0.85, scatter);
+          vec3 shoulderSoil = mix(texture2D(woodLitter, vWoodXZ / 3.8).rgb, texture2D(woodEarth, vWoodXZ / 2.2).rgb, 0.55);
+          diffuseColor.rgb = mix(diffuseColor.rgb, shoulderSoil * diffuse * vec3(0.94, 0.85, 0.72), exposed * vWoodMeta.x);
+        }`)
       .replace('float k = clamp(uSnow * smoothstep', 'float k = clamp(uSnow * (1.0 - 0.45 * trackBare) * smoothstep')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${sheen}`);
   });
