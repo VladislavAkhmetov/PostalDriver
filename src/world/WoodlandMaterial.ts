@@ -13,15 +13,20 @@ const noise = /* glsl */ `
     return mix(mix(woodHash(cell), woodHash(cell + vec2(1.0, 0.0)), f.x),
                mix(woodHash(cell + vec2(0.0, 1.0)), woodHash(cell + vec2(1.0, 1.0)), f.x), f.y);
   }
+  float ruralWheelStroke(float lat, float grain) {
+    return 1.0 - smoothstep(0.10, 0.30 + 0.07 * grain, abs(abs(lat) - 0.725));
+  }
 `;
 
 const vary = /* glsl */ `
   attribute vec4 woodland; // lat from the worn line, wetness, edge, station
-  attribute vec2 woodMeta; // mix, salt
+  attribute vec3 woodMeta; // mix, salt, rural-only weight
   attribute vec3 woodTint;
+  attribute vec3 ruralTrack; // signed margin, bypass centre offset, bypass wear
   varying vec4 vWood;
-  varying vec2 vWoodMeta;
+  varying vec3 vWoodMeta;
   varying vec3 vWoodTint;
+  varying vec3 vRuralTrack;
   varying vec2 vWoodXZ;
 `;
 
@@ -34,7 +39,7 @@ const blend = /* glsl */ `
     float lat = vWood.x;
     float wet = vWood.y;
     float edge = vWood.z;
-    float salt = vWoodMeta.y * 17.0;
+    float salt = abs(vWoodMeta.y) * 17.0;
     float leftC = -0.78 + (woodNoise(vec2(s * 0.017 + salt, 1.7)) - 0.5) * 0.62;
     float rightC = 0.68 + (woodNoise(vec2(s * 0.021 + salt, 4.3)) - 0.5) * 0.48;
     float leftW = 0.15 + 0.13 * woodNoise(vec2(s * 0.02, salt + 3.0));
@@ -60,6 +65,36 @@ const blend = /* glsl */ `
     vec3 duff = texture2D(woodLitter, world / 4.15 + vec2(salt, 0.2)).rgb;
     soil = mix(soil, duff * vec3(0.92, 0.86, 0.74), litter);
     vec3 wood = mix(soil * vec3(0.78, 0.92, 1.02) * diffuse, terrainLook, grass);
+    float rural = clamp(vWoodMeta.z, 0.0, 1.0);
+    if (rural > 0.001) {
+      // Both meshes sample one band of loam and turf across the nominal strip edge.
+      float margin = vRuralTrack.x;
+      float soilNoise = woodNoise(world * 0.48 + salt);
+      float grain = woodNoise(world * 1.62 + salt);
+      float waviness = (speckle - 0.5) * 0.95 + (soilNoise - 0.5) * 0.95 + (grain - 0.5) * 0.42;
+      float turf = smoothstep(-0.88, 0.97, margin + waviness);
+      float wheel = ruralWheelStroke(lat, grain);
+      float shiftedLat = lat - vRuralTrack.y;
+      float bypass = vRuralTrack.z;
+      float bypassWheel = ruralWheelStroke(shiftedLat, grain) * bypass;
+      float firmEdge = (1.0 - smoothstep(0.62, 1.19, abs(shiftedLat))) * bypass;
+      vec3 kept = diffuseColor.rgb;
+      kept *= mix(vec3(1.0), vec3(0.77, 0.73, 0.67), wheel * mix(0.28, 0.56, wet));
+      float rim = smoothstep(0.16, 0.48, wet) * (1.0 - smoothstep(0.52, 0.88, wet));
+      kept = mix(kept, kept * vec3(0.68, 0.71, 0.67), rim * 0.42);
+      vec3 bankEarth = mix(loam, loamWide, 0.42) * diffuse;
+      vec3 edgeEarth = bankEarth * mix(vec3(0.76, 0.71, 0.60), vec3(0.98, 0.94, 0.82), soilNoise);
+      vec3 ruralSoil = mix(kept, edgeEarth, smoothstep(-1.35, -0.12, margin));
+      vec3 packedEarth = bankEarth * mix(vec3(0.98, 0.89, 0.71), vec3(1.22, 1.12, 0.92), grain);
+      ruralSoil = mix(ruralSoil, packedEarth, firmEdge * 0.18 + bypassWheel * 0.61);
+      turf *= 1.0 - bypassWheel * mix(0.68, 0.52, smoothstep(-0.38, 0.44, margin));
+      vec3 ruralGrass = texture2D(woodGrass, world / 6.0).rgb * vWoodTint * diffuse;
+      ruralGrass = mix(ruralGrass, terrainLook, smoothstep(0.24, 1.45, margin));
+      vec3 ruralCol = mix(ruralSoil, ruralGrass, turf);
+      wood = mix(wood, ruralCol, rural);
+      grass = mix(grass, turf, rural);
+      tracks = mix(tracks, max(wheel, bypassWheel), rural);
+    }
     diffuseColor.rgb = mix(diffuseColor.rgb, wood, vWoodMeta.x);
     trackBare = vWoodMeta.x * max(tracks, (1.0 - grass) * 0.7);
   }
@@ -85,10 +120,11 @@ function attach(mat: THREE.MeshLambertMaterial, key: string, edit: (shader: Para
         vWood = woodland;
         vWoodMeta = woodMeta;
         vWoodTint = woodTint;
+        vRuralTrack = ruralTrack;
         vWoodXZ = position.xz;`);
     edit(shader);
   };
-  mat.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}wood-${key}`;
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}wood-${key}-flush`;
 }
 
 /** Dirt and mud strips: world-space earth where woodMeta.x > 0, legacy map everywhere else. */
@@ -107,8 +143,9 @@ export function shadeWoodlandCarriage(
         uniform sampler2D woodLitter;
         uniform sampler2D woodGrass;
         varying vec4 vWood;
-        varying vec2 vWoodMeta;
+        varying vec3 vWoodMeta;
         varying vec3 vWoodTint;
+        varying vec3 vRuralTrack;
         varying vec2 vWoodXZ;
         ${noise}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
@@ -120,29 +157,49 @@ export function shadeWoodlandCarriage(
 }
 
 /** Grass shoulders. Legacy vertices (woodMeta.x = 0) keep the old tint; woodland verges match the terrain. */
-export function shadeWoodlandVerge(mat: THREE.MeshLambertMaterial, textures: Textures): void {
+export function shadeWoodlandVerge(
+  mat: THREE.MeshLambertMaterial,
+  textures: Textures,
+  grass: { value: THREE.Texture },
+): void {
   attach(mat, 'verge', (shader) => {
     shader.uniforms.woodEarth = { value: textures.woodlandEarth };
     shader.uniforms.woodLitter = { value: textures.forestLitter };
+    shader.uniforms.woodGrass = grass;
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         uniform sampler2D woodEarth;
         uniform sampler2D woodLitter;
+        uniform sampler2D woodGrass;
         varying vec4 vWood;
-        varying vec2 vWoodMeta;
+        varying vec3 vWoodMeta;
         varying vec3 vWoodTint;
+        varying vec3 vRuralTrack;
         varying vec2 vWoodXZ;
         ${noise}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec3 terrainLook = diffuseColor.rgb;
         ${blend}
-        if (vWoodMeta.x > 0.001) {
+        float legacyMix = vWoodMeta.x * (1.0 - vWoodMeta.z);
+        if (legacyMix > 0.001 && vWoodMeta.y < 0.0) {
+          float margin = max(vWood.z, 0.0);
+          float salt = abs(vWoodMeta.y);
+          float n1 = woodNoise(vec2(vWood.w * 0.09, vWood.x * 0.41 + sign(vWood.x) * 3.0 + salt * 8.0));
+          float n2 = woodNoise(vWoodXZ * 0.22 + salt);
+          float n3 = woodNoise(vWoodXZ * 0.71 + 4.0);
+          float tongue = smoothstep(0.58, 0.88, n1);
+          float fade = 1.0 - smoothstep(0.04 + 0.28 * n1, 0.62 + 0.85 * n3, margin);
+          float soilPatch = smoothstep(0.36, 0.74, n2 * 0.62 + n3 * 0.38) * (1.0 - tongue * 0.92);
+          vec3 shoulderSoil = mix(texture2D(woodLitter, vWoodXZ / 4.2).rgb, texture2D(woodEarth, vWoodXZ / 2.6).rgb, 0.42 + 0.46 * n3);
+          shoulderSoil *= mix(vec3(0.70, 0.62, 0.50), vec3(1.08, 0.98, 0.84), n2);
+          diffuseColor.rgb = mix(diffuseColor.rgb, shoulderSoil * diffuse * vec3(0.90, 0.82, 0.68), fade * soilPatch * legacyMix);
+        } else if (legacyMix > 0.001) {
           float margin = max(vWood.z, 0.0);
           float scatter = woodNoise(vWoodXZ * 0.39) + 0.31 * woodNoise(vWoodXZ * 1.26);
           float width = 0.10 + 0.59 * woodNoise(vec2(vWood.w * 0.16, sign(vWood.x) * 4.0 + vWoodMeta.y));
           float exposed = (1.0 - smoothstep(width * 0.26, width + 0.07, margin)) * smoothstep(0.23, 0.85, scatter);
           vec3 shoulderSoil = mix(texture2D(woodLitter, vWoodXZ / 3.8).rgb, texture2D(woodEarth, vWoodXZ / 2.2).rgb, 0.55);
-          diffuseColor.rgb = mix(diffuseColor.rgb, shoulderSoil * diffuse * vec3(0.94, 0.85, 0.72), exposed * vWoodMeta.x);
+          diffuseColor.rgb = mix(diffuseColor.rgb, shoulderSoil * diffuse * vec3(0.94, 0.85, 0.72), exposed * legacyMix);
         }`)
       .replace('float k = clamp(uSnow * smoothstep', 'float k = clamp(uSnow * (1.0 - 0.45 * trackBare) * smoothstep')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${sheen}`);

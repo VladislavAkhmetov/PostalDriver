@@ -91,6 +91,36 @@ export function woodlandEndFade(road: Road, s: number): number {
   return road.id === 'hunters-track' ? smoothstep(9, 72, road.length - s) : 1;
 }
 
+/** Ordinary unsealed tracks share the grade of the surrounding ground. */
+export function ruralTrackGroundWeight(road: Road, s: number): number {
+  const zone = road.zoneAt(s);
+  if (zone.surface !== 'dirt' && zone.surface !== 'mud') return 0;
+  switch (road.id) {
+    case 'home-road':
+      return 0;
+    case 'main': {
+      const deck = road.zones[6];
+      const fromDeck = Math.max(deck.from - s, s - deck.to);
+      return smoothstep(0, 30, s - road.zones[2].from) * smoothstep(9, 47, fromDeck);
+    }
+    case 'stub':
+      return smoothstep(0, 30, s - zone.from) * smoothstep(0, 30, zone.to - s);
+    case 'hunters-track':
+      return smoothstep(7, 33, s) * (1 - smoothstep(90, 129, s) * (1 - smoothstep(270, 301, s)))
+        * smoothstep(72, 107, road.length - s);
+    case 'field-road':
+      return smoothstep(5, 33, s) * smoothstep(5, 33, road.length - s);
+    case 'apiary':
+    case 'camp-road':
+      return smoothstep(7, 33, s);
+    default: {
+      const join = road.woodlandJoinAt;
+      const link = join === undefined ? 1 : smoothstep(8, 35, Math.abs(s - join));
+      return link * smoothstep(7, 33, s) * smoothstep(7, 33, road.length - s);
+    }
+  }
+}
+
 /** Woodland earth and planted verge treatment. Asphalt retains its original driving profile. */
 export function woodlandRoadWeight(road: Road, s: number): number {
   const z = road.zoneAt(s);
@@ -187,7 +217,7 @@ export function woodlandWetness(road: Road, s: number, lat: number): number {
 export function woodlandShoulderWidth(road: Road, s: number, side: -1 | 1): number {
   const wet = woodlandWetness(road, s, side * 1.55);
   const width = 7.5 + 2.3 * (noise2(s * 0.043, side * 3.7, 384) - 0.5) + wet * 1.1;
-  return lerp(2.6, width, woodlandVergeWeight(road, s));
+  return lerp(lerp(2.6, width, woodlandVergeWeight(road, s)), 4.2, ruralTrackGroundWeight(road, s));
 }
 
 export function woodlandCrossfall(road: Road, s: number): number {
