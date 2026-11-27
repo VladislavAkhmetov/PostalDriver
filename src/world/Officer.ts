@@ -20,7 +20,7 @@ let batonMat: THREE.MeshLambertMaterial | null = null;
 const SEAT_HIPS_Y = 0.465;
 const BATON_LENGTH = 0.5;
 const BATON_HANDLE = 0.075;
-const STRAP_DROP = 0.105;
+const STRAP_DROP = 0.21;
 const SALUTE_MAX_SECONDS = 3;
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -221,9 +221,10 @@ export class Officer {
       grip.quaternion.setFromUnitVectors(UP, new THREE.Vector3().crossVectors(fingers, normal));
       h.attach('PalmR', grip);
 
+      const cordMat = lam('#63564b');
       const cuff = palm.clone().addScaledVector(ends.R.dir, -0.012);
       const loopR = h.body === 'gai' ? 0.064 : 0.046;
-      const loop = mesh(new THREE.TorusGeometry(loopR, 0.004, 6, 16), M.black);
+      const loop = mesh(new THREE.TorusGeometry(loopR, 0.0045, 6, 16), cordMat);
       loop.position.copy(cuff);
       loop.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), ends.R.dir);
       h.attach('LowerArmR', loop);
@@ -233,7 +234,7 @@ export class Officer {
 
       const rod = new THREE.Group();
       rod.add(mesh(new THREE.CylinderGeometry(0.019, 0.016, BATON_LENGTH, 8), batonMat, 0, BATON_LENGTH / 2 - BATON_HANDLE, 0));
-      const cord = mesh(new THREE.CylinderGeometry(0.004, 0.004, 1, 6), M.black);
+      const cord = mesh(new THREE.CylinderGeometry(0.0045, 0.0045, 1, 6), cordMat);
       this.group.add(rod, cord);
       this.baton = { grip, wrist, rod, cord, lastWrist: new THREE.Vector3(), hang: new THREE.Vector3(0, -1, 0), loose: 0 };
     }
