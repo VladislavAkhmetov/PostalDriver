@@ -6,6 +6,7 @@ import {
   BLUE, blueSign, directionSign, FOLK_SCHEMES, folkGableTex, folkGateTex, folkWindowGlow, folkWindowTex, gasServiceSign, kmPost, paint, prioritySign, settlementSign, Textures, warningSign, woodDirectionSign, yieldSign,
 } from '../core/textures';
 import { Ground, Poi, Road, Surface } from './Ground';
+import { homeForestShoulder } from './HomeForest';
 import { type ApproachKind, forestJoin, STREET_DIVISIONS } from './UrmanlyStreet';
 import {
   boardFence, busStop, church, Collider, fence, garages, yardEntrance, yardGate, haystack, izba, khrushchyovka, Place,
@@ -289,6 +290,12 @@ export class World {
     this.buildPoles(b, r);
     this.buildSigns(b);
     this.buildVegetation(r);
+    // Saplings on the inside of the forest bend screen its exit from the driver's seat.
+    const saplings = mulberry32(458);
+    for (const [station, lateral, height] of [[270, 7, 6], [277, 6.1, 5], [282, 6.5, 8], [288, 6, 4], [297, 7.5, 6], [305, 7, 7], [314, 8, 5], [321, 8.5, 4]]) {
+      const f = ground.homeRoad.frame(station);
+      this.addTree(height < 6 ? 'bush' : 'birch', f.x + lateral * f.rx, f.z + lateral * f.rz, height, saplings);
+    }
     this.buildFauna(r);
     this.group.add(b.build(this.mats, 'static'));
 
@@ -344,7 +351,7 @@ export class World {
       lamp: lit(T.plaster, null, 2.2),
       asphalt: wet(L(T.asphalt)), gravel: wet(L(T.gravel)), dirt: wet(L(T.dirt)), fieldDirt: wet(L(T.fieldDirt)), mud: wet(L(T.mud)), wood: wet(L(T.planks)),
       shoulder: wet(L(T.grass)), terrain: wet(L(T.grass)),
-      urmanlyTerrain: wet(L(T.grass)),
+      urmanlyTerrain: wet(L(T.grass)), forestSoil: wet(L(T.urmanlySoil)),
     };
     const glow = folkWindowGlow();
     this.folk = FOLK_SCHEMES.map((sc, i) => {
@@ -363,7 +370,7 @@ export class World {
       this.mats[carvedWindowKey(style, true)] = lit(map, carvedGlow, 1.2, carvedCutout);
     }
     // winter: whatever faces the sky can take the snow; the roads take it packed and grey
-    const roads = new Set(['asphalt', 'gravel', 'dirt', 'fieldDirt', 'mud', 'wood']);
+    const roads = new Set(['asphalt', 'gravel', 'dirt', 'fieldDirt', 'forestSoil', 'mud', 'wood']);
     for (const [k, m] of Object.entries(this.mats)) snowy(m, roads.has(k) ? 'road' : 'ground');
     const fb = this.ground.fieldBelt;
     if (fb) {
@@ -532,16 +539,36 @@ export class World {
   }
 
   private buildRoads(): void {
-    const tile: Record<Surface | 'fieldDirt', number> = { asphalt: 8, gravel: 4, dirt: 4, fieldDirt: 24, mud: 4, wood: 2, grass: 4, water: 4 };
+    const tile: Record<Surface | 'fieldDirt' | 'forestSoil', number> = { asphalt: 8, gravel: 4, dirt: 4, fieldDirt: 24, forestSoil: 4, mud: 4, wood: 2, grass: 4, water: 4 };
     // one fixed column layout for the whole road (no T-junction cracks between zones),
     // fine enough to carve readable wheel ruts
     const LAT = Array.from({ length: 21 }, (_, i) => -1 + i * 0.1);
+    const HOME_LAT = Array.from({ length: 61 }, (_, i) => -1 + i / 30);
     const buf: Record<string, { p: number[]; u: number[]; c: number[]; fz?: number[] }> = {};
     const get = (k: string) => (buf[k] ??= { p: [], u: [], c: [] });
     const g = this.ground;
+    const homeShCol = (pt: number[], isOuter: boolean, wf: number, grassAmt = 1): [number, number, number] => {
+      const shadeN = 0.78 + 0.24 * fbm(pt[0] * 0.14, pt[2] * 0.14, 2, 714);
+      const litter = smoothstep(0.45, 0.78, noise2(pt[0] * 0.22, pt[2] * 0.22, 715));
+      const inner: [number, number, number] = [
+        lerp(0.56, 0.45, litter * 0.65) * shadeN,
+        lerp(0.54, 0.39, litter * 0.65) * shadeN,
+        lerp(0.38, 0.28, litter * 0.65) * shadeN,
+      ];
+      const outer: [number, number, number] = [0.64 * shadeN, 0.61 * shadeN, 0.44 * shadeN];
+      const base: [number, number, number] = isOuter ? outer : inner;
+      const earthMix = (1 - smoothstep(0.5, 0.85, grassAmt)) * 0.45;
+      const c: [number, number, number] = [
+        lerp(base[0], 0.56 * shadeN, earthMix),
+        lerp(base[1], 0.49 * shadeN, earthMix),
+        lerp(base[2], 0.36 * shadeN, earthMix),
+      ];
+      return [lerp(0.78, c[0], wf), lerp(0.72, c[1], wf), lerp(0.5, c[2], wf)];
+    };
     for (const road of g.roads) {
       const isFieldLink = road === g.fieldRoad;
       const home = road === g.homeRoad;
+      const latCols = home ? HOME_LAT : LAT;
       const end = home ? g.homeMarks.village : road.length;
       // rows every 2 m, every metre where the relief is rough enough to need it
       const ss: number[] = [];
@@ -562,8 +589,12 @@ export class World {
         const off = road !== g.main ? -0.015 - 0.008 * tuck : 0;
         const offroad = zone.surface === 'dirt' || zone.surface === 'mud';
         const isFieldDirt = isFieldLink && zone.surface === 'dirt' && zone.tag === 'fields';
-        const pts = LAT.map((u) => {
-          const lat = u * half;
+        const prof = home ? road.forestProfileAt(s, zone) : undefined;
+        const wf = prof ? prof.weight : 0;
+        const leftHalf = prof?.left ?? half;
+        const rightHalf = prof?.right ?? half;
+        const lats = latCols.map((u) => lerp(-leftHalf, rightHalf, (u + 1) * 0.5));
+        const pts = lats.map((lat) => {
           const x = p.x + rx * lat, z = p.z + rz * lat;
           let y = this.rail.crossingRoadHeight(x, z, p.y + road.detail(s, lat, zone) + 0.03 + off);
           if (join > 0) y = lerp(y, g.terrainAt(x, z) - 0.065, join);
@@ -571,8 +602,12 @@ export class World {
         });
         // darker, wetter wheel ruts (fieldDirt keeps dry pale tracks with local dark patches)
         const shade = 0.9 + noise2(s * 0.04, 1, 12) * 0.16;
-        const cols: [number, number, number][] = LAT.map((u, j) => {
-          const a = Math.abs(u * half);
+        const wedge: number[] = home ? new Array<number>(latCols.length).fill(0) : [];
+        const rutMask: number[] = home ? new Array<number>(latCols.length).fill(0) : [];
+        const edgeGrass: number[] = home ? new Array<number>(latCols.length).fill(0) : [];
+        const cols: [number, number, number][] = latCols.map((u, j) => {
+          const lat = lats[j];
+          const a = Math.abs(lat);
           if (isFieldDirt) {
             const wx = pts[j][0], wz = pts[j][2];
             const patch = fbm(wx * 0.032, wz * 0.032, 3, 501);
@@ -583,36 +618,126 @@ export class World {
             const warm = (noise2(wx * 0.022, wz * 0.022, 503) - 0.5) * 0.06;
             return [clamp(base * (1 + warm), 0.6, 1.1), base, clamp(base * (1 - warm * 0.8), 0.6, 1.1)];
           }
-          const rut = offroad ? Math.exp(-(((a - 0.72) / 0.26) ** 2)) * 0.28 : zone.surface === 'gravel' ? Math.exp(-(((a - 0.72) / 0.3) ** 2)) * 0.1 : 0;
-          const v = shade * (1 - rut);
-          return [v, v, v];
+          const baseRut = offroad ? Math.exp(-(((a - 0.72) / 0.26) ** 2)) * 0.28 : zone.surface === 'gravel' ? Math.exp(-(((a - 0.72) / 0.3) ** 2)) * 0.1 : 0;
+          const pv = shade * (1 - baseRut);
+          if (!prof || wf <= 0.001) return [pv, pv, pv];
+          const wx = pts[j][0], wz = pts[j][2];
+          const dm = Math.abs(lat - prof.main);
+          const db = Math.abs(lat - prof.bypass);
+          const sep = Math.abs(prof.bypass - prof.main);
+          const forkOn = smoothstep(0.12, 0.65, sep);
+          const sideM = lat < prof.main ? -1 : 1;
+          const sideB = lat < prof.bypass ? -1 : 1;
+          const wM = 0.24 + (noise2(s * 0.13, sideM * 3.7, 701) - 0.5) * 0.08;
+          const wearM = 0.72 + 0.28 * fbm(wx * 0.09, wz * 0.09, 2, 702);
+          const mainRut = Math.exp(-(((dm - 0.72) / wM) ** 2)) * wearM;
+          const wB = 0.21 + (noise2(s * 0.15, sideB * 4.1, 703) - 0.5) * 0.06;
+          const wearB = 0.58 + 0.26 * fbm(wx * 0.1, wz * 0.1, 2, 704);
+          const bypassRut = forkOn * Math.exp(-(((db - 0.72) / wB) ** 2)) * wearB;
+          const rutTotal = clamp(Math.max(mainRut, bypassRut), 0, 1);
+          rutMask[j] = rutTotal * wf;
+          const poolWarp = (fbm(wx * 0.11, wz * 0.11, 2, 705) - 0.5) * 0.75;
+          const poolReach = 1 - smoothstep(0.55, 1.85, dm + poolWarp);
+          const wetPool = clamp(prof.wet * (0.45 + 0.55 * poolReach), 0, 1);
+          const puddleDark = clamp(-road.puddleCut(s, lat) / 0.05, 0, 1);
+          const medNoise = fbm(wx * 0.18, wz * 0.18, 3, 706);
+          const mainMed = Math.exp(-((dm / 0.34) ** 2)) * smoothstep(0.42, 0.72, medNoise) * (1 - prof.wet * 0.85) * (1 - puddleDark);
+          const bypassMed = forkOn * Math.exp(-((db / 0.32) ** 2)) * smoothstep(0.38, 0.68, medNoise) * 0.85;
+          const midT = 0.5 * (prof.main + prof.bypass);
+          const dMid = Math.abs(lat - midT);
+          const wedgeNoise = (noise2(wx * 0.35, wz * 0.35, 707) - 0.5) * 0.22;
+          const wedgeTip = smoothstep(1.55, 2.1, sep) * Math.exp(-((dMid / 0.24) ** 2));
+          const wedgeFull = smoothstep(1.75, 2.45, sep) * (1 - smoothstep(Math.max(0.05, 0.5 * sep - 0.92 + wedgeNoise), Math.max(0.15, 0.5 * sep - 0.62 + wedgeNoise), dMid));
+          const wVal = clamp(Math.max(wedgeTip, wedgeFull) * (1 - clamp((mainRut + bypassRut) * 1.6, 0, 1)), 0, 1);
+          wedge[j] = wVal * wf;
+          const edgeDist = lat < 0 ? leftHalf + lat : rightHalf - lat;
+          const edgeWarp = (fbm(wx * 0.19, wz * 0.19, 2, 708) - 0.5) * 0.72 + (noise2(s * 0.55, lat * 1.7, 709) - 0.5) * 0.28;
+          const eVal = (1 - smoothstep(0.1, 0.95, edgeDist + edgeWarp)) * (1 - clamp((mainRut + bypassRut) * 1.5, 0, 1));
+          edgeGrass[j] = eVal * wf;
+          const dapple = 0.84 + 0.16 * noise2(wx * 0.14, wz * 0.14, 712);
+          const earth = (0.74 + (fbm(wx * 0.22, wz * 0.22, 3, 710) - 0.5) * 0.68) * dapple;
+          const warm = (noise2(wx * 0.035, wz * 0.035, 711) - 0.5) * 0.08;
+          const trackDark = 1 - mainRut * 0.49 - bypassRut * 0.38 * (1 - mainRut);
+          const mudDark = 1 - 0.42 * wetPool - 0.25 * puddleDark;
+          const luma = clamp(earth * trackDark * mudDark, 0.24, 0.9);
+          const wetCool = clamp(wetPool * 0.65 + puddleDark * 0.35, 0, 1);
+          let r = luma * (1 + warm * (1 - wetCool) - wetCool * 0.05);
+          let gr = luma * (1 - wetCool * 0.03);
+          let b = luma * (1 - warm * 0.8 + wetCool * 0.04);
+          const verge = clamp(Math.max(mainMed * 0.7, bypassMed * 0.7, wVal, eVal * 0.85), 0, 1);
+          if (verge > 0) {
+            const moss = verge * 0.90;
+            r = lerp(r, 0.20 * dapple, moss);
+            gr = lerp(gr, 0.43 * dapple, moss);
+            b = lerp(b, 0.12 * dapple, moss);
+          }
+          return [lerp(pv, clamp(r, 0.22, 0.92), wf), lerp(pv, clamp(gr, 0.22, 0.92), wf), lerp(pv, clamp(b, 0.2, 0.92), wf)];
         });
         const outerOff = [-1, 1].map((side) => (isFieldLink && zone.tag === 'fields'
           ? 2.6 + (noise2(s * 0.065, side + 4, 507) - 0.5) * 1.3
-          : 2.6));
+          : home && offroad
+            ? homeForestShoulder(s, side, wf)
+            : 2.6));
         const outer = [-1, 1].map((side, si) => {
-          const lat = side * (half + outerOff[si]);
+          const lat = side * ((side < 0 ? leftHalf : rightHalf) + outerOff[si]);
           const x = p.x + rx * lat, z = p.z + rz * lat;
           return [x, g.terrainAt(x, z) - 0.04 - 0.025 * join, z];
         });
-        return { pts, cols, outer, outerLat: outerOff.map((o) => half + o) as [number, number], half, s };
+        return {
+          pts, cols, lats, wedge, rutMask, edgeGrass, outer,
+          outerLat: [leftHalf + outerOff[0], rightHalf + outerOff[1]] as [number, number],
+          half, leftHalf, rightHalf, wf, s,
+        };
       });
       for (let i = 0; i < rows.length - 1; i++) {
         const A = rows[i], B = rows[i + 1];
         const midS = (A.s + B.s) / 2;
         const zone = road.zoneAt(midS);
         const surf = road.surfaceAt(midS, zone);
-        const matKey = isFieldLink && surf === 'dirt' && zone.tag === 'fields' ? 'fieldDirt' : surf;
+        const homeOffroad = home && (A.wf > 0 || B.wf > 0);
+        const matKey = isFieldLink && surf === 'dirt' && zone.tag === 'fields'
+          ? 'fieldDirt'
+          : homeOffroad
+            ? 'forestSoil'
+            : surf;
         const tl = tile[matKey];
         // split by area so the stretches behind the van and past the fog are culled
-        const mid = A.pts[LAT.length >> 1];
+        const mid = A.pts[latCols.length >> 1];
         const cell = cellKey(mid[0], mid[2], CELL);
         const dst = get(`${matKey}@${cell}`);
-        for (let j = 0; j < LAT.length - 1; j++) {
+        const wfMid = 0.5 * (A.wf + B.wf);
+        const homeSoilUV = matKey === 'forestSoil';
+        for (let j = 0; j < latCols.length - 1; j++) {
           const a = A.pts[j], bb = A.pts[j + 1], c = B.pts[j + 1], d = B.pts[j];
-          const u0 = (LAT[j] + 1) / 2, u1 = (LAT[j + 1] + 1) / 2;
+          const avgWedge = homeOffroad ? (A.wedge[j] + A.wedge[j + 1] + B.wedge[j] + B.wedge[j + 1]) * 0.25 : 0;
+          const avgEdge = homeOffroad ? (A.edgeGrass[j] + A.edgeGrass[j + 1] + B.edgeGrass[j] + B.edgeGrass[j + 1]) * 0.25 : 0;
+          const avgRut = homeOffroad ? (A.rutMask[j] + A.rutMask[j + 1] + B.rutMask[j] + B.rutMask[j + 1]) * 0.25 : 0;
+          if (homeOffroad && wfMid > 0.25 && ((avgWedge > 0.52 && avgRut < 0.24) || (avgEdge > 0.62 && avgRut < 0.2))) {
+            const shQ = get(`shoulder@${cell}`);
+            shQ.fz ??= [];
+            shQ.p.push(...a, ...bb, ...d, ...bb, ...c, ...d);
+            shQ.u.push(
+              A.lats[j] / 4, A.s / 4, A.lats[j + 1] / 4, A.s / 4, B.lats[j] / 4, B.s / 4,
+              A.lats[j + 1] / 4, A.s / 4, B.lats[j + 1] / 4, B.s / 4, B.lats[j] / 4, B.s / 4,
+            );
+            const grassAmt = Math.max(avgWedge, avgEdge);
+            const qVerts: [number[], number][] = [
+              [a, Math.abs(A.lats[j])], [bb, Math.abs(A.lats[j + 1])], [d, Math.abs(B.lats[j])],
+              [bb, Math.abs(A.lats[j + 1])], [c, Math.abs(B.lats[j + 1])], [d, Math.abs(B.lats[j])],
+            ];
+            for (const [pt, latD] of qVerts) {
+              const sc = homeShCol(pt, false, wfMid, grassAmt);
+              shQ.c.push(sc[0], sc[1], sc[2]);
+              shQ.fz.push(0, latD);
+            }
+            continue;
+          }
+          const u0 = homeSoilUV ? 0.5 + A.lats[j] / 5.5 : (latCols[j] + 1) / 2;
+          const u1 = homeSoilUV ? 0.5 + A.lats[j + 1] / 5.5 : (latCols[j + 1] + 1) / 2;
+          const u2 = homeSoilUV ? 0.5 + B.lats[j + 1] / 5.5 : (latCols[j + 1] + 1) / 2;
+          const u3 = homeSoilUV ? 0.5 + B.lats[j] / 5.5 : (latCols[j] + 1) / 2;
           dst.p.push(...a, ...bb, ...d, ...bb, ...c, ...d);
-          dst.u.push(u0, A.s / tl, u1, A.s / tl, u0, B.s / tl, u1, A.s / tl, u1, B.s / tl, u0, B.s / tl);
+          dst.u.push(u0, A.s / tl, u1, A.s / tl, u3, B.s / tl, u1, A.s / tl, u2, B.s / tl, u3, B.s / tl);
           for (const v of [A.cols[j], A.cols[j + 1], B.cols[j], A.cols[j + 1], B.cols[j + 1], B.cols[j]]) dst.c.push(v[0], v[1], v[2]);
         }
         if (zone.surface === 'wood') continue;
@@ -621,20 +746,27 @@ export class World {
         sh.fz ??= [];
         const strips: [number[], number[], number[], number[], number, number][] = [
           [A.outer[0], A.pts[0], B.pts[0], B.outer[0], A.outerLat[0], B.outerLat[0]],
-          [A.pts[LAT.length - 1], A.outer[1], B.outer[1], B.pts[LAT.length - 1], A.outerLat[1], B.outerLat[1]],
+          [A.pts[latCols.length - 1], A.outer[1], B.outer[1], B.pts[latCols.length - 1], A.outerLat[1], B.outerLat[1]],
         ];
         strips.forEach(([a, bb, c, d, oA, oB], si) => {
           sh.p.push(...a, ...bb, ...d, ...bb, ...c, ...d);
           sh.u.push(0, A.s / 4, 0.6, A.s / 4, 0, B.s / 4, 0.6, A.s / 4, 0.6, B.s / 4, 0, B.s / 4);
+          const edgeA = si === 0 ? A.leftHalf : A.rightHalf;
+          const edgeB = si === 0 ? B.leftHalf : B.rightHalf;
+          const verts: [number[], number, boolean][] = si === 0
+            ? [[a, oA, true], [bb, edgeA, false], [d, oB, true], [bb, edgeA, false], [c, edgeB, false], [d, oB, true]]
+            : [[a, edgeA, false], [bb, oA, true], [d, edgeB, false], [bb, oA, true], [c, oB, true], [d, edgeB, false]];
           if (isFieldLink && zone.tag === 'fields') {
             const k = 0.94 + (noise2(midS * 0.035, si + 2, 505) - 0.5) * 0.12;
             for (let k2 = 0; k2 < 6; k2++) sh.c.push(0.74 * k, 0.72 * k, 0.52 * k);
+          } else if (homeOffroad && wfMid > 0) {
+            for (const [pt, , isOuter] of verts) {
+              const sc = homeShCol(pt, isOuter, wfMid);
+              sh.c.push(sc[0], sc[1], sc[2]);
+            }
           } else {
             for (let k2 = 0; k2 < 6; k2++) sh.c.push(0.78, 0.72, 0.5);
           }
-          const verts: [number[], number][] = si === 0
-            ? [[a, oA], [bb, A.half], [d, oB], [bb, A.half], [c, B.half], [d, oB]]
-            : [[a, A.half], [bb, oA], [d, B.half], [bb, oA], [c, oB], [d, B.half]];
           for (const [pt, latD] of verts) {
             sh.fz!.push(isFieldLink ? this.fieldMaskAt(pt[0], pt[2]) : 0, latD);
           }
@@ -777,25 +909,28 @@ export class World {
     // the carved depression is deep. Works on grades where a flat sheet would spill.
     const pp: number[] = [], pu: number[] = [];
     const N = 12, RINGS = [0, 0.35, 0.65, 0.88, 1.02];
-    for (const p of main.puddles) {
-      const zone = main.zoneAt(p.s);
-      if (zone.surface === 'wood') continue;
-      const len = p.len ?? 1;
-      const at = (t: number, a: number) => {
-        const ds = Math.cos(a) * p.r * len * t, dl = Math.sin(a) * p.r * t;
-        const s2 = p.s + ds, l2 = p.lat + dl;
-        const f = main.frame(s2);
-        const y = f.y + main.detail(s2, l2, main.zoneAt(s2)) - main.puddleCut(s2, l2) - p.depth * 0.3 + 0.03;
-        return [f.x + f.rx * l2, y, f.z + f.rz * l2];
-      };
-      const grid = RINGS.map((t) => Array.from({ length: N }, (_, k) => at(t, (k / N) * Math.PI * 2)));
-      const uvAt = (t: number, k: number) => [0.5 + Math.cos((k / N) * Math.PI * 2) * 0.5 * t, 0.5 + Math.sin((k / N) * Math.PI * 2) * 0.5 * t];
-      for (let ri = 0; ri < RINGS.length - 1; ri++) for (let k = 0; k < N; k++) {
-        const k1 = (k + 1) % N;
-        const a0 = grid[ri][k], a1 = grid[ri][k1], b0 = grid[ri + 1][k], b1 = grid[ri + 1][k1];
-        if (ri === 0) { pp.push(...a0, ...b1, ...b0); pu.push(...uvAt(0, k), ...uvAt(RINGS[1], k1), ...uvAt(RINGS[1], k)); continue; }
-        pp.push(...a0, ...b1, ...b0, ...a0, ...a1, ...b1);
-        pu.push(...uvAt(RINGS[ri], k), ...uvAt(RINGS[ri + 1], k1), ...uvAt(RINGS[ri + 1], k), ...uvAt(RINGS[ri], k), ...uvAt(RINGS[ri], k1), ...uvAt(RINGS[ri + 1], k1));
+    for (const road of [main, this.ground.homeRoad]) {
+      const roadOff = road === main ? 0 : -0.015;
+      for (const p of road.puddles) {
+        const zone = road.zoneAt(p.s);
+        if (zone.surface === 'wood') continue;
+        const len = p.len ?? 1;
+        const at = (t: number, a: number) => {
+          const ds = Math.cos(a) * p.r * len * t, dl = Math.sin(a) * p.r * t;
+          const s2 = p.s + ds, l2 = p.lat + dl;
+          const f = road.frame(s2);
+          const y = f.y + road.detail(s2, l2, road.zoneAt(s2)) - road.puddleCut(s2, l2) - p.depth * 0.3 + 0.03 + roadOff;
+          return [f.x + f.rx * l2, y, f.z + f.rz * l2];
+        };
+        const grid = RINGS.map((t) => Array.from({ length: N }, (_, k) => at(t, (k / N) * Math.PI * 2)));
+        const uvAt = (t: number, k: number) => [0.5 + Math.cos((k / N) * Math.PI * 2) * 0.5 * t, 0.5 + Math.sin((k / N) * Math.PI * 2) * 0.5 * t];
+        for (let ri = 0; ri < RINGS.length - 1; ri++) for (let k = 0; k < N; k++) {
+          const k1 = (k + 1) % N;
+          const a0 = grid[ri][k], a1 = grid[ri][k1], b0 = grid[ri + 1][k], b1 = grid[ri + 1][k1];
+          if (ri === 0) { pp.push(...a0, ...b1, ...b0); pu.push(...uvAt(0, k), ...uvAt(RINGS[1], k1), ...uvAt(RINGS[1], k)); continue; }
+          pp.push(...a0, ...b1, ...b0, ...a0, ...a1, ...b1);
+          pu.push(...uvAt(RINGS[ri], k), ...uvAt(RINGS[ri + 1], k1), ...uvAt(RINGS[ri + 1], k), ...uvAt(RINGS[ri], k), ...uvAt(RINGS[ri], k1), ...uvAt(RINGS[ri + 1], k1));
+        }
       }
     }
     const pg = new THREE.BufferGeometry();
