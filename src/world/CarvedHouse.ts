@@ -8,7 +8,7 @@ const STYLES = [
   },
   {
     wall: 'honeyLogs', shades: ['#ffdc9c', '#ffedba', '#ffd598'], gable: '#d7a56e', roof: 'metalRoof',
-    roofTint: '#98705b', trim: '#f3e7d5', corner: '#2da8a7', shutter: '#438d8e', apron: '#9e6f43', pitch: .35,
+    roofTint: '#98705b', trim: '#f3e7d5', corner: '#b8976f', shutter: '#438d8e', apron: '#9e6f43', pitch: .35,
   },
   {
     wall: 'logs', shades: ['#a8876a', '#987e6b', '#ae8e73'], gable: '#3d8d77', roof: 'metalRoof',
@@ -247,12 +247,24 @@ export function carvedShell(b: Bucket, frame: THREE.Matrix4, o: ShellOptions): v
     }
   } else {
     const count = Math.round(height / .25), course = height / count;
-    const end = new THREE.CylinderGeometry(course * .46, course * .48, .42, 6);
-    for (const x of [-1, 1]) for (const z of [-1, 1]) for (let i = 0; i < count; i++) {
+    const wood = new THREE.Color(wallTint).multiply(new THREE.Color(o.style === 1 ? '#c9b89e' : '#786a59'));
+    const barrel = new THREE.CylinderGeometry(course * .46, course * .48, .42, 6);
+    // CylinderGeometry stores the barrel, +Y cap and -Y cap as three indexed groups.
+    // Split out only +Y, then orient it toward the street or the side yard at each corner.
+    const cap = barrel.clone(), outer = barrel.groups[1];
+    const indices = Array.from(barrel.index!.array);
+    cap.setIndex(indices.splice(outer.start, outer.count));
+    barrel.setIndex(indices);
+    const woodTint = '#' + wood.getHexString();
+    const cutTint = o.style === 1 && o.variation < .25 ? '#408783' : style.corner;
+    // The top course sits behind the fascia where the roof drops over the corner.
+    for (const x of [-1, 1]) for (const z of [-1, 1]) for (let i = 0; i < count - 1; i++) {
       const across = i % 2 === 0;
       const y = base + (i + .5) * course;
-      house.add('flat', end, mat(x * (w / 2 - (across ? .032 : .072)), y, z * (d / 2 - (across ? .072 : .032)),
-        across ? 0 : Math.PI / 2, 0, across ? Math.PI / 2 : 0), style.corner);
+      const local = mat(x * (w / 2 - (across ? .032 : .072)), y, z * (d / 2 - (across ? .072 : .032)),
+        across ? 0 : z * Math.PI / 2, 0, across ? -x * Math.PI / 2 : 0);
+      house.add('flat', barrel, local, woodTint);
+      house.add('flat', cap, local, cutTint);
     }
   }
 
