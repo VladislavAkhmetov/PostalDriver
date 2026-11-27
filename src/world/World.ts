@@ -9,6 +9,8 @@ import { Ground, Poi, Road, Surface } from './Ground';
 import { homeForestWetAt } from './HomeForest';
 import { hunterMire, hunterMireBanks, hunterMireSpan } from './HuntersMire';
 import { shadeForestPuddles, shadeHuntersMire, shadeUrmanlyTerrain } from './ForestRoadMaterial';
+import { shadeWoodland, WoodlandSurface, woodlandLane, woodlandVerge } from './WoodlandSurface';
+import { woodlandPuddles } from './WoodlandRoad';
 import { type ApproachKind, STREET_DIVISIONS } from './UrmanlyStreet';
 import {
   boardFence, busStop, church, Collider, fence, garages, yardEntrance, yardGate, haystack, izba, khrushchyovka, Place,
@@ -178,6 +180,7 @@ export class World {
   private puddleMat: THREE.MeshBasicMaterial;
   private puddles!: THREE.Mesh;
   private readonly puddleRise = { value: 0 };
+  private readonly woodland: WoodlandSurface;
   private waterMat: THREE.MeshLambertMaterial;
   private waterTex: THREE.Texture;
   /** Tree instances by kind and ground cell (one instanced mesh each, so far cells are culled). */
@@ -275,8 +278,10 @@ export class World {
     this.buildStops(b);
     this.buildHome(b, r);
     ground.urmanlyStreet.bake();
+    this.woodland = new WoodlandSurface(ground);
     this.buildRoads();
     this.buildTerrain();
+    this.buildDecals();
     const railCols: Collider[] = [];
     this.buildRailStatic(b, railCols);
     railCols.forEach((c) => this.colliders.add(c));
@@ -494,6 +499,11 @@ export class World {
       patchField(this.mats.terrain as THREE.MeshLambertMaterial);
       patchField(this.mats.shoulder as THREE.MeshLambertMaterial);
     }
+    const terrain = this.mats.terrain as THREE.MeshLambertMaterial;
+    const woodland = terrain.clone();
+    woodland.onBeforeCompile = terrain.onBeforeCompile;
+    shadeWoodland(woodland);
+    this.mats.woodlandTerrain = wet(woodland);
     shadeUrmanlyTerrain(this.mats.urmanlyTerrain as THREE.MeshLambertMaterial, T, this.ground.homeMarks.village);
     shadeHuntersMire(this.mats.huntersDirt as THREE.MeshLambertMaterial);
     shadeHuntersMire(this.mats.huntersMud as THREE.MeshLambertMaterial);
@@ -552,7 +562,7 @@ export class World {
         const off = road !== g.main ? -0.015 - 0.008 * tuck : 0;
         const offroad = zone.surface === 'dirt' || zone.surface === 'mud';
         const isFieldDirt = isFieldLink && offroad && zone.tag === 'fields';
-        const lift = 0.03 * (1 - (hunters ? hunterMireSpan(s) : 0))
+        const lift = (woodlandVerge(road, s) ? 0 : 0.03) * (1 - (hunters ? hunterMireSpan(s) : 0))
           - (home ? 0.026 * smoothstep(42, end, s) : 0);
         const lats = latCols.map((u) => u * half);
         const pts = lats.map((lat) => {
@@ -593,6 +603,7 @@ export class World {
       for (let i = 0; i < rows.length - 1; i++) {
         const A = rows[i], B = rows[i + 1];
         const midS = (A.s + B.s) / 2;
+        if (woodlandLane(road, midS)) continue;
         const zone = road.zoneAt(midS);
         const surf = road.surfaceAt(midS, zone);
         const mire = hunters && A.s < 232 && B.s > 170;
@@ -613,7 +624,7 @@ export class World {
             if (dst.hunter) dst.hunter.push(row.s, row.lats[col], row.mire?.[col] ?? 0);
           }
         }
-        if (zone.surface === 'wood') continue;
+        if (zone.surface === 'wood' || woodlandVerge(road, midS)) continue;
         if (isFieldLink && (A.s < 3.5 || B.s > end - 3.5)) continue;
         const sh = get(`shoulder@${cell}`);
         sh.fz ??= [];
@@ -661,7 +672,6 @@ export class World {
       this.group.add(mesh);
       this.addCowPatSurface(cell, pos);
     }
-    this.buildDecals();
   }
 
   private buildRailStatic(b: Bucket, cols: Collider[]): void {
@@ -703,7 +713,7 @@ export class World {
     }
     // Sample visible triangles so the footprint follows the terrain, raised roads and wheel ruts.
     const g = this.ground;
-    let y = g.terrainAt(x, z) + g.homeForestReliefAt(x, z);
+    let y = this.woodland.heightAt(x, z) + g.homeForestReliefAt(x, z);
     const street = g.urmanlyStreet.cellAt(x, z);
     if (street) {
       g.urmanlyStreet.sample(street, x, z, this.patTerrain, y);
@@ -759,7 +769,9 @@ export class World {
           const ds = (iy / N - 0.5) * 2 * R, dl = (ix / N - 0.5) * 2 * R;
           const f = main.frame(h.s + ds);
           const lat = h.lat + dl;
-          row.push([f.x + f.rx * lat, f.y + main.detail(h.s + ds, lat, zone) + 0.05, f.z + f.rz * lat]);
+          const s = h.s + ds;
+          const lift = woodlandVerge(main, s) ? 0.02 : 0.05;
+          row.push([f.x + f.rx * lat, f.y + main.detail(s, lat, zone) + lift, f.z + f.rz * lat]);
         }
         grid.push(row);
       }
@@ -781,26 +793,34 @@ export class World {
     // Sink each sheet below the uncut lane so the actual depression clips the water.
     const pp: number[] = [], pu: number[] = [], edge: number[] = [];
     const g = this.ground, home = g.homeRoad, hunters = g.roads.find((road) => road.id === 'hunters-track');
-    for (const road of [main, home, hunters]) {
-      if (!road) continue;
-      const forestPool = road !== main;
-      const N = forestPool ? 24 : 12;
-      const rings = forestPool ? [0, 0.24, 0.46, 0.67, 0.84, 1.02] : [0, 0.35, 0.65, 0.88, 1.02];
-      const angle = (k: number) => (k / N) * Math.PI * 2;
+    for (const road of g.roads) {
+      const woodlandPools = new Set(woodlandPuddles(road).map((p) => p.s));
       for (const p of road.puddles) {
-        if (road === hunters && (p.s < 170 || p.s > 232)) continue;
+        const woodlandPool = woodlandPools.has(p.s);
+        const mire = road === hunters && p.s >= 170 && p.s <= 232;
+        if (!woodlandPool && !mire && road !== main && road !== home) continue;
         if (road.zoneAt(p.s).surface === 'wood') continue;
+        const forestPool = woodlandPool || road !== main;
+        const N = forestPool ? 24 : 12;
+        const rings = forestPool ? [0, 0.24, 0.46, 0.67, 0.84, 1.02] : [0, 0.35, 0.65, 0.88, 1.02];
+        const angle = (k: number) => (k / N) * Math.PI * 2;
+        const center = road.frame(p.s);
+        const cx = center.x + center.rx * p.lat, cz = center.z + center.rz * p.lat;
+        // A narrow bowl can be shallower between mesh vertices than at the physics sample.
+        const rise = woodlandPool ? Math.max(0, this.woodland.heightAt(cx, cz)
+          - g.woodlandRoadHeight(road, p.s, p.lat) - p.depth * 0.16) : 0;
         const grid = rings.map((t) => Array.from({ length: N }, (_, k) => {
           const ds = Math.cos(angle(k)) * p.r * (p.len ?? 1) * t;
           const dl = Math.sin(angle(k)) * p.r * t;
           const s = p.s + ds, lat = p.lat + dl, f = road.frame(s);
           const x = f.x + f.rx * lat, z = f.z + f.rz * lat;
-          const lift = road === main ? 0.03 : 0.03 * (1 - hunterMireSpan(s)) - 0.015;
+          const lift = woodlandVerge(road, s) ? 0 : 0.03 * (1 - (mire ? hunterMireSpan(s) : 0));
           const y = road === home
             ? g.terrainAt(x, z) + g.homeForestReliefAt(x, z)
-            : f.y + road.detail(s, lat, road.zoneAt(s)) + lift;
+            : woodlandPool ? g.woodlandRoadHeight(road, s, lat)
+              : f.y + road.detail(s, lat, road.zoneAt(s)) + lift + (road === main ? 0 : -0.015);
           const sink = forestPool ? 0.32 + 0.14 * noise2(s * 0.87, lat * 3, 718) : 0.30;
-          return [x, y - road.puddleCut(s, lat) - p.depth * sink, z];
+          return [x, y - road.puddleCut(s, lat) - p.depth * sink + rise, z];
         }));
         const emit = (ri: number, k: number) => {
           pp.push(...grid[ri][k]);
@@ -957,7 +977,7 @@ export class World {
       const ci: number[] = [];
       for (let j = 0; j < hgt - 1; j++) for (let i = 0; i < w - 1; i++) {
         const key = (cz + j) * nx + cx + i;
-        if (g.urmanlyStreet.cells.has(key) || g.homeForestCells.has(key)) continue;
+        if (g.urmanlyStreet.cells.has(key) || g.homeForestCells.has(key) || this.woodland.cells.has(key)) continue;
         const a = j * w + i, b = a + 1, cc = a + w, d = cc + 1;
         ci.push(a, cc, b, b, cc, d);
       }
@@ -975,6 +995,7 @@ export class World {
       this.group.add(mesh);
     }
     this.buildUrmanlyTerrain(col, nrm);
+    this.woodland.addMeshes(this.group, this.mats.woodlandTerrain, col, nrm, fz);
   }
 
   private buildUrmanlyTerrain(colors: Float32Array, normals: Float32Array): void {
@@ -3711,7 +3732,7 @@ export class World {
       }
     }
     const grassWant = isSummer ? this.T.grassSummer : this.T.grass;
-    for (const key of ['terrain', 'urmanlyTerrain', 'shoulder']) {
+    for (const key of ['terrain', 'urmanlyTerrain', 'shoulder', 'woodlandTerrain']) {
       const material = this.mats[key] as THREE.MeshLambertMaterial;
       if (material.map !== grassWant) {
         material.map = grassWant;
