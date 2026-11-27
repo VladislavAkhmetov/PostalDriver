@@ -41,6 +41,7 @@ const { outputFiles } = await build({
     export { World } from './src/world/World';
     export { Ground } from './src/world/Ground';
     export { HORSE_DAY, HORSE_EVENING, HORSE_NIGHT } from './src/world/HorseErrands';
+    export { woodlandShoulderWidth } from './src/world/WoodlandRoad';
     export { createTextures } from './src/core/textures';
     export { loadPeople } from './src/world/People';
     export { loadCars } from './src/world/Cars';
@@ -60,7 +61,8 @@ const { outputFiles } = await build({
 });
 
 try {
-  const { THREE, World, Ground, HORSE_DAY, HORSE_EVENING, HORSE_NIGHT, createTextures, loadPeople, loadCars, loadUaz, loadSoviet, loadAnimals } =
+  const { THREE, World, Ground, HORSE_DAY, HORSE_EVENING, HORSE_NIGHT, woodlandShoulderWidth,
+    createTextures, loadPeople, loadCars, loadUaz, loadSoviet, loadAnimals } =
     await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
   await Promise.all([loadPeople(), loadCars(), loadUaz(), loadSoviet(), loadAnimals()]);
   const ground = new Ground();
@@ -146,6 +148,26 @@ try {
   const stop = horse => horse.path.getPointAt(horse.errand.outbound.to / horse.length);
   const seek = (seconds, eye = remote) => traffic.update(0, eye, remote, 0, seconds);
   const flatDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+  const haystacks = traffic.sceneryColliders.filter(prop => !prop.box);
+  assert.equal(haystacks.length, 3, 'The Sosnovka meadow keeps all three haystacks');
+  // Props.haystack gives the collider 90% of the radius used to build the mesh.
+  const hayRadius = stack => stack.r / .9;
+  const meadowStop = stop(saddle);
+  for (const [i, stack] of haystacks.entries()) {
+    const radius = hayRadius(stack);
+    for (const road of ground.roads) {
+      const hit = ground.nearestRoad(stack.x, stack.z, 30, road);
+      if (!hit) continue;
+      const shoulder = woodlandShoulderWidth(road, hit.s, hit.lat < 0 ? -1 : 1);
+      const clearance = Math.abs(hit.lat) - road.zoneAt(hit.s).width / 2 - shoulder - radius;
+      // Allow for the uneven outer edge of the rendered shoulder and room to steer.
+      assert(clearance >= 3, `Sosnovka haystack ${i + 1} crowds the verge of ${road.id}`);
+    }
+    assert(flatDistance(stack, meadowStop) > radius + saddle.collider.r, `Haystack ${i + 1} blocks the rider's stop`);
+    for (const other of haystacks.slice(0, i)) {
+      assert(flatDistance(stack, other) > radius + hayRadius(other), `Sosnovka haystack ${i + 1} overlaps another stack`);
+    }
+  }
   const wood = team.firewood;
   const logCount = pile => pile.logs.filter(log => log.visible).length;
   const counts = () => [logCount(wood.source), logCount(wood.aboard), logCount(wood.home)];
@@ -244,7 +266,8 @@ try {
   }), 'Fresh loads reproduce the full daily cycle');
   console.log('PASS: clock seeks, full day at two step sizes, both stops, hauling, driver work, cargo bounds and night rest');
 
-  const moving = new Set(world.colliders.dynamic);
+  // HorseTraffic registers the meadow with its own colliders for teardown, but the stacks are stationary.
+  const moving = new Set(world.colliders.dynamic.filter(prop => !haystacks.includes(prop)));
   for (const horse of traffic.horses) {
     let previousYaw, previousY;
     let maxTurn = 0;
