@@ -399,6 +399,41 @@ export function folkGate(b: Bucket, p: Place, m: FolkMats, cols: Collider[], ope
   b.add('flat', boxGeo(5.6, 0.08, 0.08), T(p, 0, 3.25, 0), m.trim);
 }
 
+/** Faded sheet-metal double gate with a distinct narrow wicket on a 4.84 m frontage. */
+export function metalGate(b: Bucket, p: Place, cols: Collider[], roll = 0.5): void {
+  const sheet = ['#5f6f73', '#566858', '#75534e', '#6f7368'][Math.floor(roll * 4) % 4];
+  const ribTint = new THREE.Color(sheet).multiplyScalar(0.84);
+  const frame = '#3b3e3c';
+  const h = 1.82 + ((roll * 7.3) % 1) * 0.24;
+  const postH = h + 0.14;
+  for (const x of [-2.35, 1.27, 2.35]) {
+    b.add('flat', boxGeo(0.14, postH + 0.12, 0.14), T(p, x, (postH - 0.12) / 2, 0), frame);
+    b.add('flat', boxGeo(0.18, 0.04, 0.18), T(p, x, postH, 0), frame);
+  }
+  const leaf = (lo: number, hi: number, hinge: -1 | 1, lh: number, wicket = false) => {
+    const w = hi - lo, cx = (lo + hi) / 2, ribs = wicket ? 3 : 5;
+    b.add('flat', boxGeo(w, lh - 0.04, 0.022), T(p, cx, 0.06 + lh / 2, 0.014), sheet);
+    b.add('flat', boxGeo(w + 0.01, 0.04, 0.05), T(p, cx, 0.06 + lh, 0), frame);
+    for (let i = 0; i < ribs; i++) {
+      const rx = lo + (i + 0.5) * w / ribs;
+      b.add('flat', boxGeo(0.036, lh - 0.08, 0.01), T(p, rx, 0.06 + lh / 2, 0.028), ribTint);
+    }
+    const low = 0.34, up = lh - 0.20, dy = up - low, dx = w - 0.10;
+    for (const y of [low, up]) {
+      b.add('flat', boxGeo(w, 0.045, 0.03), T(p, cx, y, -0.014), frame);
+      b.add('flat', boxGeo(0.16, 0.05, 0.02), T(p, hinge < 0 ? lo + 0.04 : hi - 0.04, y, -0.028), '#262826');
+    }
+    b.add('flat', boxGeo(Math.hypot(dx, dy), 0.04, 0.025), T(p, cx, (low + up) / 2, -0.016, 0, 0, -hinge * Math.atan2(dy, dx)), frame);
+    const lx = hinge < 0 ? hi - 0.11 : lo + 0.11;
+    b.add('flat', boxGeo(0.08, wicket ? 0.20 : 0.15, 0.016), T(p, lx, 1.02, 0.032), '#262826');
+    b.add('flat', boxGeo(0.025, 0.12, 0.03), T(p, lx, 1.02, 0.044), '#9b988e');
+  };
+  leaf(-2.25, -0.56, -1, h);
+  leaf(-0.52, 1.17, 1, h);
+  leaf(1.37, 2.25, 1, h - 0.14, true);
+  cols.push(boxCollider(p, 0, 0, 4.84, 0.4));
+}
+
 /** Mityai's sidecar bike: exposed wheels, tank and bars read from a passing cab. */
 export function neighbourMotorcycle(b: Bucket, p: Place, cols: Collider[]): void {
   for (const x of [-.85, .85]) {

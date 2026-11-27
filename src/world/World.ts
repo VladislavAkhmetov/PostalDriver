@@ -34,7 +34,7 @@ import { makeMan, makePerson, Person } from './People';
 import { Villagers } from './Villagers';
 import { Animal, type AnimalKind, type AnimalOptions } from './Animals';
 import { CowPats } from './CowPats';
-import { barn, birdhouse, brickMansion, mansionGate, neighbourMotorcycle, neighbourCot, folkGate, folkHouse, FolkMats, hives, mosque, munca, shadoof, spring, zirat } from './Urmanly';
+import { barn, birdhouse, brickMansion, mansionGate, neighbourMotorcycle, neighbourCot, folkGate, folkHouse, FolkMats, hives, metalGate, mosque, munca, shadoof, spring, zirat } from './Urmanly';
 import {
   bins, carpetRack, clothesLines, districtHospital, dominoTable, dovecote, houseOfCulture, kiosk, kvassBarrel, lenin, localAt, milkStand, noticeBoard, obelisk,
   panelLife, payphone, perchedPigeons, playground, porchBench, roadsideSale,
@@ -2881,6 +2881,7 @@ export class World {
       let s = from + rand(r, 4, 14);
       let wellDone = false;
       let previousPlotEnd: number | undefined;
+      let prevGate = -1;
       while (s < to - 10) {
         const plotW = rand(r, 22, 30);
         const c = s + plotW / 2;
@@ -2930,12 +2931,18 @@ export class World {
           const herdGate = road === this.ground.main && stopS === this.ground.marks.sosStop && !nearStop;
           if (herdGate) this.sosGates.push(at(c, fl));
           if (folk) {
-            // Painted gates: posts at ±2.42. The run meets the posts and the next yard.
-            const gs = c + 5.2, m = this.folk[Math.floor(r() * this.folk.length)];
-            const post = 2.48;
+            const post = 2.48, gs = c + 5.2, m = this.folk[Math.floor(r() * this.folk.length)];
             this.fenceAlong(b, s, herdGate ? c - 1.6 : c, fl, r, true, road);
             this.fenceAlong(b, herdGate ? c + 1.6 : c, gs - post, fl, r, true, road);
-            folkGate(b, at(gs, fl), m, cols);
+            const gr = mulberry32((Math.round(c * 10) << 1) | (side > 0 ? 1 : 0));
+            const kind = road === this.ground.stub ? (prevGate < 0 ? Math.floor(gr() * 4) : (prevGate + 1 + Math.floor(gr() * 3)) % 4) : 0;
+            if (road === this.ground.stub) prevGate = kind;
+            if (kind === 0) folkGate(b, at(gs, fl), m, cols);
+            else if (kind === 3) metalGate(b, at(gs, fl), cols, gr());
+            else {
+              const v = gr(), left = gs - 2.45, right = gs + 2.45;
+              yardEntrance(b, at(side > 0 ? right : left, fl), at(side > 0 ? left : right, fl), kind === 2, () => v, cols);
+            }
             this.fenceAlong(b, gs + post, s + plotW, fl, r, true, road);
           } else if (style === 'cafe') {
             const solid = r() < 0.45;

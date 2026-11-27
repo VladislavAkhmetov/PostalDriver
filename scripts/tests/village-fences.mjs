@@ -343,6 +343,16 @@ const kainly = world();
 kainly.buildVillage(bucket, mulberry32(11), ground.branch.kaiStart, ground.branch.end - 15, ground.branch.kaiStop, [-1, 1], ground.stub, 'folk');
 assertFrontage('kainly', kainly.recorded, ground.stub, ground.branch.kaiStart, ground.branch.end - 15, hole => gardenWicket(hole) ? 'wicket' : 'bad');
 assertPiecesFollow(kainly.recorded, road => road === ground.stub);
+const kainly2 = world();
+kainly2.buildVillage(bucket, mulberry32(11), ground.branch.kaiStart, ground.branch.end - 15, ground.branch.kaiStop, [-1, 1], ground.stub, 'folk');
+if (kainly2.recorded.length !== kainly.recorded.length || kainly.recorded.some((c, i) => {
+  const d = kainly2.recorded[i];
+  return c.x !== d.x || c.z !== d.z || c.hw !== d.hw || c.hd !== d.hd || c.rot !== d.rot;
+})) throw new Error('kainly layout is not deterministic');
+const gateKinds = new Set(kainly.recorded.filter(c => c.box && Math.abs(c.hd - 0.2) < 1e-6).map(c =>
+  Math.abs(c.hw - 2.55) < 0.005 ? 'folk' : Math.abs(c.hw - 2.42) < 0.005 ? 'metal' : c.hw >= 2.435 && c.hw <= 2.47 ? 'yard' : ''
+).filter(Boolean));
+if (gateKinds.size < 3) throw new Error(`expected all 3 kainly gate footprints, got ${[...gateKinds].join(',')}`);
 
 const home = world();
 const cols = [];
