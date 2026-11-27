@@ -486,7 +486,7 @@ async function boot(): Promise<void> {
         if (ui.mapOpen) { ui.setMap(false); break; }
         ui.setPaused(!ui.paused);
         input.enabled = !ui.paused && !mission.finished && !narrative.active;
-        void (ui.paused ? audio.ctx?.suspend() : audio.ctx?.resume());
+        audio.setPaused(ui.paused);
         audio.score?.hold(ui.paused);
         break;
       case 'reset': {
@@ -1353,7 +1353,7 @@ async function boot(): Promise<void> {
     ui.hideEnd();
     ui.setPaused(false);
     ui.ritual(null, 'near', 0);
-    void audio.ctx?.resume();
+    audio.setPaused(false);
     input.enabled = true;
     if (!(home && profile.runs === 0)) setTimeout(crank, 600);
     if (at === 'evening') { prepareEvening(); return; }
@@ -1404,6 +1404,9 @@ async function boot(): Promise<void> {
   let t = 0, frame = 0, titleT = 0, chipT = 0, titleS = 0;
   const sway = { x: 0, y: 0, vx: 0, vy: 0 };
   const camWorld = new THREE.Vector3();
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const cabCameraRotation = new THREE.Quaternion();
+  let railVibration = 0;
   let hornWas = false;
   let splashT = 0;
   const flash = document.createElement('div');
@@ -1707,7 +1710,32 @@ async function boot(): Promise<void> {
 
     cabin.group.updateMatrixWorld();
     if (!cut.active && !narrative.active) cabin.renderMirrors(renderer, scene, frame);
-    renderer.render(scene, camera);
+    const drivingCamera = started && !cut.active && !narrative.active && camera.parent === head;
+    if (!drivingCamera || reducedMotion.matches) {
+      railVibration = 0;
+    } else {
+      // Preserve the weaker wagon vibration at low internal resolutions.
+      const railShake = renderer.pixelMode ? Math.sqrt(life.rail.shake) : life.rail.shake;
+      railVibration = damp(railVibration, railShake, railShake > railVibration ? 14 : 8, dt);
+    }
+    if (railVibration < 0.002) {
+      renderer.render(scene, camera);
+      return;
+    }
+
+    // Keep the render offset out of the cab pose and the hotspot raycaster.
+    // Peak pitch moves the image by more than a pixel even at the lowest render scale.
+    const pitch = 0.48 * (0.8 * Math.sin(t * 39) + 0.2 * Math.sin(t * 51));
+    const yaw = 0.16 * Math.sin(t * 31);
+    cabCameraRotation.copy(camera.quaternion);
+    camera.rotateX(THREE.MathUtils.degToRad(pitch * railVibration));
+    camera.rotateY(THREE.MathUtils.degToRad(yaw * railVibration));
+    try {
+      renderer.render(scene, camera);
+    } finally {
+      camera.quaternion.copy(cabCameraRotation);
+      camera.updateMatrixWorld(true);
+    }
   };
   tick();
 }

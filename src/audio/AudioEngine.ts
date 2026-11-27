@@ -6,6 +6,7 @@ import type { Vehicle } from '../vehicle/Vehicle';
 import { crackleBuffer, impulseResponse, noiseBuffer, squelchBuffer } from './buffers';
 import { ENGINE_WORKLET } from './engineWorklet';
 import { EngineSamples } from './EngineSamples';
+import { FreightPass } from './FreightPass';
 import { ChassisSounds } from './Chassis';
 import { Tape } from './Tape';
 import type { Track } from './stations';
@@ -57,6 +58,7 @@ export class AudioEngine {
   muted = false;
   /** On the title screen only the radio is audible; the engine and the world wait for the drive. */
   private radioOnly = true;
+  private paused = false;
   private master!: GainNode;
   /** Recorded voices (Voice.ts): dry, straight to the master — they are in the cab, or at its window. */
   voiceBus: GainNode | null = null;
@@ -105,7 +107,8 @@ export class AudioEngine {
   private audioContext: AudioContext | null = null;
   private passing!: { osc: OscillatorNode; gain: GainNode; filter: BiquadFilterNode };
   private bellT = 0;
-  private clackT = 0;
+  private freight: FreightPass | null = null;
+  private freightYaw = 0;
   private chassis: ChassisSounds | null = null;
   villageAmbience: VillageAmbience | null = null;
 
@@ -127,7 +130,7 @@ export class AudioEngine {
     }
     try {
       await Promise.race([
-        this.audioContext?.resume(),
+        this.resumeAudio(),
         new Promise((r) => setTimeout(r, 400))
       ]);
     } catch {}
@@ -298,7 +301,7 @@ export class AudioEngine {
     loop('leaves', 'pink', 'highpass', 2600, 0.3);
     // passing traffic: tyre roar plus a low engine drone that bends with the Doppler shift
     loop('traffic', 'brown', 'lowpass', 380, 0.7);
-    loop('train', 'brown', 'lowpass', 160, 0.8);
+    this.freight = new FreightPass(ctx, this.world, this.buffers.brown);
     {
       const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 42;
       const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 260; filter.Q.value = 2;
@@ -325,7 +328,7 @@ export class AudioEngine {
     if (this.piece) this.score.play(this.piece.name, 2.5, this.piece.scale);
     // publish the context last: update() and one-shots key off it being ready
     this.ctx = ctx;
-    await ctx.resume();
+    await this.resumeAudio();
   }
 
   /** Hand the cab over to the drive: the engine and the world fade in under the radio. */
@@ -441,10 +444,21 @@ export class AudioEngine {
 
   /** First tap or key press: wake the audio context and any radio the browser refused to start. */
   gesture(): void {
-    const ctx = this.audioContext;
-    if (ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
+    void this.resumeAudio()?.catch(() => {});
     this.tape?.kick();
     this.score?.kick();
+  }
+
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (paused) void this.audioContext?.suspend();
+    else void this.resumeAudio();
+  }
+
+  private resumeAudio(): Promise<void> | undefined {
+    const ctx = this.audioContext;
+    if (!this.paused && ctx && ctx.state !== 'running' && ctx.state !== 'closed') return ctx.resume();
+    return undefined;
   }
 
   setMuted(m: boolean): void {
@@ -465,6 +479,7 @@ export class AudioEngine {
   update(dt: number, v: Vehicle, amb: AmbientState): void {
     const ctx = this.ctx;
     if (!ctx) return;
+    this.freightYaw = v.yaw;
     const t = ctx.currentTime;
     const set = (p: AudioParam, val: number, tc = 0.06) => p.setTargetAtTime(val, t, tc);
     // while cranking the starter one-shot carries the sound; the engine voice joins as it catches
@@ -538,17 +553,7 @@ export class AudioEngine {
     if (tr.honk > 0) this.farHorn(tr.honk);
 
     const rl = s.rail;
-    set(this.loops.train.gain.gain, rl.train * 0.55, 0.3);
-    if (rl.train > 0.02) {
-      // rail joints: a "ta-tak" per bogie pair as each wagon rolls by
-      this.clackT -= dt * rl.clack;
-      if (this.clackT < 0) {
-        this.clackT += 1;
-        const g = rl.train * 0.25;
-        this.burst('brown', 'bandpass', 520, 1.5, g, 0.06, this.world);
-        this.burst('brown', 'bandpass', 480, 1.5, g * 0.8, 0.06, this.world, 1, t + 0.14);
-      }
-    }
+    this.freight?.update(rl, this.freightYaw);
     if (rl.bell > 0.01) {
       // electric crossing bell: fast metallic strokes
       this.bellT -= dt;
