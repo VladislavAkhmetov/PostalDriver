@@ -32,5 +32,21 @@ export function homeForestBypassAt(profile: HomeForestProfile, lat: number): num
 }
 
 export function homeForestShoulder(s: number, side: number, weight: number): number {
-  return lerp(2.6, 2.5 + (noise2(s * 0.075, side + 8, 713) - 0.5) * 1.4, weight);
+  return lerp(2.6, 4.8 + (noise2(s * 0.045, side + 8, 713) - 0.5) * 2.4, weight);
+}
+
+/** A wandering crossfall shared by the track and the surrounding forest floor. */
+export function homeForestCrossfall(s: number, lat: number): number {
+  const slope = (noise2(s * 0.022, 5.5, 718) - 0.5) * 0.12;
+  const side = (noise2(s * 0.05, Math.sign(lat) + 4, 719) - 0.5) * 0.035;
+  return lat * (slope + side * smoothstep(0.8, 4, Math.abs(lat)));
+}
+
+/** Shallow, independently wandering wheel impressions on the dry forest floor. */
+export function homeForestDryRelief(s: number, lat: number): number {
+  const side = lat < 0 ? -1 : 1;
+  const drift = (noise2(s * 0.08, side, 720) - 0.5) * 0.22;
+  const depth = lerp(0.033, 0.073, noise2(s * 0.12, side, 721));
+  const wheel = (Math.abs(lat) - 0.72 - drift) / 0.29;
+  return -depth * Math.exp(-(wheel ** 2));
 }

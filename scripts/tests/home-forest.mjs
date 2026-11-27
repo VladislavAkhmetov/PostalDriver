@@ -7,6 +7,7 @@ const { outputFiles: [bundle] } = await build({
     contents: `export { Ground, newGround } from './src/world/Ground';
       export { homeForestProfile, homeForestShoulder } from './src/world/HomeForest';
       export { Railway } from './src/world/Railway';
+      export { STREET_DIVISIONS } from './src/world/UrmanlyStreet';
       export { FirstMorning } from './src/game/FirstMorning';
       export { Vehicle } from './src/vehicle/Vehicle';`,
     resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
@@ -14,7 +15,7 @@ const { outputFiles: [bundle] } = await build({
   },
   bundle: true, write: false, platform: 'node', format: 'esm',
 });
-const { FirstMorning, Ground, homeForestProfile, homeForestShoulder, newGround, Railway, Vehicle } = await import(
+const { FirstMorning, Ground, homeForestProfile, homeForestShoulder, newGround, Railway, STREET_DIVISIONS, Vehicle } = await import(
   `data:text/javascript;base64,${Buffer.from(bundle.text).toString('base64')}`
 );
 const ground = new Ground();
@@ -29,6 +30,20 @@ const centre = (s, track) => point(s, profile(s)[track]);
 const surface = (s, lat = 0) => ground.query(...point(s, lat), newGround());
 const close = (a, b, label, tolerance = 0.001) => assert(Math.abs(a - b) <= tolerance, `${label}: ${a} vs ${b}`);
 const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+const triangleHeight = (x, z) => {
+  const gx = (x - ground.minX) / ground.step, gz = (z - ground.minZ) / ground.step;
+  const ix = Math.floor(gx), iz = Math.floor(gz);
+  const cell = ground.homeForestCells.get(iz * ground.nx + ix);
+  assert(cell, 'forest wheel line has refined terrain');
+  const div = STREET_DIVISIONS, spacing = ground.step / div;
+  const cx = (gx - ix) * div, cz = (gz - iz) * div;
+  const i = Math.floor(cx), j = Math.floor(cz), u = cx - i, v = cz - j;
+  const vertex = (a, b) => ground.terrainAt(
+    ground.minX + (ix * div + a) * spacing, ground.minZ + (iz * div + b) * spacing,
+  ) + cell.relief[b * (div + 1) + a];
+  if (u + v <= 1) return vertex(i, j) * (1 - u - v) + vertex(i + 1, j) * u + vertex(i, j + 1) * v;
+  return vertex(i + 1, j + 1) * (u + v - 1) + vertex(i + 1, j) * (1 - v) + vertex(i, j + 1) * (1 - u);
+};
 
 // World-space targets from the preceding playtest are used by saved positions and yard placement.
 for (const [s, x, z, y, tx, tz] of [
@@ -63,6 +78,7 @@ assert(hidden, 'the road and terrain hide the hollow before the driver crests th
 
 const lengths = { main: 0, bypass: 0 };
 const last = {};
+let recessedWheels = 0;
 for (let s = hollow - 34; s <= hollow + 70; s += 0.5) {
   const p = profile(s);
   assert(p.left > 0 && p.right > 0 && p.bypass <= p.main);
@@ -82,9 +98,9 @@ for (let s = hollow - 34; s <= hollow + 70; s += 0.5) {
     const q = surface(s, p[track]);
     assert(q.onRoad && q.road === road && Math.abs(q.lat) < 8, `${track}: recognised by the tutorial`);
     for (const lat of [p[track] - 0.72, p[track] + 0.72]) {
-      const roadY = road.frame(s).y + road.detail(s, lat, road.zoneAt(s)) - 0.015;
-      close(surface(s, lat).height, roadY, `${track}: wheel contact follows mesh relief`, 0.012);
-      assert(ground.terrainAt(...point(s, lat)) < roadY, `${track}: ground mesh stays below the ruts`);
+      const y = surface(s, lat).height;
+      close(y, triangleHeight(...point(s, lat)), `${track}: wheel contact follows mesh triangles`, 0.00001);
+      if (y < ground.terrainAt(...point(s, lat)) - 0.01) recessedWheels++;
     }
   }
   for (const [side, edge] of [[-1, p.left], [1, p.right]]) {
@@ -99,6 +115,30 @@ for (let s = hollow - 34; s <= hollow + 70; s += 0.5) {
 assert.equal(profile(hollow - 34).bypass, profile(hollow - 34).main);
 assert.equal(profile(hollow + 70).bypass, profile(hollow + 70).main);
 assert(lengths.bypass > lengths.main + 3, 'the firm line takes the longer way around');
+assert(recessedWheels > 10, 'refined triangles expose the cuts below the coarse grid');
+
+const dryEdges = [];
+let visibleDryCuts = 0, drySamples = 0;
+for (const [from, to] of [[91, 375], [530, village - 9]]) {
+  for (let s = from; s < to; s += 1) {
+    const p = profile(s);
+    for (const [side, edge] of [[-1, p.left], [1, p.right]]) {
+      const h = (d) => surface(s, side * (edge + d)).height;
+      const lane = h(-0.15), verge = h(0.15);
+      assert(Math.abs(lane - verge) < 0.035, 'dry lane and verge are continuous at the old road edge');
+      for (let d = 0.5; d <= 5; d += 0.5) {
+        assert(Math.abs(h(d) - h(d - 0.5)) < 0.14, 'dry verge has a gentle cross grade');
+      }
+      dryEdges.push(h(3) - h(0));
+      const avgBesideRut = (surface(s, side * 0.3).height + surface(s, side * 1.14).height) * 0.5;
+      if (avgBesideRut - surface(s, side * 0.72).height > 0.014) visibleDryCuts++;
+      drySamples++;
+    }
+  }
+}
+assert(dryEdges.filter((d) => d > 0.02).length > dryEdges.length * 0.15, 'parts of the dry verge rise naturally');
+assert(dryEdges.filter((d) => d < -0.02).length > dryEdges.length * 0.15, 'parts of the dry verge fall naturally');
+assert(visibleDryCuts > drySamples * 0.7, 'dry wheel marks are worn into the surrounding grade');
 
 assert(road.puddles.length >= 4);
 for (const puddle of road.puddles) {
@@ -139,17 +179,21 @@ for (const [i, [s, u, y]] of [
 }
 const mainCrossing = ground.main.frame(ground.railLine.s);
 close(ground.height(mainCrossing.x, mainCrossing.z), rail.heightAt(0), 'highway crossing deck');
+ground.urmanlyStreet.bake();
+for (let s = village - 16; s < village + 16; s += 0.25) {
+  assert(Math.abs(surface(s + 0.25).height - surface(s).height) < 0.05, 'village seam has an even running grade');
+}
 
-function drive(track, toward, thaw = false) {
+function drive(track, toward, thaw = false, interval = [375, 598], throughWetRuts = track === 'main') {
   ground.thaw = thaw;
-  const [start, finish] = toward > 0 ? [375, 598] : [598, 375];
+  const [start, finish] = toward > 0 ? interval : [...interval].reverse();
   const [x, z] = centre(start, track), [ax, az] = centre(start + toward, track);
   const van = new Vehicle();
   van.place(x, z, Math.atan2(x - ax, z - az), ground);
   van.startEngine();
   van.catchStart();
   van.handbrake = false;
-  if (track === 'main') van.toggleLow();
+  if (throughWetRuts) van.toggleLow();
   const noColliders = { query: () => [] };
   let puddleFrames = 0, mudFrames = 0, arrived = false;
   for (let i = 0; i < 95 * 60; i++) {
@@ -166,10 +210,14 @@ function drive(track, toward, thaw = false) {
     if (van.wheels.some((w) => w.g.surface === 'mud')) mudFrames++;
   }
   assert(arrived, `${track} ${toward}: finishes the loop, thaw=${thaw}; s=${road.nearestS(van.x, van.z)}`);
-  assert(track === 'main' ? puddleFrames > 0 && mudFrames > 0 : puddleFrames === 0 && mudFrames === 0,
+  assert(throughWetRuts ? puddleFrames > 0 && mudFrames > 0 : puddleFrames === 0 && mudFrames === 0,
     `${track} ${toward}: wheel contact matches the chosen track`);
 }
 for (const toward of [-1, 1]) {
+  ground.wet = 0;
+  drive('main', toward, false, [47, 391], false);
+  drive('main', toward, false, [531, village + 11], false);
+  ground.wet = 0.9;
   drive('bypass', toward);
   drive('main', toward);
   drive('main', toward, true);
@@ -192,4 +240,4 @@ for (let s = road.length; s > hollow - 95; s -= 19 / 36) {
 assert(hints.has('ob-map'), 'first morning advances past the hollow on the bypass in 2WD high range');
 
 console.log(`PASS: stable endpoints and crossings, concealed hollow, ${lengths.main.toFixed(1)} m wet line and ${lengths.bypass.toFixed(1)} m firm line.`);
-console.log('PASS: wheel support, six drives through the fork and first-morning progression on the bypass.');
+console.log('PASS: flush dry verge, triangle wheel support, 2WD dry drives, wet fork and first-morning progression.');
