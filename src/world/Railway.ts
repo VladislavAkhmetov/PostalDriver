@@ -750,7 +750,7 @@ export class Railway {
     if (wagonWeight > 0) {
       wagons.dx /= wagonWeight;
       wagons.dz /= wagonWeight;
-      wagons.cutoff = lerp(155, 440, 1 - smoothstep(10, WAGON_RANGE, nearestWagon));
+      wagons.cutoff = lerp(360, 1650, 1 - smoothstep(10, WAGON_RANGE, nearestWagon));
     }
     this.lampMat.emissiveIntensity = 0.6 + dark * 1.2;
     const { bell, horn } = sound;
