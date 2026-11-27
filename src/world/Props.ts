@@ -68,9 +68,15 @@ export function izba(b: Bucket, p: Place, r: RNG, lit: boolean, cols: Collider[]
   cols.push(boxCollider(p, 0, 0, w + 0.4, d + 0.4));
 }
 
+function fenceTint(r: RNG, solid: boolean): string {
+  return pick(r, solid
+    ? ['#8a7a62', '#9a8a6c', '#6f8a5a', '#7d9cc0', '#a89070']
+    : ['#c8c2b2', '#a8a090', '#86a878', '#7d9cc0', '#d8d0bc']);
+}
+
 /** Solid board fence (glukhoy zabor) — the usual street side of a Russian yard. */
 export function boardFence(b: Bucket, p: Place, len: number, r: RNG): void {
-  const tint = pick(r, ['#8a7a62', '#9a8a6c', '#6f8a5a', '#7d9cc0', '#a89070']);
+  const tint = fenceTint(r, true);
   b.add('boards', boxGeo(len, 1.75, 0.06, 1), T(p, 0, 0.88, 0), tint);
   for (let x = -len / 2; x <= len / 2 + 0.01; x += 2.5) b.add('flat', boxGeo(0.12, 1.95, 0.12), T(p, x, 0.95, 0.06), '#4c4236');
 }
@@ -83,6 +89,67 @@ export function yardGate(b: Bucket, p: Place, r: RNG, cols: Collider[]): void {
   for (const x of [-1.7, 1.65, 2.85]) b.add('flat', boxGeo(0.2, 2.6, 0.2), T(p, x, 1.3, 0), '#4c4236');
   b.add('boards', boxGeo(4.9, 0.12, 0.6), T(p, 0.55, 2.66, 0), '#6a5a48');
   cols.push(boxCollider(p, 0.55, 0, 4.9, 0.4));
+}
+
+/** Build a closed double gate and wicket and return the wicket's ground-level centre. */
+export function yardEntrance(b: Bucket, start: Place, end: Place, solid: boolean, tintRoll: RNG, cols: Collider[]): Place {
+  const dx = end.x - start.x, dz = end.z - start.z;
+  const span = Math.hypot(dx, dz);
+  const p = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, z: (start.z + end.z) / 2, rot: Math.atan2(-dz, dx) };
+  // Follow the grade across the opening while keeping the posts and stiles plumb.
+  const grade = T(p).multiply(new THREE.Matrix4().makeShear((end.y - start.y) / span, 0, 0, 0, 0, 0));
+  const at = (x: number, y: number, z: number, angle = 0) => grade.clone().multiply(mat(x, y, z, 0, 0, angle));
+  const tint = fenceTint(tintRoll, solid);
+  const paint = new THREE.Color(tint), fadedWood = new THREE.Color('#e0d6c0');
+  const postTint = paint.clone().multiplyScalar(solid ? 0.56 : 0.52);
+  const railTint = paint.clone().lerp(fadedWood, 0.22).multiplyScalar(0.75);
+  const metal = '#363730';
+  const height = solid ? 1.75 : 1.30;
+  const foot = 0.04;
+  const lower = foot + height * 0.28, upper = foot + height * 0.74;
+  const left = -span / 2, right = span / 2, divider = right - 1.15;
+  const seam = (left + divider) / 2;
+
+  for (const x of [left, divider, right]) {
+    const postHeight = height + 0.22;
+    b.add('flat', boxGeo(0.20, postHeight + 0.12, 0.20), at(x, (postHeight - 0.12) / 2, 0), postTint);
+    b.add('flat', boxGeo(0.25, 0.06, 0.25), at(x, postHeight, 0), postTint);
+  }
+
+  const ring = new THREE.TorusGeometry(0.075, 0.018, 5, 12);
+  const pull = new THREE.TorusGeometry(0.105, 0.022, 6, 12, Math.PI).rotateZ(Math.PI / 2).rotateY(Math.PI / 2);
+  const leaf = (lo: number, hi: number, hingeSide: -1 | 1, wicket = false) => {
+    const width = hi - lo, x = (lo + hi) / 2;
+    const panel = solid ? boxGeo(width, height, 0.08) : planeGeo(width, height, 0, 0, width / 1.6, 1);
+    b.add(solid ? 'boards' : 'picket', panel, at(x, foot + height / 2, 0), tint);
+    const trim = paint.clone().lerp(fadedWood, wicket ? 0.65 : 0.36);
+    const capHeight = wicket ? 0.15 : 0.10;
+    b.add('flat', boxGeo(width, capHeight, 0.15), at(x, foot + height - (wicket ? 0 : capHeight / 2), 0.04), wicket ? trim : railTint);
+    for (const side of [-1, 1]) {
+      // At the meeting edges one of the stiles catches the light across the gap.
+      const stileTint = wicket || (hingeSide < 0 && side > 0) ? trim : railTint;
+      b.add('flat', boxGeo(0.105, height, 0.06), at(x + side * (width - 0.105) / 2, foot + height / 2, 0.06), stileTint);
+    }
+    const braceRun = width - 0.16, braceRise = upper - lower;
+    const brace = boxGeo(Math.hypot(braceRun, braceRise), 0.11, 0.05);
+    const braceTint = paint.clone().lerp(fadedWood, hingeSide < 0 ? 0.40 : 0.30).multiplyScalar(solid ? 0.90 : 0.77);
+    b.add('flat', brace, at(x, (lower + upper) / 2, 0.065, -hingeSide * Math.atan2(braceRise, braceRun)), braceTint);
+    for (const y of [lower, upper]) {
+      b.add('flat', boxGeo(width, 0.11, 0.065), at(x, y, 0.065), railTint);
+      const hinge = hingeSide < 0 ? lo : hi;
+      b.add('flat', boxGeo(0.28, 0.085, 0.055), at(hinge, y, 0.105), metal);
+    }
+    const latch = wicket ? lo + 0.085 : hingeSide < 0 ? hi - 0.17 : lo + 0.17;
+    const y = foot + height * 0.58;
+    b.add('flat', boxGeo(0.13, wicket ? 0.29 : 0.20, 0.06), at(latch, y, 0.075), metal);
+    b.add('flat', wicket ? pull : ring, at(latch, y, wicket ? 0.115 : 0.12), '#a99c7e');
+  };
+  leaf(left + 0.11, seam - 0.034, -1);
+  leaf(seam + 0.034, divider - 0.11, 1);
+  leaf(divider + 0.11, right - 0.11, 1, true);
+  cols.push(boxCollider(p, 0, 0, span, 0.4));
+  const wicket = new THREE.Vector3().setFromMatrixPosition(at((divider + right) / 2, 0, 0));
+  return { x: wicket.x, y: wicket.y, z: wicket.z, rot: p.rot };
 }
 
 export function shed(b: Bucket, p: Place, r: RNG, cols: Collider[]): void {
@@ -98,7 +165,7 @@ export function woodpile(b: Bucket, p: Place): void {
 }
 
 export function fence(b: Bucket, p: Place, len: number, r: RNG): void {
-  const tint = pick(r, ['#c8c2b2', '#a8a090', '#86a878', '#7d9cc0', '#d8d0bc']);
+  const tint = fenceTint(r, false);
   b.add('picket', planeGeo(len, 1.3, 0, 0, len / 1.6, 1), T(p, 0, 0.6, 0), tint);
   for (let x = -len / 2; x <= len / 2 + 0.01; x += 2.4) b.add('flat', boxGeo(0.1, 1.5, 0.1), T(p, x, 0.65, 0.05), '#5c5040');
 }

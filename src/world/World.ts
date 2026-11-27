@@ -8,7 +8,7 @@ import {
 import { Ground, Poi, Road, Surface } from './Ground';
 import { type ApproachKind, forestJoin, STREET_DIVISIONS } from './UrmanlyStreet';
 import {
-  boardFence, busStop, church, Collider, fence, garages, yardGate, haystack, izba, khrushchyovka, Place,
+  boardFence, busStop, church, Collider, fence, garages, yardEntrance, yardGate, haystack, izba, khrushchyovka, Place,
   pole, postOffice, shed, shop, signPost, streetLamp, waterTower, well, woodpile, bench, T, boxCollider,
 } from './Props';
 import { buildFarmyard, farmCowPlaces, farmyardFootprint } from './Farmyard';
@@ -243,13 +243,13 @@ export class World {
     const b = new Bucket(PROP_CELL);
     const m = ground.marks;
     // known up front: terrain colouring and tree layout keep these yards clear
-    const villages: [number, number, number | null, number[]][] = [
+    const villages: [number, number, number | null, number[], 'cafe'?][] = [
       [m.sosStart, m.sosEnd, m.sosStop, [-1, 1]],
       [m.zarStart, m.zarEnd, m.zarStop, [-1, 1]],
       // private houses behind the town limit, a hamlet before the fork,
       // a farmstead on the gravel and a few yards in the river meadows
       [m.town + 28, m.town + 300, null, [-1, 1]],
-      [m.junction - 300, m.junction - 95, null, [-1]],
+      [m.junction - 300, m.junction - 95, null, [-1], 'cafe'],
       [m.junction + 330, m.junction + 420, null, [1]],
       [m.bridge + 205, m.bridge + 330, null, [1]],
     ];
@@ -266,7 +266,7 @@ export class World {
     // Original world generator state after building Klyuchevsk. Village addresses in saved games
     // must stay in place when the number of trees or props inside the town changes.
     let r = mulberry32(3301300635);
-    for (const [from, to, stop, sides] of villages) this.buildVillage(b, r, from, to, stop, sides);
+    for (const [from, to, stop, sides, style] of villages) this.buildVillage(b, r, from, to, stop, sides, ground.main, style);
     this.buildStops(b);
     this.buildHome(b, r);
     ground.urmanlyStreet.bake();
@@ -1330,7 +1330,7 @@ export class World {
 
     // ---- Kainly: houses along the end of the road, the mosque, the medical post's Farida-apa by the bus stop
     {
-      this.buildVillage(b, r, B.kaiStart, B.end - 15, B.kaiStop, [-1, 1], st, true);
+      this.buildVillage(b, r, B.kaiStart, B.end - 15, B.kaiStop, [-1, 1], st, 'folk');
       const half = st.zoneAt(B.kaiStop).width / 2;
       sign(st, B.kaiStart - 10, this.signMat(settlementSign('Кайынлы', false)), 2.2, 0.82, 2.1, 2);
       busStop(b, on(st, B.kaiStop - 14, half + 3.8), cols);
@@ -2612,8 +2612,9 @@ export class World {
    * an old woman selling potatoes and pickles off a box. A Tatar village (`folk`, Kainly) has its
    * houses with carved, painted window surrounds and broad painted gates in board fences.
    */
-  private buildVillage(b: Bucket, r: RNG, from: number, to: number, stopS: number | null, sides = [-1, 1], road: Road = this.ground.main, folk = false): void {
+  private buildVillage(b: Bucket, r: RNG, from: number, to: number, stopS: number | null, sides = [-1, 1], road: Road = this.ground.main, style: 'plain' | 'folk' | 'cafe' = 'plain'): void {
     const main = road;
+    const folk = style === 'folk';
     const at = (s: number, lat: number) => this.placeOn(road, s, lat);
     const cols: Collider[] = [];
     let milkDone = false, sellerHere = false, yardHens = false;
@@ -2677,6 +2678,22 @@ export class World {
             this.fenceAlong(b, herdGate ? c + 1.6 : c, gs - post, fl, r, true, road);
             folkGate(b, at(gs, fl), m, cols);
             this.fenceAlong(b, gs + post, s + plotW, fl, r, true, road);
+          } else if (style === 'cafe') {
+            const solid = r() < 0.45;
+            const tint = r();
+            if (solid) r(); // Legacy gate tint.
+            r(); // Legacy second fence tint. Use the first tint across the frontage.
+            const roll = () => tint;
+            // Keep the bench at c + 2.6 clear of either entrance.
+            const left = c + (solid ? 3.8 : -3.5), right = left + 4.9;
+            this.fenceRun(b, s, left, fl, solid, road, roll);
+            const wicket = yardEntrance(b, at(left, fl), at(right, fl), solid, roll, cols);
+            // Fade the footpath on the verge before it reaches the road shoulder.
+            const terrain = (x: number, z: number) => this.ground.terrainAt(x, z);
+            const entry = localAt(wicket, 0.25, 3.0, terrain);
+            const exit = localAt(wicket, -0.16, -1.25, terrain);
+            this.ground.urmanlyStreet.addApproach(wicket, entry, exit, 'wicket');
+            this.fenceRun(b, right, s + plotW, fl, solid, road, roll);
           } else if (r() < 0.45) {
             // The gate includes a wicket on local +x. Its centre shifts in opposite
             // directions along the street on the two sides of the road.

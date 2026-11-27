@@ -121,18 +121,116 @@ function assertPiecesFollow(list, where) {
 }
 
 const m = ground.marks;
+const cafeVillage = [m.junction - 300, m.junction - 95, null, [-1]];
 const mainVillages = [
   [m.sosStart, m.sosEnd, m.sosStop, [-1, 1]],
   [m.zarStart, m.zarEnd, m.zarStop, [-1, 1]],
   [m.town + 28, m.town + 300, null, [-1, 1]],
-  [m.junction - 300, m.junction - 95, null, [-1]],
+  cafeVillage,
   [m.junction + 330, m.junction + 420, null, [1]],
   [m.bridge + 205, m.bridge + 330, null, [1]],
 ];
 const built = world();
 const bucket = new Bucket(32);
 const r = mulberry32(3301300635);
-for (const [from, to, stop, sides] of mainVillages) built.buildVillage(bucket, r, from, to, stop, sides);
+const cafeParts = [];
+const addPart = bucket.add.bind(bucket);
+let cafeHouses, cafeColliders, cafeBenches;
+for (const village of mainVillages) {
+  const [from, to, stop, sides] = village;
+  if (village !== cafeVillage) {
+    built.buildVillage(bucket, r, from, to, stop, sides);
+    continue;
+  }
+  bucket.add = (key, geometry, matrix, tint) => {
+    if (matrix && ['boards', 'picket', 'flat'].includes(key)) cafeParts.push({ key, geometry, matrix, tint });
+    addPart(key, geometry, matrix, tint);
+  };
+  const [houses, colliders, benches] = [built.exclusions.length, built.recorded.length, built.benches.length];
+  built.buildVillage(bucket, r, from, to, stop, sides, ground.main, 'cafe');
+  cafeHouses = built.exclusions.slice(houses);
+  cafeColliders = built.recorded.slice(colliders);
+  cafeBenches = built.benches.slice(benches);
+  bucket.add = addPart;
+}
+assert.equal(r(), 0.32596597890369594, 'main village generation changed the downstream RNG');
+assert.deepEqual(cafeHouses.map(p => (ground.nearestRoad(p.x, p.z, 35).s - m.junction).toFixed(3)),
+  ['-276.519', '-252.951', '-229.792', '-205.747', '-179.166', '-150.078', '-123.126', '-98.853'], 'cafe houses moved');
+assert(gaps(cafeColliders, ground.main, cafeVillage[0], cafeVillage[1], -6.6).every(hole => hole.len <= 0.55),
+  'unplanned gap in the cafe frontage');
+
+const entrances = cafeColliders.filter(c => c.box && c.hw > 2.25 && c.hw < 2.65 && c.hd <= 0.25);
+assert.equal(entrances.length, 8, 'every cafe yard needs a gate and wicket');
+ground.urmanlyStreet.bake();
+let boardEntrances = 0;
+for (const [i, gate] of entrances.entries()) {
+  const station = ground.main.nearestS(gate.x, gate.z);
+  const house = cafeHouses[i];
+  assert(Math.abs(station - ground.main.nearestS(house.x, house.z)) < 8, 'gate belongs to the wrong plot');
+  const cos = Math.cos(gate.rot), sin = Math.sin(gate.rot);
+  const local = (x, z) => [(x - gate.x) * cos - (z - gate.z) * sin, (x - gate.x) * sin + (z - gate.z) * cos];
+  const parts = cafeParts.map(part => {
+    const e = part.matrix.elements;
+    const [x, z] = local(e[12], e[14]);
+    return { ...part, x, z, shape: part.geometry.parameters ?? {} };
+  }).filter(p => Math.abs(p.x) <= gate.hw + 0.03 && Math.abs(p.z) < 0.16);
+
+  const panels = parts.filter(p => ['boards', 'picket'].includes(p.key) && p.shape.width > 0.85 && p.shape.width < 1.95)
+    .sort((a, b) => a.x - b.x);
+  assert.equal(panels.length, 3, 'two leaves and a separate wicket must be visible');
+  const [left, right, wicket] = panels;
+  assert(left.key === right.key && right.key === wicket.key && left.tint === right.tint && right.tint === wicket.tint);
+  const solid = left.key === 'boards';
+  boardEntrances += Number(solid);
+  assert(panels.every(p => p.shape.height === (solid ? 1.75 : 1.30)), 'gate height disagrees with the fence');
+  const seam = right.x - left.x - (left.shape.width + right.shape.width) / 2;
+  assert(seam > 0.02 && seam < 0.08 && Math.abs(left.shape.width - right.shape.width) < 0.01);
+  assert(wicket.shape.width < left.shape.width && wicket.x > right.x);
+  const cap = parts.find(p => p.key === 'flat' && p.shape.width === wicket.shape.width && p.shape.height === 0.15);
+  assert(cap && Math.abs(cap.x - wicket.x) < 0.01 && cap.matrix.elements[13] > wicket.matrix.elements[13] + wicket.shape.height / 2 - 0.01,
+    'wicket needs its own raised wooden cap');
+  const handles = parts.filter(p => p.geometry.type === 'TorusGeometry');
+  assert.equal(handles.length, 3, 'missing roadside handles');
+  const pull = handles.find(p => Math.abs(p.x - wicket.x) < wicket.shape.width / 2);
+  assert(pull?.shape.arc === Math.PI && pull.z > 0 && parts.some(p => p.shape.width === 0.13 && Math.abs(p.x - pull.x) < 0.01),
+    'wicket needs a raised pull on a mounting plate');
+  const braces = parts.filter(p => p.key === 'flat' && Math.abs(p.matrix.elements[1]) > 0.25).sort((a, b) => a.x - b.x);
+  assert.equal(braces.length, 3, 'missing diagonal bracing');
+  assert.notEqual(braces[0].tint.getHex(), braces[1].tint.getHex(), 'double-gate braces must have distinct tones');
+  const lightness = c => 0.213 * c.r + 0.715 * c.g + 0.072 * c.b;
+  assert(lightness(cap.tint) > lightness(braces[2].tint), 'the faded wicket cap must stand out from its brace');
+  assert.equal(parts.filter(p => p.shape.width === 0.28 && p.z > 0).length, 6, 'missing strap hinges');
+
+  const wearAt = distance => {
+    const x = gate.x + wicket.x * cos + distance * sin, z = gate.z - wicket.x * sin + distance * cos;
+    const cell = ground.urmanlyStreet.cellAt(x, z);
+    return cell ? ground.urmanlyStreet.sample(cell, x, z, { height: 0 }, ground.terrainAt(x, z)) : 0;
+  };
+  assert(wearAt(1.5) > 0.6, 'footpath misses the wicket');
+  assert(wearAt(4.6) < 0.02 && wearAt(6.6) === 0, 'footpath must fade before the road shoulder');
+
+  const posts = parts.filter(p => p.shape.width >= 0.18 && p.shape.width <= 0.24 && p.shape.height > left.shape.height);
+  assert.equal(posts.length, 3, 'entrance needs two end posts and a wicket post');
+  const otherColliders = cafeColliders.filter(c => c !== gate);
+  for (const side of [-1, 1]) {
+    const at = dx => [gate.x + cos * dx, gate.z - sin * dx];
+    assert(posts.some(p => Math.abs(p.x - side * gate.hw) < 0.03), 'end post misses the fence line');
+    const adjoiningFence = cafeParts.find(p => {
+      if (p.key !== left.key) return false;
+      const e = p.matrix.elements;
+      const offset = -side * p.geometry.parameters?.width / 2;
+      const [x, z] = local(e[12] + e[0] * offset, e[14] + e[2] * offset);
+      return Math.abs(x - side * gate.hw) < 0.03 && Math.abs(z) < 0.03;
+    });
+    assert.equal(adjoiningFence?.tint, left.tint, 'fence must meet the post and match the gate tint');
+    assert(!covered(otherColliders, ...at(side * (gate.hw - 0.35))), 'another fence crosses the entrance');
+  }
+  assert(cafeBenches.every(p => {
+    const [x, z] = local(p.x, p.z);
+    return z < 0 || z > 2 || Math.abs(x) > gate.hw + 0.9;
+  }), 'bench blocks the approach to the entrance');
+}
+assert.equal(boardEntrances, 5, 'the frontage should keep five board and three picket yards');
 // On Sosnovka's right, the entire garden between two houses used to lack a fence.
 for (const [along, fenced] of [[40, true], [48.5, false], [56, true]]) {
   const frame = ground.main.frame(m.sosStart + along);
@@ -157,7 +255,7 @@ for (const [from, to] of mainVillages) assertFrontage('main', built.recorded, gr
 assertPiecesFollow(built.recorded, (road, s) => road === ground.main && mainVillages.some(([a, b]) => s >= a - 5 && s <= b + 5));
 
 const kainly = world();
-kainly.buildVillage(bucket, mulberry32(11), ground.branch.kaiStart, ground.branch.end - 15, ground.branch.kaiStop, [-1, 1], ground.stub, true);
+kainly.buildVillage(bucket, mulberry32(11), ground.branch.kaiStart, ground.branch.end - 15, ground.branch.kaiStop, [-1, 1], ground.stub, 'folk');
 assertFrontage('kainly', kainly.recorded, ground.stub, ground.branch.kaiStart, ground.branch.end - 15, hole => gardenWicket(hole) ? 'wicket' : 'bad');
 assertPiecesFollow(kainly.recorded, road => road === ground.stub);
 
@@ -178,4 +276,4 @@ for (const side of [-1, 1]) {
 assert.equal(homeBad.length, 0, `urmanly open fence: ${homeBad.slice(0, 8).join('; ')}`);
 assertPiecesFollow(home.recorded, r0 => r0 === road);
 
-console.log(`PASS: village fence frontage, ${built.sosGates.length} Sosnovka herd slots, Urmanly yards ${home.villageHomes.map(h => h.id).join(',')}.`);
+console.log(`PASS: village fence frontage, ${entrances.length} cafe yard entrances, ${built.sosGates.length} Sosnovka herd slots, Urmanly yards ${home.villageHomes.map(h => h.id).join(',')}.`);
