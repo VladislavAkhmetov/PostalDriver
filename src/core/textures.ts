@@ -772,6 +772,24 @@ export function createTextures() {
       }
     }, { seed: 61 }),
 
+    // Light, planed timber accepts the house paint without multiplying it by dark raw wood.
+    lapSiding: paint(128, 128, (g, w, h, r) => {
+      for (let y = 0; y < h; y += 16) {
+        const value = 213 + Math.floor(r() * 22);
+        g.fillStyle = rgba(value, value, value); g.fillRect(0, y, w, 16);
+        g.fillStyle = 'rgba(0,0,0,.32)'; g.fillRect(0, y, w, 1);
+        g.fillStyle = 'rgba(255,255,255,.24)'; g.fillRect(0, y + 1, w, 1);
+      }
+      dots(g, w, h, r, 215, ['rgba(71,65,60,.09)', 'rgba(255,255,255,.14)'], 7);
+    }, { seed: 283 }),
+    honeyLogs: paint(128, 128, (g, w, h, r) => {
+      for (let y = 0; y < h; y++) {
+        const value = 135 + 89 * Math.sin(Math.PI * ((y % 16 + .5) / 16));
+        g.fillStyle = rgba(value, value * .94, value * .84); g.fillRect(0, y, w, 1);
+      }
+      dots(g, w, h, r, 245, ['rgba(94,54,18,.12)', 'rgba(255,244,208,.11)'], 8);
+    }, { seed: 284 }),
+
     logs: paint(64, 64, (g, w, h, r) => {
       for (let y = 0; y < h; y += 8) {
         for (let k = 0; k < 8; k++) {

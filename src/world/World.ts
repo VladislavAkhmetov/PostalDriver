@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Bucket, boxGeo, cellKey, crossQuads, planeGeo } from '../core/geom';
+import { carvedWindowGlow, carvedWindowTexture } from '../core/carvedWindows';
 import { clamp, fbm, lerp, mulberry32, noise2, rand, RNG, smoothstep } from '../core/math';
 import {
   BLUE, blueSign, directionSign, FOLK_SCHEMES, folkGableTex, folkGateTex, folkWindowGlow, folkWindowTex, gasServiceSign, kmPost, paint, prioritySign, settlementSign, Textures, warningSign, woodDirectionSign, yieldSign,
@@ -37,6 +38,7 @@ import { TownLaundry } from './TownLaundry';
 import { buildTownRoadWear } from './TownRoadWear';
 import { buildSoviet } from './Soviet';
 import { PostOfficeInterior } from './PostOfficeInterior';
+import { CARVED_STYLES, carvedWindowKey } from './CarvedHouse';
 import { offsetTown, TOWN, townPavementContains, townPavementHeight, townPavements, townPlace, type TownPavement } from './TownLayout';
 
 export class ColliderIndex {
@@ -329,6 +331,7 @@ export class World {
     const wet = (m: THREE.MeshLambertMaterial) => { this.wetMats.push(m); return m; };
     const DS = THREE.DoubleSide;
     this.mats = {
+      lapSiding: L(T.lapSiding), honeyLogs: L(T.honeyLogs),
       flat: L(), logs: L(T.logs), boards: L(T.boards), brickRed: L(T.brickRed), brickWhite: L(T.brickWhite),
       slate: L(T.slate, { side: DS }), metalRoof: L(T.metalRoof, { side: DS }), plaster: L(T.plaster), concrete: L(T.concrete),
       rust: L(T.rust, { side: DS }), hay: L(T.hay), planks: L(T.planks), woodEnds: L(T.woodEnds),
@@ -352,6 +355,13 @@ export class World {
       this.mats[`${k}Gable`] = L(folkGableTex(sc, 320 + i), { alphaTest: 0.5, side: DS });
       return { gate: `${k}Gate`, win: `${k}Win`, winLit: `${k}WinLit`, gable: `${k}Gable`, base: sc.base, trim: sc.trim };
     });
+    const carvedGlow = carvedWindowGlow();
+    const carvedCutout = { alphaTest: 0.5, side: DS };
+    for (const style of CARVED_STYLES) {
+      const map = carvedWindowTexture(style);
+      this.mats[carvedWindowKey(style, false)] = L(map, carvedCutout);
+      this.mats[carvedWindowKey(style, true)] = lit(map, carvedGlow, 1.2, carvedCutout);
+    }
     // winter: whatever faces the sky can take the snow; the roads take it packed and grey
     const roads = new Set(['asphalt', 'gravel', 'dirt', 'fieldDirt', 'mud', 'wood']);
     for (const [k, m] of Object.entries(this.mats)) snowy(m, roads.has(k) ? 'road' : 'ground');
