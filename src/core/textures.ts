@@ -773,6 +773,20 @@ export function createTextures() {
       }
     }, { seed: 149 }),
 
+    // Directionless loam. Wheel tracks and litter are shaded in the world, not baked into the tile.
+    woodlandEarth: paint(128, 128, (g, w, h, r) => {
+      noiseFill(g, w, h, 163, [124, 98, 70], 24, 15, 1.2);
+      for (let i = 0; i < 26; i++) {
+        const x = r() * w, y = r() * h, rad = 7 + r() * 18;
+        g.fillStyle = rgba(72 + r() * 30, 58 + r() * 16, 42, 0.16 + r() * 0.22);
+        g.beginPath();
+        g.ellipse(x, y, rad, rad * (0.5 + r() * 0.7), r() * 6.28, 0, Math.PI * 2);
+        g.fill();
+      }
+      dots(g, w, h, r, 740, ['rgba(168,140,102,0.5)', 'rgba(86,68,48,0.55)', 'rgba(58,48,36,0.45)', 'rgba(146,132,104,0.35)'], 1, 2);
+      dots(g, w, h, r, 90, ['rgba(96,104,64,0.32)', 'rgba(118,90,60,0.38)'], 2, 1);
+    }, { seed: 163 }),
+
     mud: paint(64, 64, (g, w, h, r) => {
       noiseFill(g, w, h, 51, [84, 66, 48], 16, 8, 0.8);
       for (const cx of [0.35, 0.65]) {
