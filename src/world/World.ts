@@ -11,7 +11,7 @@ import { hunterMire, hunterMireBanks, hunterMireSpan } from './HuntersMire';
 import { shadeForestPuddles, shadeHuntersMire, shadeUrmanlyTerrain } from './ForestRoadMaterial';
 import { addRuralTerrain } from './RuralTerrain';
 import { shadeWoodlandCarriage, shadeWoodlandVerge } from './WoodlandMaterial';
-import { ruralTrackGroundWeight, woodlandEndFade, woodlandLine, woodlandRoadWeight, woodlandShoulderWidth, woodlandVergeWeight, woodlandWetness } from './WoodlandRoad';
+import { kaiynlyVergeWeight, ruralTrackGroundWeight, woodlandEndFade, woodlandLine, woodlandRoadWeight, woodlandShoulderWidth, woodlandVergeWeight, woodlandWetness } from './WoodlandRoad';
 import { type ApproachKind, STREET_DIVISIONS } from './UrmanlyStreet';
 import {
   boardFence, busStop, church, Collider, fence, garages, yardEntrance, yardGate, haystack, izba, khrushchyovka, Place,
@@ -583,6 +583,7 @@ export class World {
         const rural = ruralTrackGroundWeight(road, s);
         const weight = Math.max(woodW, rural);
         const ruralOnly = clamp(rural * (1 - woodW), 0, 1);
+        const gravelVerge = kaiynlyVergeWeight(road, s);
         const bypass = road === g.main && zone.tag === 'mud'
           ? bypassPuddles.find(p => Math.abs(s - p.s) < p.r * (p.len ?? 1) + 7.5)
           : undefined;
@@ -634,7 +635,7 @@ export class World {
           return [pv, pv, pv];
         });
         const mire = hunters && s > 170 && s < 232 ? lats.map((lat) => hunterMire(s, lat)) : undefined;
-        return { pts, cols, lats, mire, half, s, weight, ruralOnly, bypassWear, bypassOffset, fade, line, verge, profile, isFieldDirt, frame: p, zone, junction };
+        return { pts, cols, lats, mire, half, s, weight, ruralOnly, gravelVerge, bypassWear, bypassOffset, fade, line, verge, profile, isFieldDirt, frame: p, zone, junction };
       });
       for (let i = 0; i < rows.length - 1; i++) {
         const A = rows[i], B = rows[i + 1];
@@ -699,15 +700,22 @@ export class World {
         if (isFieldLink && (A.s < 3.5 || B.s > end - 3.5)) continue;
         const sh = get(`shoulder@${cell}`);
         sh.fz ??= []; sh.wood ??= []; sh.meta ??= []; sh.tint ??= []; sh.rural ??= [];
-        const shoulderSteps = merge ? 16 : 4;
+        const kaiSpan = Math.max(A.gravelVerge, B.gravelVerge);
+        const shoulderSteps = merge ? 16 : kaiSpan > 0 ? 8 : 4;
         const shoulder = (row: typeof A, side: -1 | 1) => {
           const edgePt = side < 0 ? row.pts[0] : row.pts[row.pts.length - 1];
           const legacyWidth = row.isFieldDirt ? 2.6 + (noise2(row.s * 0.065, side + 4, 507) - 0.5) * 1.3 : 2.6;
           const physical = woodlandShoulderWidth(road, row.s, side);
+          const kai = row.gravelVerge;
           const vergeMix = Math.max(woodlandVergeWeight(road, row.s), row.weight);
           const ragged = (0.15 + Math.max(0, noise2(row.s * 0.087, side * 3.1, 510)) * 2.3
             + (noise2(row.s * 0.19, side * 8.2, 524) - 0.45) * 1.4) * (row.verge ? vergeMix : 0);
-          const width = row.verge ? Math.max(0.3, (physical + ragged) * row.fade) : legacyWidth;
+          // Cover at least the physical grade. Extra width differs by side and wanders along the street.
+          const swell = smoothstep(0.34, 0.88, noise2(row.s * 0.046, side * 4.2, 640)) * (side < 0 ? 1.85 : 1.05)
+            + Math.max(0, noise2(row.s * 0.128, side * 9.1, 658) - 0.42) * (side < 0 ? 1.15 : 1.7);
+          const kaiWidth = physical + swell;
+          const width = row.verge ? Math.max(0.3, (physical + ragged) * row.fade)
+            : kai > 0 ? lerp(legacyWidth, kaiWidth, kai) : legacyWidth;
           const samples: { pt: number[]; lat: number }[] = [{ pt: edgePt, lat: side * row.half }];
           const ox = row.frame.x + row.frame.rx * side * (row.half + width);
           const oz = row.frame.z + row.frame.rz * side * (row.half + width);
@@ -719,7 +727,10 @@ export class World {
             if (!row.verge) {
               x = lerp(edgePt[0], ox, t);
               z = lerp(edgePt[2], oz, t);
-              y = lerp(edgePt[1], outerY, t);
+              // Kainly: the kerb vertex stays the carriage edge; the bank follows the physical grade.
+              y = kai > 0
+                ? (k === shoulderSteps ? g.terrainAt(x, z) : g.height(x, z))
+                : lerp(edgePt[1], outerY, t);
             } else {
               if (hunters && row.fade < 0.85) {
                 const jag = (1 - row.fade) * ((noise2(row.s * 0.2, side * 5, 80) - 0.5) * 6 + (noise2(lat * 0.4, row.s * 0.05, 90) - 0.5) * 2);
@@ -735,13 +746,18 @@ export class World {
         };
         const pushSh = (sample: { pt: number[]; lat: number }, row: typeof A, u: number) => {
           const { pt, lat } = sample;
+          const kai = row.gravelVerge;
           sh.p.push(pt[0], pt[1], pt[2]);
-          if (row.verge) sh.u.push(pt[0] / 6, pt[2] / 6);
+          if (row.verge || kai > 0) sh.u.push(pt[0] / 6, pt[2] / 6);
           else sh.u.push(u, row.s / 4);
           if (row.verge) {
             this.terrainColorAt(pt[0], pt[2], g.terrainAt(pt[0], pt[2]), tint);
             sh.c.push(tint.r, tint.g, tint.b);
             sh.tint!.push(tint.r, tint.g, tint.b);
+          } else if (kai > 0) {
+            this.terrainColorAt(pt[0], pt[2], g.terrainAt(pt[0], pt[2]), tint);
+            sh.c.push(lerp(0.78, tint.r, kai), lerp(0.72, tint.g, kai), lerp(0.5, tint.b, kai));
+            sh.tint!.push(1, 1, 1);
           } else if (isFieldLink && zone.tag === 'fields') {
             const k = 0.94 + (noise2(midS * 0.035, Math.sign(lat) + 2, 505) - 0.5) * 0.12;
             sh.c.push(0.74 * k, 0.72 * k, 0.52 * k);
@@ -760,11 +776,12 @@ export class World {
           const physical = Math.max(0.8, woodlandShoulderWidth(road, row.s, lat < 0 ? -1 : 1));
           let edge = row.verge ? clamp(beyond / (physical * 0.85), 0, 1) : 0;
           if (hunters && row.verge) edge = Math.min(1, edge + (1 - row.fade) * smoothstep(0.3, 1.5, Math.abs(lat)));
+          const shade = kai > 0 ? row.cols[lat < 0 ? 0 : row.cols.length - 1][0] : 0;
           sh.wood!.push(lat - row.line, row.verge ? woodlandWetness(road, row.s, lat) : 0, edge, row.s);
           // Negative salt selects the continuous earth-to-turf edge on unsealed lanes.
           const unsealed = row.zone.surface === 'dirt' || row.zone.surface === 'mud';
           sh.meta!.push(row.verge ? row.fade : 0, unsealed ? -salt : salt, row.ruralOnly);
-          sh.rural!.push(Math.abs(lat) - row.half, row.bypassOffset, row.bypassWear);
+          sh.rural!.push(Math.abs(lat) - row.half, kai > 0 ? shade : row.bypassOffset, kai > 0 ? -kai : row.bypassWear);
         };
         for (const side of [-1, 1] as const) {
           const SA = shoulder(A, side), SB = shoulder(B, side);
