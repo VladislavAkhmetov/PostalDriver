@@ -191,7 +191,7 @@ function addRoof(b: Bucket, frame: THREE.Matrix4, id: CarvedStyle, w: number, d:
         beam(house, new THREE.Vector3(side * halfW, roofBase - .055, z),
           new THREE.Vector3(0, eave + rise - .055, z), .145, .13, style.trim);
       }
-      house.box('flat', w + .19, .18, .11, 0, eave - .07, face * (d / 2 + .065), style.trim);
+      house.box('flat', w, .18, .11, 0, eave - .105, face * (d / 2 + .065), style.trim);
     }
     const front = d / 2 + .035;
     if (id === 0) {
@@ -281,12 +281,12 @@ export function carvedShell(b: Bucket, frame: THREE.Matrix4, o: ShellOptions): v
   const wy = base + height * .52;
   const pitch = (w - .22) / 3, triple = o.style !== 2;
   for (const x of triple ? [-pitch, 0, pitch] : [-w * .23, w * .23]) {
-    carvedWindow(b, frame.clone().multiply(mat(x, wy, d / 2 + .012)), Math.min(1.95, triple ? pitch - .025 : 1.95), 1.90, o.style, o.lit);
+    carvedWindow(b, frame.clone().multiply(mat(x, wy, d / 2 + .012)), triple ? Math.min(1.95, pitch - .10) : 1.95, 1.90, o.style, o.lit);
   }
   for (const side of [-1, 1]) {
     const windows = side === yard ? [d * .325] : [-d * .24, d * .23];
     for (const z of windows) {
-      carvedWindow(b, frame.clone().multiply(mat(side * (w / 2 + .012), wy, z, 0, side * Math.PI / 2)), 1.82, 1.90, o.style, o.lit);
+      carvedWindow(b, frame.clone().multiply(mat(side * (w / 2 + .012), wy, z, 0, side * Math.PI / 2)), 1.82, 1.80, o.style, o.lit);
     }
   }
   carvedWindow(b, frame.clone().multiply(mat(-w * .20, wy, -d / 2 - .012, 0, Math.PI)), 1.77, 1.82, o.style, o.lit);
