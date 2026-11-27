@@ -46,9 +46,9 @@ export class FreightPass {
     if (this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
     const rightX = Math.cos(yaw), rightZ = -Math.sin(yaw);
-    this.roll(0, this.diesel, sound.diesel[0], 0.82, 1, 0, rightX, rightZ, now);
-    this.roll(1, this.diesel, sound.diesel[1], 0.76, 0.991, 0.41, rightX, rightZ, now);
-    this.roll(2, this.rolling, sound.wagons, 0.72, 1, 0, rightX, rightZ, now);
+    this.roll(0, this.diesel, sound.diesel[0], 0.95, 1, 0, rightX, rightZ, now);
+    this.roll(1, this.diesel, sound.diesel[1], 0.88, 0.991, 0.41, rightX, rightZ, now);
+    this.roll(2, this.rolling, sound.wagons, 1.05, 1, 0, rightX, rightZ, now);
     this.roll(3, this.bell, sound.bell, 0.19, 1, null, rightX, rightZ, now);
     // Railway emits one positive horn value on the approach frame.
     if (this.horn && sound.horn.gain > 0) {
@@ -59,7 +59,7 @@ export class FreightPass {
     if (sound.hitCount === 0 || sound.joint.gain === 0 || this.impacts.length === 0) return;
     const pan = panAt(sound.joint, rightX, rightZ);
     for (let i = 0; i < sound.hitCount; i++) {
-      const level = 0.96 * sound.joint.gain * sound.hitWeights[i];
+      const level = 1.32 * sound.joint.gain * sound.hitWeights[i];
       // Recover sub-frame onset times with enough look-ahead for the longest drive tick (50 ms).
       const time = now + Math.max(0.005, 0.055 - sound.hitAges[i]);
       // Vary the steel impact on successive axles while preserving the bogie's timing.

@@ -25,8 +25,8 @@ const CROSS_RAMP = 45;
 const TRAIN_V = 16;     // ~58 km/h freight
 const JOINT_SPACING = 25;
 const DIESEL_RANGE = 240;
-const WAGON_RANGE = 150;
-const JOINT_RANGE = 105;
+const WAGON_RANGE = 210;
+const JOINT_RANGE = 165;
 const SHAKE_RANGE = 45;
 // Axle centres along each game model's local Z, measured from its origin.
 const AXLES: Record<FreightModel, readonly number[]> = {
@@ -679,7 +679,7 @@ export class Railway {
     joint.dz = this.dz * jointU - oz;
     const jointDistance = Math.hypot(joint.dx, joint.dz);
     const sounding = this.active && dt > 0;
-    joint.gain = sounding ? railGain(jointDistance, JOINT_RANGE, 19) : 0;
+    joint.gain = sounding ? railGain(jointDistance, JOINT_RANGE, 34) : 0;
     joint.cutoff = lerp(1880, 5700, 1 - smoothstep(4, JOINT_RANGE, jointDistance));
     const previousPastJoint = this.dir * (previousHead - jointU);
     const pastJoint = this.dir * (this.head - jointU);
@@ -729,7 +729,7 @@ export class Railway {
         diesel.pitch = 343 / (343 + clamp(radial, -60, 75));
         diesel.cutoff = lerp(950, 4550, 1 - smoothstep(12, DIESEL_RANGE, d));
       } else if (!loco && d < WAGON_RANGE) {
-        const gain = railGain(d, WAGON_RANGE, 27) * edge;
+        const gain = railGain(d, WAGON_RANGE, 44) * edge;
         const weight = gain * gain;
         wagons.dx += dx * weight;
         wagons.dz += dz * weight;
@@ -750,21 +750,33 @@ export class Railway {
     if (wagonWeight > 0) {
       wagons.dx /= wagonWeight;
       wagons.dz /= wagonWeight;
-      wagons.cutoff = lerp(360, 1650, 1 - smoothstep(10, WAGON_RANGE, nearestWagon));
+      wagons.cutoff = lerp(360, 1850, 1 - smoothstep(10, WAGON_RANGE, nearestWagon));
     }
     this.lampMat.emissiveIntensity = 0.6 + dark * 1.2;
     const { bell, horn } = sound;
     horn.gain = 0;
-    // One crossing blast per approach, within audible range of the locomotive.
-    if (sounding && !this.hornDone && headTo <= 380 && headTo >= 180) {
-      const [lx, lz] = this.at(this.head);
-      const locoD = Math.hypot(px - lx, pz - lz);
-      if (locoD < 500) {
-        this.hornDone = true;
-        horn.gain = 1 - locoD / 600;
-        horn.dx = lx - px;
-        horn.dz = lz - pz;
-        horn.cutoff = 2000 + 1000 * horn.gain;
+    // One crossing blast per pass, on approach to whichever crossing is nearest the listener.
+    if (sounding && !this.hornDone) {
+      let hornU = 0;
+      let bestDist = Math.abs(listenerU);
+      for (const c of this.crossings) {
+        const cd = Math.abs(listenerU - c.u);
+        if (cd < bestDist) {
+          bestDist = cd;
+          hornU = c.u;
+        }
+      }
+      const approach = this.dir * (hornU - this.head);
+      if (approach <= 380 && approach >= (hornU === 0 ? 180 : 60)) {
+        const [lx, lz] = this.at(this.head);
+        const locoD = Math.hypot(px - lx, pz - lz);
+        if (locoD < 500) {
+          this.hornDone = true;
+          horn.gain = 1 - locoD / 600;
+          horn.dx = lx - px;
+          horn.dz = lz - pz;
+          horn.cutoff = 2000 + 1000 * horn.gain;
+        }
       }
     }
     bell.dx = -ox;
