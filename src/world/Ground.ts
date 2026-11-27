@@ -212,6 +212,15 @@ export class Road {
         break;
       case 'dirt': {
         if (this.id === 'home-road' && z.tag === 'fields') return streetRuts(s - z.from, lat).cut;
+        if (this.id === 'field-road') {
+          const sway = (noise2(s * 0.04, 1.1, 311) - 0.5) * 0.14;
+          const track = Math.abs(lat - Math.sign(lat || 1) * sway);
+          const depth = 0.038 + 0.024 * noise2(s * 0.06, 2.3, 312);
+          h = -depth * Math.exp(-(((track - 0.72) / 0.24) ** 2)) + 0.022 * Math.exp(-((a / 0.34) ** 2));
+          h += (noise2(s * 0.35, lat * 0.45, 313) - 0.5) * 0.035;
+          h += this.whoops(s, 0.045);
+          break;
+        }
         h = this.dirtRelief(s, lat, u, a, z.tag === 'forest' ? 1 : 0);
         const bog = this.bogAt(s);
         if (bog > 0) h = lerp(h, this.mudRelief(s, lat, a, bog), smoothstep(0, 0.6, bog));
@@ -225,6 +234,7 @@ export class Road {
     }
     // cross-fall that wanders from side to side on unmade roads
     if (z.surface === 'dirt' || z.surface === 'mud' || z.surface === 'gravel') h += (noise2(s * 0.018, 5.5, 91) - 0.5) * (z.surface === 'gravel' ? 0.05 : 0.09) * lat;
+    if (this.id === 'field-road') h *= smoothstep(2, 14, s) * smoothstep(2, 14, this.length - s);
     // overlapping holes add up, but never into a bottomless crater
     h += Math.max(-0.6, this.spotDepth(this.holes, s, lat) + this.spotDepth(this.puddles, s, lat));
     // keep the deepest point above the sunk 10 m terrain grid so no grass pokes through
@@ -295,6 +305,10 @@ export class Ground {
   branchSpurs: Road[] = [];
   private branchAttach = new Map<Road, number>();
   branch!: BranchMarks;
+  /** Two-way dirt field road linking the quarry spur (before the pit) to forestry-ring near the forestry. */
+  fieldRoad!: Road;
+  fieldLink!: { quarryS: number; quarrySide: 1 | -1; forestryS: number; forestrySide: 1 | -1 };
+  fieldBelt!: { ax: number; az: number; dx: number; dz: number; nx: number; nz: number; len: number; beltPerp: number; beltHalfW: number; gaps: [number, number][] };
   /** The lake by the branch road: centre, radius and water level. */
   lake = { x: 0, z: 0, r: 95, y: 0 };
   /** The shikhan, a lone limestone hill over the steppe: centre and radius of its foot. */
@@ -381,9 +395,15 @@ export class Ground {
     this.buildSideRoads();
     this.buildBranch();
     this.buildHomeRoad();
+    this.buildFieldRoad();
 
     this.scatterSpots();
-    for (const r of this.roads) for (const s of r.samples) this.index.insert(s);
+    for (const r of this.roads) {
+      for (const s of r.samples) {
+        if (r === this.fieldRoad && (s.i === 0 || s.i === r.samples.length - 1)) continue;
+        this.index.insert(s);
+      }
+    }
 
     // river crossing under the bridge, roughly perpendicular to the road
     const bf = this.main.frame(bridge);
@@ -575,6 +595,61 @@ export class Ground {
     this.roads.push(road);
   }
 
+  /**
+   * Two-way country field track linking the quarry spur (well before the pit/excavator) to
+   * forestry-ring near the forestry (clear of its yard), meandering gently along a windbreak
+   * shelterbelt between open agricultural fields.
+   */
+  private buildFieldRoad(): void {
+    const quarry = this.branchSpurs.find((r) => r.id === 'quarry')!;
+    const forestry = this.sideRoads.find((r) => r.id === 'forestry-ring')!;
+    const forestryPoi = this.pois.find((p) => p.road === forestry)!;
+    const quarryS = clamp(quarry.length * 0.48, 85, quarry.length - 75);
+    const forestryS = forestryPoi.s + 72;
+    const qf = quarry.frame(quarryS);
+    const ff = forestry.frame(forestryS);
+    const dx = ff.x - qf.x, dz = ff.z - qf.z;
+    const dist = Math.hypot(dx, dz) || 1;
+    const ux = dx / dist, uz = dz / dist;
+    let nx = uz, nz = -ux;
+    if (nz > 0) { nx = -nx; nz = -nz; }
+    const quarrySide: 1 | -1 = dx * qf.rx + dz * qf.rz >= 0 ? 1 : -1;
+    const forestrySide: 1 | -1 = -dx * ff.rx - dz * ff.rz >= 0 ? 1 : -1;
+
+    const chord = (t: number, lat: number) =>
+      new THREE.Vector3(qf.x + dx * t + nx * lat, 0, qf.z + dz * t + nz * lat);
+    const pts: THREE.Vector3[] = [
+      new THREE.Vector3(qf.x, 0, qf.z),
+      new THREE.Vector3(qf.x + qf.rx * quarrySide * 15, 0, qf.z + qf.rz * quarrySide * 15),
+      chord(0.14, -2.0),
+      chord(0.28, 4.5),
+      chord(0.43, -6.0),
+      chord(0.58, 5.0),
+      chord(0.72, -5.5),
+      chord(0.86, 1.5),
+      new THREE.Vector3(ff.x + ff.rx * forestrySide * 15, 0, ff.z + ff.rz * forestrySide * 15),
+      new THREE.Vector3(ff.x, 0, ff.z),
+    ];
+    const road = new Road('field-road', pts, 2);
+    const L = road.length;
+    road.zones = [
+      { from: 0, to: 52, surface: 'dirt', width: 4.0, tag: 'bor' },
+      { from: 52, to: L - 52, surface: 'dirt', width: 4.4, tag: 'fields' },
+      { from: L - 52, to: L + 1, surface: 'dirt', width: 4.0, tag: 'forest' },
+    ];
+    this.fieldRoad = road;
+    this.fieldLink = { quarryS, quarrySide, forestryS, forestrySide };
+    const t0 = 0.13, t1 = 0.85;
+    this.fieldBelt = {
+      ax: qf.x + dx * t0, az: qf.z + dz * t0,
+      dx: ux, dz: uz, nx, nz, len: dist * (t1 - t0),
+      beltPerp: 18, beltHalfW: 5.5,
+      gaps: [[0.18, 0.24], [0.42, 0.48], [0.65, 0.71], [0.83, 0.89]],
+    };
+    this.roads.push(road);
+    this.detours.push({ road, name: 'полевая перемычка', at: 0 });
+  }
+
   /** Water level at a point: the lake's own where it lies, the river's elsewhere. */
   waterAt(x: number, z: number): number {
     const L = this.lake;
@@ -688,6 +763,23 @@ export class Ground {
       road.holes.sort((a, b) => a.s - b.s);
       road.puddles.sort((a, b) => a.s - b.s);
     }
+    // Keep both parent-road junction mouths clear of deep ruts, puddles and bogs.
+    const quarry = this.branchSpurs.find((q) => q.id === 'quarry');
+    const forestry = this.sideRoads.find((q) => q.id === 'forestry-ring');
+    const clearMouth = (road: Road | undefined, s0: number) => {
+      if (!road) return;
+      road.holes = road.holes.filter((h) => Math.abs(h.s - s0) >= 9);
+      road.puddles = road.puddles.filter((p) => Math.abs(p.s - s0) >= 9);
+      road.bogs = road.bogs.filter((bg) => bg.to < s0 - 12 || bg.from > s0 + 12);
+    };
+    clearMouth(quarry, this.fieldLink.quarryS);
+    clearMouth(forestry, this.fieldLink.forestryS);
+    // Gentle dry-earth irregularities on the field link (isolated RNG so existing roads stay identical).
+    const fr = mulberry32(90210);
+    for (let s = 20; s < this.fieldRoad.length - 20; s += 16 + fr() * 24) {
+      this.fieldRoad.holes.push({ s, lat: (fr() < 0.5 ? -0.72 : 0.72) + (fr() - 0.5) * 0.3, r: 0.45 + fr() * 0.35, depth: 0.03 + fr() * 0.03 });
+    }
+    this.fieldRoad.holes.sort((a, b) => a.s - b.s);
   }
 
   /** Graded ground such as a forecourt. Paved pads also supply wheel support and grip. */
@@ -783,6 +875,20 @@ export class Ground {
       for (const p of road.samples) {
         p.y = lerp(ya, p.y, smoothstep(0, 40, p.s));
         if (b !== null) p.y = lerp(yb, p.y, smoothstep(0, 40, road.length - p.s));
+      }
+    }
+    // field-road meets quarry and forestry-ring at their exact edge surface levels
+    {
+      const quarry = this.branchSpurs.find((r) => r.id === 'quarry')!;
+      const forestry = this.sideRoads.find((r) => r.id === 'forestry-ring')!;
+      const { quarryS, quarrySide, forestryS, forestrySide } = this.fieldLink;
+      const qz = quarry.zoneAt(quarryS);
+      const fz = forestry.zoneAt(forestryS);
+      const yq = quarry.frame(quarryS).y + quarry.detail(quarryS, quarrySide * (qz.width / 2), qz);
+      const yf = forestry.frame(forestryS).y + forestry.detail(forestryS, forestrySide * (fz.width / 2), fz);
+      for (const p of this.fieldRoad.samples) {
+        p.y = lerp(yq, p.y, smoothstep(0, 40, p.s));
+        p.y = lerp(yf, p.y, smoothstep(0, 40, this.fieldRoad.length - p.s));
       }
     }
     // a dead end runs out onto the ground it stops on: no ledge down (or wall up) past its last metre;
@@ -917,7 +1023,8 @@ export class Ground {
             const street = this.centerY(hit.sample, hit.along);
             const d = Math.abs(hit.lat);
             const village = road === this.homeRoad ? smoothstep(this.homeMarks.village - 30, this.homeMarks.village + 8, hit.s) : 0;
-            const sink = (zone.surface === 'asphalt' ? 0.5 : 1.15) * fade;
+            // The field track has shallow ruts and runs nearly flush with the cultivated ground.
+            const sink = (road === this.fieldRoad ? 0.32 : zone.surface === 'asphalt' ? 0.5 : 1.15) * fade;
             const target = street - sink;
             const carved = d < half + 2.6 ? target : lerp(target, h, smoothstep(half + 2.6, half + 18, d));
             if (village <= 0) h = carved;

@@ -1049,7 +1049,7 @@ export class UI {
 
     // Back roads & spurs: quiet dashed trails
     g.strokeStyle = MAP_GRAPHITE; g.lineWidth = 1.2; g.setLineDash([3, 4]);
-    for (const road of [...ground.sideRoads, ...ground.branchSpurs, ground.homeRoad]) {
+    for (const road of [...ground.sideRoads, ...ground.branchSpurs, ground.homeRoad, ground.fieldRoad]) {
       g.beginPath();
       road.samples.forEach((p, i) => { const [x, y] = P(p.x, p.z); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
       g.stroke();
@@ -1058,6 +1058,12 @@ export class UI {
 
     // Reserve the compass and, on the compact sheet, every stop dot.
     const labels: MapLabelBox[] = [{ left: W - 95, right: W, top: 0, bottom: 25 }];
+    // Keep the short field connection legible between the quarry and forestry labels.
+    for (let s = 0; s <= ground.fieldRoad.length; s += 32) {
+      const f = ground.fieldRoad.frame(s);
+      const [x, y] = P(f.x, f.z);
+      labels.push({ left: x - 2, right: x + 2, top: y - 2, bottom: y + 2 });
+    }
     const routeStops = stops.map(stop => ({ stop, point: P(stop.pos.x, stop.pos.z) }));
     if (portrait) {
       for (const { point: [x, y] } of routeStops) {
@@ -1075,7 +1081,7 @@ export class UI {
         return { cx, baseline: y + dy, left: cx - half, right: cx + half, top: y + dy - above, bottom: y + dy + below };
       };
       const candidates = offsets.map(dy => candidate(0, dy));
-      if (portrait) {
+      if (portrait || name === 'Лесничество' || name === 'карьер') {
         const side = x < W / 2 ? half + 8 : -half - 8;
         const baseline = (above - below) / 2;
         candidates.splice(2, 0, candidate(side, baseline), candidate(-side, baseline));
