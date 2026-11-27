@@ -362,8 +362,12 @@ export class World {
         const prev = mat.onBeforeCompile;
         mat.onBeforeCompile = (shader, renderer) => {
           prev?.call(mat, shader, renderer);
+          shader.uniforms.uFieldPlough = { value: T.fieldPlough };
+          shader.uniforms.uFieldWheat = { value: T.fieldWheat };
           shader.uniforms.uFieldStubble = { value: T.fieldStubble };
           shader.uniforms.uFieldMeadow = { value: T.fieldMeadow };
+          shader.uniforms.uFieldCrop = this.fieldCrop;
+          shader.uniforms.uFieldStubbleMix = this.fieldStubble;
           shader.uniforms.uFieldOrigin = { value: new THREE.Vector2(fb.ax, fb.az) };
           shader.uniforms.uFieldDir = { value: new THREE.Vector2(fb.dx, fb.dz) };
           shader.uniforms.uFieldNorm = { value: new THREE.Vector2(fb.nx, fb.nz) };
@@ -380,8 +384,12 @@ export class World {
               vFieldXZ = position.xz;`);
           shader.fragmentShader = shader.fragmentShader
             .replace('#include <common>', `#include <common>
+              uniform sampler2D uFieldPlough;
+              uniform sampler2D uFieldWheat;
               uniform sampler2D uFieldStubble;
               uniform sampler2D uFieldMeadow;
+              uniform float uFieldCrop;
+              uniform float uFieldStubbleMix;
               uniform vec2 uFieldOrigin;
               uniform vec2 uFieldDir;
               uniform vec2 uFieldNorm;
@@ -405,10 +413,24 @@ export class World {
                 float fN2 = fNoise(vec2(fProj, fPerp) * 0.48);
                 float fMacro = fNoise(vec2(fProj, fPerp) * 0.022);
 
-                vec3 stubbleTex = texture2D(uFieldStubble, vec2(fProj / 14.0, fPerp / 14.0)).rgb;
+                vec2 fUv = vec2(fProj / 14.0, fPerp / 14.0);
+                vec3 ploughTex = texture2D(uFieldPlough, fUv).rgb;
+                vec3 wheatData = texture2D(uFieldWheat, fUv).rgb;
+                vec3 stubbleTex = texture2D(uFieldStubble, fUv).rgb;
                 vec3 meadowTex = texture2D(uFieldMeadow, vec2(fProj / 12.0, fPerp / 12.0)).rgb;
 
+                vec3 ploughCol = ploughTex * mix(vec3(0.90, 0.88, 0.85), vec3(1.10, 1.08, 1.04), fMacro);
+                float wEdge = mix(0.76, 0.30, clamp(uFieldCrop, 0.0, 1.0));
+                float wCover = smoothstep(wEdge - 0.16, wEdge + 0.14, wheatData.r) * smoothstep(0.0, 0.14, uFieldCrop);
+                float wMature = smoothstep(0.32, 0.86, uFieldCrop);
+                vec3 wDark = mix(vec3(0.065, 0.165, 0.022), vec3(0.032, 0.110, 0.015), wMature);
+                vec3 wBright = mix(vec3(0.145, 0.285, 0.040), vec3(0.088, 0.220, 0.028), wMature);
+                vec3 wheatCol = mix(wDark, wBright, wheatData.g);
+                wheatCol *= mix(vec3(0.90, 0.94, 0.88), vec3(1.08, 1.06, 0.96), wheatData.b * 0.55 + fMacro * 0.45);
+                float interRowShadow = mix(1.0, 0.66, uFieldCrop * (1.0 - wCover));
+                vec3 springFieldCol = mix(ploughCol * interRowShadow, wheatCol, wCover);
                 vec3 stubbleCol = stubbleTex * mix(vec3(0.92, 0.89, 0.83), vec3(1.06, 1.04, 0.96), fMacro);
+                vec3 cropCol = mix(springFieldCol, stubbleCol, clamp(uFieldStubbleMix, 0.0, 1.0));
                 vec3 meadowCol = meadowTex * mix(vec3(0.90, 0.94, 0.88), vec3(1.06, 1.08, 0.98), fMacro);
 
                 float meadowMix = smoothstep(uFieldBelt.x - 1.5, uFieldBelt.x + 2.6, fPerp + (fN1 - 0.5) * 3.6 + (fN2 - 0.5) * 1.3);
@@ -427,7 +449,7 @@ export class World {
                   * (1.0 - smoothstep(uFieldBelt.x + uFieldBelt.y + 0.4, uFieldBelt.x + uFieldBelt.y + 5.8, fPerp + (fN1 - 0.5) * 2.8));
                 float beltShadow = beltSpan * shBand * (0.50 - 0.18 * fN2);
 
-                vec3 fieldBase = mix(stubbleCol, meadowCol, meadowMix);
+                vec3 fieldBase = mix(cropCol, meadowCol, meadowMix);
                 fieldBase = mix(fieldBase, meadowCol * 0.78, underBelt * 0.85);
                 fieldBase *= (1.0 - beltShadow);
 
@@ -3535,11 +3557,16 @@ export class World {
     }
   }
   private snowNow = 0;
+  private readonly fieldCrop = { value: 0 };
+  private readonly fieldStubble = { value: 0 };
   /** Birch and bush foliage: thinned to bare twigs as the winter comes. */
   private readonly leafy: THREE.MeshLambertMaterial[] = [];
 
-  /** A new day: adapt world materials to the season (summer green foliage, fresh grass). */
+  /** A new day: adapt world materials to the season (summer green foliage, fresh grass, spring wheat phenology). */
   setDay(m: number, d: number): void {
+    const { crop, stubble } = fieldPhenology(m, d);
+    this.fieldCrop.value = crop;
+    this.fieldStubble.value = stubble;
     const isSummer = m >= 4 && m <= 7;
     // the kvass barrel stands by the street from May to August
     if (this.kvass && this.kvassCol) {
@@ -3680,6 +3707,21 @@ const RIDGE_H = 150, RIDGE_EYE = 0.6;
 const MUD_WATER = new THREE.Color(0x4a4232);
 /** A puddle frozen over. */
 const ICE = new THREE.Color(0x9aa8b0);
+
+/** Month is zero-based. Green rows emerge in May and fill in through June. */
+function fieldPhenology(month: number, day: number): { crop: number; stubble: number } {
+  // Offset from 1 May, used only for the May–June growing period.
+  const springDay = (month === 5 ? 31 : 0) + day;
+  const crop = month === 4 || month === 5
+    ? 0.25 * smoothstep(16, 20, springDay) + 0.75 * smoothstep(18, 60, springDay)
+    : month === 6 || month === 7 ? 1 : 0;
+  // The farm's combine season starts on 1 August and ends on 12 October.
+  let stubble = 0;
+  if (month === 7) stubble = smoothstep(1, 15, day);
+  if (month === 8) stubble = 1;
+  if (month === 9) stubble = 1 - smoothstep(12, 25, day);
+  return { crop, stubble };
+}
 
 function busSignTex(): THREE.Texture {
   return paint(32, 32, (g, w, h) => {

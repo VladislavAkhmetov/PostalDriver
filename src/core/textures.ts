@@ -546,7 +546,9 @@ function makeFieldDirt(summer: boolean): THREE.CanvasTexture {
       const x = Math.floor(r() * w), y = Math.floor(r() * h);
       const u = x / w;
       if (u < 0.23 || u > 0.77 || Math.abs(u - 0.5) < 0.08) {
-        g.fillStyle = r() < 0.45 ? 'rgba(176,162,96,0.55)' : 'rgba(66,78,38,0.5)';
+        g.fillStyle = r() < 0.45
+          ? (summer ? 'rgba(124,154,68,0.55)' : 'rgba(176,162,96,0.55)')
+          : (summer ? 'rgba(62,94,38,0.5)' : 'rgba(66,78,38,0.5)');
         g.fillRect(x, y, 1, 2 + Math.floor(r() * 3));
       } else {
         g.fillStyle = r() < 0.5 ? 'rgba(230,214,178,0.45)' : 'rgba(96,78,56,0.45)';
@@ -554,6 +556,74 @@ function makeFieldDirt(summer: boolean): THREE.CanvasTexture {
       }
     }
   }, { seed: 414 });
+}
+
+function makeFieldPlough(): THREE.CanvasTexture {
+  return paint(256, 256, (g, w, h, r) => {
+    const img = g.createImageData(w, h);
+    const d = img.data;
+    for (let y = 0; y < h; y++) {
+      const v = y / h;
+      const band = tileNoise(0.5, v * 8, 8, 8, 440) * 0.6 + tileNoise(1.5, v * 16, 16, 16, 441) * 0.4;
+      for (let x = 0; x < w; x++) {
+        const u = x / w;
+        const wobble = (tileNoise(u * 5, v * 14, 5, 14, 442) - 0.5) * 0.45;
+        const furrow = 0.5 + 0.5 * Math.sin((v * 24 + wobble) * Math.PI * 2);
+        const groove = smoothstep(0.32, 0.0, furrow);
+        const ridge = smoothstep(0.60, 0.98, furrow);
+        const patch = tileNoise(u * 6, v * 6, 6, 6, 443) * 0.55 + tileNoise(u * 18, v * 18, 18, 18, 444) * 0.45;
+        const clod = tileNoise(u * 48, v * 48, 48, 48, 445);
+        const shift = (band - 0.5) * 12 + (patch - 0.5) * 18 + (clod - 0.5) * 24 + (r() - 0.5) * 12;
+        const cr = 90 + shift + ridge * 10 - groove * 22;
+        const cg = 67 + shift * 0.78 + ridge * 8 - groove * 18;
+        const cbVal = 48 + shift * 0.58 + ridge * 6 - groove * 14;
+        const i = (y * w + x) * 4;
+        d[i] = cb(cr);
+        d[i + 1] = cb(cg);
+        d[i + 2] = cb(cbVal);
+        d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    // Loose earth clods and crumbs (wrapped seamlessly)
+    for (let i = 0; i < 1200; i++) {
+      const x = Math.floor(r() * w), y = Math.floor(r() * h);
+      const sw = r() < 0.3 ? 2 : 1, sh = r() < 0.25 ? 2 : 1;
+      g.fillStyle = r() < 0.48 ? 'rgba(54,38,26,0.62)' : r() < 0.78 ? 'rgba(118,90,64,0.52)' : 'rgba(72,52,36,0.55)';
+      g.fillRect(x, y, sw, sh);
+      if (x + sw > w) g.fillRect(x - w, y, sw, sh);
+      if (y + sh > h) g.fillRect(x, y - h, sw, sh);
+    }
+  }, { seed: 440 });
+}
+
+/** Linear row-coverage mask (R), leaf blade detail (G) and clump tone (B) for spring wheat phenology. */
+function makeFieldWheat(): THREE.CanvasTexture {
+  const t = paint(256, 256, (g, w, h, r) => {
+    const img = g.createImageData(w, h);
+    const d = img.data;
+    for (let y = 0; y < h; y++) {
+      const v = y / h;
+      for (let x = 0; x < w; x++) {
+        const u = x / w;
+        const wobble = (tileNoise(u * 5, v * 14, 5, 14, 451) - 0.5) * 0.42;
+        const rowWave = 0.5 + 0.5 * Math.sin((v * 24 + wobble) * Math.PI * 2);
+        const tuft = tileNoise(u * 40, v * 56, 40, 56, 452) * 0.6 + tileNoise(u * 96, v * 96, 96, 96, 453) * 0.4;
+        const skip = tileNoise(u * 14, v * 28, 14, 28, 454);
+        const mask = clamp(rowWave * 0.84 + (tuft - 0.5) * 0.22 + (skip - 0.5) * 0.10, 0.02, 0.98);
+        const blade = clamp(rowWave * 0.42 + tileNoise(u * 64, v * 64, 64, 64, 455) * 0.38 + r() * 0.20, 0, 1);
+        const tone = tileNoise(u * 12, v * 12, 12, 12, 456);
+        const i = (y * w + x) * 4;
+        d[i] = cb(mask * 255);
+        d[i + 1] = cb(blade * 255);
+        d[i + 2] = cb(tone * 255);
+        d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+  }, { seed: 450 });
+  t.colorSpace = THREE.NoColorSpace;
+  return t;
 }
 
 function makeFieldStubble(): THREE.CanvasTexture {
@@ -672,6 +742,8 @@ export function createTextures() {
 
     fieldDirt: makeFieldDirt(false),
     fieldDirtSummer: makeFieldDirt(true),
+    fieldPlough: makeFieldPlough(),
+    fieldWheat: makeFieldWheat(),
     fieldStubble: makeFieldStubble(),
     fieldMeadow: makeFieldMeadow(),
 
