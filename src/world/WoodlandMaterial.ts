@@ -217,21 +217,20 @@ export function shadeWoodlandVerge(
           float nB = woodNoise(vec2(s * 0.46 + side * 4.0, side * 9.0));
           float nC = woodNoise(vWoodXZ * 0.37 + vec2(side, 1.7));
           float nD = woodNoise(vec2(s * 0.083, side * 6.3));
-          float reach = mix(0.1, 0.34, nA) * mix(side > 0.0 ? 0.58 : 1.02, side > 0.0 ? 1.2 : 0.72, nD);
-          reach += smoothstep(0.64, 0.92, nB) * mix(0.18, 1.15, nC);
-          float wobble = (nC - 0.5) * 0.55 * smoothstep(0.0, 0.28, margin);
-          float lobe = 0.02 + 0.05 * nB;
-          float cover = 1.0 - smoothstep(lobe, max(reach, lobe + 0.05), margin + wobble);
-          float bite = smoothstep(0.52, 0.84, woodNoise(vec2(s * 0.33, side * 14.0))) * smoothstep(0.06, 0.22, margin);
-          cover *= mix(1.0, 0.0, bite);
-          float earth = smoothstep(0.46, 0.78, woodNoise(vWoodXZ * 0.58 + side))
-            * smoothstep(0.04, 0.32, margin) * (1.0 - smoothstep(reach * 0.55, reach + 0.45, margin));
+          // Broad fans of spilled gravel alternate with narrow stretches of intact sod.
+          float fan = smoothstep(0.32, 0.76, 0.74 * nD + 0.26 * nA);
+          float reach = 0.08 + 1.55 * fan + 0.55 * smoothstep(0.45, 0.86, nB);
+          float grit = woodNoise(vWoodXZ * 5.4);
+          float distanceToTurf = margin - reach + (nC - 0.5) * 0.9 + (grit - 0.5) * 0.20;
+          float cover = (1.0 - smoothstep(-0.52, 0.32, distanceToTurf)) * (1.0 - smoothstep(0.02, 0.35, margin) * 0.32 * nC);
+          cover = max(cover, 1.0 - smoothstep(0.0, 0.13, margin));
+          float earth = smoothstep(0.04, 0.72, margin) * (0.20 + 0.68 * nC);
           vec3 soil = texture2D(woodEarth, vWoodXZ / 2.5).rgb * diffuse;
           soil *= mix(vec3(0.72, 0.64, 0.52), vec3(1.0, 0.92, 0.8), woodNoise(vWoodXZ * 1.35));
           vec3 fringe = mix(stones, soil, earth * 0.75);
-          float speck = smoothstep(0.8, 0.94, woodNoise(vWoodXZ * 1.9)) * (1.0 - cover) * (1.0 - smoothstep(0.25, 1.45, margin));
-          fringe = mix(fringe, stones, speck);
+          float looseStones = smoothstep(0.64, 0.83, grit) * (1.0 - smoothstep(0.12, 0.88, distanceToTurf));
           diffuseColor.rgb = mix(diffuseColor.rgb, fringe, cover * kai);
+          diffuseColor.rgb = mix(diffuseColor.rgb, stones, looseStones * (1.0 - cover) * kai * 0.82);
         }`)
       .replace('float k = clamp(uSnow * smoothstep', 'float k = clamp(uSnow * (1.0 - 0.45 * trackBare) * smoothstep')
       .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>\n${sheen}`);
