@@ -244,11 +244,53 @@ export function church(b: Bucket, p: Place, cols: Collider[]): void {
 
 export function farm(b: Bucket, p: Place, r: RNG, cols: Collider[]): void {
   const L = 44, D = 11, H = 3.6;
+  const roofTint = r() < 0.5 ? '#96968e' : '#8e8f87';
+  // Concrete plinth keeps walls grounded on gentle terrain slopes.
+  b.add('concrete', boxGeo(L + 0.35, 0.9, D + 0.35, 2), T(p, 0, -0.05, 0), '#8f8b82');
   b.add('brickWhite', boxGeo(L, H, D, 2), T(p, 0, H / 2 - 0.2, 0), '#c8c2b4');
-  for (let x = -L / 2 + 3; x < L / 2 - 2; x += 4) b.add('flat', boxGeo(1.4, 0.8, 0.1), T(p, x, 2.4, D / 2 + 0.03), '#262422');
-  for (let x = -L / 2; x < L / 2; x += 4) {
-    if (r() < 0.3) continue;
-    for (const s of [-1, 1]) b.add('slate', boxGeo(4, 0.05, D / 2 + 0.7), T(p, x + 2, H + 0.8, s * (D / 4 + 0.2), s * -0.3, 0, 0), '#9a9a90');
+  for (let x = -L / 2 + 4; x <= L / 2 - 4; x += 4) {
+    for (const s of [-1, 1]) b.add('brickWhite', boxGeo(0.36, H - 0.3, 0.12, 2), T(p, x, H / 2 - 0.1, s * (D / 2 + 0.04)), '#bcb6a8');
+  }
+  const doorBays = new Set([-12, 8]);
+  // Yard-facing (+z) bays: wide double service doors, milk-room door, and high barn windows.
+  for (let x = -L / 2 + 2; x <= L / 2 - 2; x += 4) {
+    if (doorBays.has(x)) {
+      b.add('concrete', boxGeo(3.1, 0.26, 0.9), T(p, x, -0.04, D / 2 + 0.44), '#9b978d');
+      b.add('flat', boxGeo(2.86, 2.55, 0.12), T(p, x, 1.28, D / 2 + 0.03), '#4a4238');
+      b.add('boards', boxGeo(2.6, 2.42, 0.14, 1), T(p, x, 1.22, D / 2 + 0.05), '#5a6852');
+      b.add('flat', boxGeo(0.05, 2.42, 0.16), T(p, x, 1.22, D / 2 + 0.06), '#2a2824');
+      for (const sx of [-0.65, 0.65]) b.add('flat', boxGeo(1.15, 0.07, 0.16), T(p, x + sx, 1.25, D / 2 + 0.06, 0, 0, sx * 0.65), '#46503f');
+      b.add('metalRoof', boxGeo(3.1, 0.08, 0.72), T(p, x, 2.68, D / 2 + 0.34, 0.18, 0, 0), '#6d746c');
+    } else if (x === 16) {
+      b.add('concrete', boxGeo(1.5, 0.22, 0.72), T(p, x, -0.02, D / 2 + 0.36), '#9b978d');
+      b.add('flat', boxGeo(1.26, 2.1, 0.1), T(p, x, 1.05, D / 2 + 0.03), '#4a4238');
+      b.add('door', planeGeo(1.08, 1.98), T(p, x, 1.0, D / 2 + 0.09));
+      b.add('metalRoof', boxGeo(1.6, 0.07, 0.65), T(p, x, 2.35, D / 2 + 0.3, 0.18, 0, 0), '#6d746c');
+      b.add('lamp', boxGeo(0.24, 0.14, 0.14), T(p, x, 2.22, D / 2 + 0.1));
+    } else {
+      b.add('flat', boxGeo(1.62, 0.98, 0.12), T(p, x, 2.35, D / 2 + 0.03), '#d4cec0');
+      b.add('flat', boxGeo(1.4, 0.78, 0.14), T(p, x, 2.35, D / 2 + 0.04), '#262b30');
+      b.add('flat', boxGeo(0.06, 0.78, 0.16), T(p, x, 2.35, D / 2 + 0.045), '#bcb6a8');
+      b.add('concrete', boxGeo(1.7, 0.1, 0.2), T(p, x, 1.84, D / 2 + 0.07), '#a6a298');
+    }
+  }
+  for (let x = -16; x <= 16; x += 8) {
+    b.add('flat', boxGeo(1.5, 0.88, 0.12), T(p, x, 2.35, -D / 2 - 0.03), '#d4cec0');
+    b.add('flat', boxGeo(1.32, 0.7, 0.14), T(p, x, 2.35, -D / 2 - 0.04), '#262b30');
+  }
+  for (const sx of [-1, 1]) {
+    b.add('boards', boxGeo(0.14, 2.35, 2.4, 1), T(p, sx * (L / 2 + 0.03), 1.18, 0), '#5f5646');
+    b.add('boards', boxGeo(0.14, 0.85, 1.2, 1), T(p, sx * (L / 2 + 0.03), H + 0.52, 0), '#564c3e');
+  }
+  // Sound continuous slate gable roof with boarded gable ends and ridge vents.
+  const rise = 1.85;
+  const { roof, gables } = gableRoof(D, L, rise, 0.65, 2);
+  b.add('slate', roof, T(p, 0, H - 0.2, 0, 0, Math.PI / 2, 0), roofTint);
+  b.add('boards', gables, T(p, 0, H - 0.2, 0, 0, Math.PI / 2, 0), '#7a6e5a');
+  b.add('slate', boxGeo(L + 1.3, 0.14, 0.36), T(p, 0, H - 0.2 + rise, 0), '#7e7e76');
+  for (const vx of [-10, 10]) {
+    b.add('boards', boxGeo(0.95, 0.75, 0.95, 1), T(p, vx, H - 0.2 + rise + 0.15, 0), '#6c604e');
+    b.add('slate', boxGeo(1.25, 0.09, 1.25), T(p, vx, H - 0.2 + rise + 0.56, 0), '#86867e');
   }
   cols.push(boxCollider(p, 0, 0, L, D));
 }
