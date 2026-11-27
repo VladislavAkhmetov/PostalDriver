@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Bucket, boxGeo, mat } from '../core/geom';
 import { clamp, lerp, smoothstep } from '../core/math';
 import { paint } from '../core/textures';
+import { cloneFreightModel, FREIGHT_LENGTH, loadFreightModel, type FreightModel, type FreightTemplate } from './FreightTrain';
 import { RAIL_HALF, type Ground, type Road } from './Ground';
 import { Collider } from './Props';
 
@@ -11,6 +12,8 @@ const BANK_CREST = 2.1;
 const BALLAST_HALF = 1.7;
 const BALLAST_TOP = -0.13;
 const BANK_TOP = -0.3;
+const RAIL_GAUGE_HALF = 0.76;
+const RAIL_TOP = 0.065;
 const EDGE_EPSILON = 1e-7;
 const DECK_ROAD_CLEARANCE = 0.035;
 const DECK = {
@@ -26,7 +29,7 @@ const TRAIN_WAIT_VARIATION = 120;
 /** Average approach speed that just beats the booms, m/s (65 km/h). */
 const RACE_V = 18;
 
-interface Car { group: THREE.Group; len: number; off: number }
+interface Car { group: THREE.Group; model: FreightModel; len: number; off: number }
 interface RailSegment {
   deck: keyof typeof DECK | null;
   bottom: number;
@@ -49,6 +52,7 @@ export class Railway {
   readonly dx: number; readonly dz: number;
   private h: Float32Array;
   private cars: Car[] = [];
+  private readonly pendingTrainModels = new Map<FreightModel, FreightTemplate>();
   private trainLen = 0;
   private head = 0;
   private dir = 1;
@@ -298,9 +302,9 @@ export class Railway {
           sloped(x, hm + top - depth / 2, z), deck === 'main' ? '#3a3a38' : '#7a6a52');
       }
       for (const s of [-1, 1]) {
-        const ox = this.dz * s * 0.76, oz = -this.dx * s * 0.76;
+        const ox = this.dz * s * RAIL_GAUGE_HALF, oz = -this.dx * s * RAIL_GAUGE_HALF;
         b.add('flat', boxGeo(0.08, 0.14, STEP + 0.02), sloped(x + ox, hm - 0.02, z + oz), '#5a5450');
-        b.add('flat', boxGeo(0.07, 0.02, STEP + 0.02), sloped(x + ox, hm + 0.055, z + oz), '#b4b0a8');
+        b.add('flat', boxGeo(0.07, 0.02, STEP + 0.02), sloped(x + ox, hm + RAIL_TOP - 0.01, z + oz), '#b4b0a8');
       }
       if (!onRoad && Math.abs(u) < 720) {
         for (let k = 0; k < STEP; k += 0.9) {
@@ -458,24 +462,26 @@ export class Railway {
 
   private buildTrain(): void {
     const mats = { body: new THREE.MeshLambertMaterial({ vertexColors: true }), lamp: this.lampMat };
-    const make = (fn: (add: (key: string, g: THREE.BufferGeometry, x: number, y: number, z: number, c: string, rx?: number) => void) => number): Car => {
+    type AddPart = (key: string, g: THREE.BufferGeometry, x: number, y: number, z: number, c: string) => void;
+    // The procedural cars keep the complete train visible while GLBs load or if a file fails.
+    const make = (model: FreightModel, fill: (add: AddPart, len: number) => void): Car => {
       const b = new Bucket();
-      const len = fn((key, g, x, y, z, c, rx = 0) => b.add(key, g, mat(x, y, z, rx), c));
+      const len = FREIGHT_LENGTH[model];
+      fill((key, g, x, y, z, c) => b.add(key, g, mat(x, y, z), c), len);
       const group = b.build(mats, 'train');
       group.visible = false;
       this.group.add(group);
-      return { group, len, off: 0 };
+      return { group, model, len, off: 0 };
     };
-    const bogies = (add: (key: string, g: THREE.BufferGeometry, x: number, y: number, z: number, c: string) => void, L: number) => {
+    const bogies = (add: AddPart, L: number) => {
       for (const z of [-L / 2 + 2, L / 2 - 2]) {
         add('body', boxGeo(2.4, 0.6, 2.6), 0, 0.55, z, '#222220');
-        for (const s of [-1, 1]) for (const dz of [-0.8, 0.8]) add('body', new THREE.CylinderGeometry(0.45, 0.45, 0.12, 10).rotateZ(Math.PI / 2), s * 0.76, 0.45, z + dz, '#2a2826');
+        for (const s of [-1, 1]) for (const dz of [-0.8, 0.8]) add('body', new THREE.CylinderGeometry(0.45, 0.45, 0.12, 12).rotateZ(Math.PI / 2), s * RAIL_GAUGE_HALF, 0.45, z + dz, '#2a2826');
       }
       add('body', boxGeo(2.8, 0.25, L - 0.4), 0, 1.05, 0, '#2a2826');
     };
     // 2TE10-style diesel: green with a yellow stripe and a red nose
-    const loco = () => make((add) => {
-      const L = 17;
+    const loco = () => make('teplovoz', (add, L) => {
       bogies(add, L);
       add('body', boxGeo(3.1, 2.9, L - 3), 0, 2.65, -1.2, '#3e5c3a');
       add('body', boxGeo(3.1, 2.6, 3.2), 0, 2.5, L / 2 - 2.0, '#3e5c3a');
@@ -485,49 +491,41 @@ export class Railway {
       add('body', boxGeo(3.0, 0.3, L - 2), 0, 4.2, -0.6, '#5a5e5a');
       add('lamp', new THREE.CylinderGeometry(0.18, 0.18, 0.1, 10).rotateX(Math.PI / 2), 0, 3.95, L / 2 - 0.5, '#fff6d8');
       for (const s of [-1, 1]) add('lamp', boxGeo(0.2, 0.2, 0.06), s * 1.0, 1.6, L / 2 + 0.01, '#fff6d8');
-      return L;
     });
-    const boxcar = (c: string) => make((add) => {
-      const L = 14;
+    const boxcar = (model: 'vagon1' | 'vagon2') => make(model, (add, L) => {
       bogies(add, L);
-      add('body', boxGeo(3.0, 3.0, L - 0.6), 0, 2.7, 0, c);
+      add('body', boxGeo(3.0, 3.0, L - 0.6), 0, 2.7, 0, model === 'vagon1' ? '#7a4a32' : '#6a3e2c');
       add('body', new THREE.CylinderGeometry(1.6, 1.6, L - 0.6, 10, 1, false, -Math.PI / 2, Math.PI).rotateX(Math.PI / 2).scale(0.95, 0.18, 1), 0, 4.2, 0, '#6a6a64');
       for (const s of [-1, 1]) add('body', boxGeo(0.04, 2.4, 2.4), s * 1.51, 2.55, 0, '#4a3a2c');
       for (let z = -L / 2 + 1; z < L / 2 - 0.5; z += 1.5) for (const s of [-1, 1]) add('body', boxGeo(0.05, 3.0, 0.08), s * 1.52, 2.7, z, '#5a4232');
-      return L;
     });
-    const tank = () => make((add) => {
-      const L = 12;
+    const tank = (model: 'cisterna1' | 'cisterna2') => make(model, (add, L) => {
       bogies(add, L);
       add('body', new THREE.CylinderGeometry(1.45, 1.45, L - 1.4, 12).rotateX(Math.PI / 2), 0, 2.75, 0, '#1e1e1e');
       add('body', new THREE.CylinderGeometry(0.5, 0.5, 0.5, 8), 0, 4.3, 0, '#2a2a28');
       add('body', boxGeo(2.98, 0.3, 1.2), 0, 2.75, 0, '#d8b23a');
-      return L;
     });
-    const gondola = (load: string) => make((add) => {
-      const L = 13;
+    const gondola = (model: 'vagon1' | 'vagon2') => make(model, (add, L) => {
       bogies(add, L);
       add('body', boxGeo(3.1, 2.0, L - 0.4), 0, 2.2, 0, '#5a4a3a');
-      add('body', boxGeo(2.9, 0.4, L - 0.8), 0, 3.15, 0, load);
+      add('body', boxGeo(2.9, 0.4, L - 0.8), 0, 3.15, 0, '#1e1c1a');
       for (let z = -L / 2 + 1; z < L / 2 - 0.5; z += 1.6) for (const s of [-1, 1]) add('body', boxGeo(0.06, 2.0, 0.1), s * 1.56, 2.2, z, '#3e3226');
-      return L;
     });
-    const timber = () => make((add) => {
-      const L = 13;
+    const timber = (model: 'vagon1' | 'vagon2') => make(model, (add, L) => {
       bogies(add, L);
       add('body', boxGeo(2.9, 0.2, L - 0.4), 0, 1.3, 0, '#3a3430');
       for (let r = 0; r < 3; r++) for (let i = 0; i < 6 - r; i++) add('body', new THREE.CylinderGeometry(0.22, 0.22, L - 1.5, 7).rotateX(Math.PI / 2), -1.1 + i * 0.44 + r * 0.22, 1.62 + r * 0.38, 0, '#8a6a4a');
       for (const z of [-4, 0, 4]) for (const s of [-1, 1]) add('body', boxGeo(0.12, 1.8, 0.12), s * 1.4, 2.1, z, '#2a2826');
-      return L;
     });
-    const consist: Car[] = [loco(), loco()];
-    const order = ['box', 'box', 'tank', 'tank', 'tank', 'coal', 'box', 'timber', 'timber', 'box', 'tank', 'coal', 'coal', 'box', 'timber', 'box'];
-    const boxColors = ['#7a4a32', '#6a3e2c', '#8a5a3a', '#5a4a3e'];
-    order.forEach((k, i) => consist.push(
-      k === 'box' ? boxcar(boxColors[i % boxColors.length]) : k === 'tank' ? tank() : k === 'coal' ? gondola('#1e1c1a') : timber(),
-    ));
+    const consist = [
+      loco(), loco(),
+      boxcar('vagon1'), boxcar('vagon2'), tank('cisterna1'), tank('cisterna2'), tank('cisterna1'),
+      gondola('vagon1'), boxcar('vagon2'), timber('vagon1'), timber('vagon2'), boxcar('vagon1'),
+      tank('cisterna2'), gondola('vagon2'), gondola('vagon1'), boxcar('vagon2'), timber('vagon1'), boxcar('vagon2'),
+    ];
     let off = 0;
-    for (const c of consist) { c.off = off + c.len / 2; off += c.len + 0.8; }
+    // Each model length already includes both coupler heads.
+    for (const c of consist) { c.off = off + c.len / 2; off += c.len; }
     // the second section runs reversed, cab to the rear
     consist[1].group.userData.flip = true;
     this.cars = consist;
@@ -537,12 +535,30 @@ export class Railway {
       const hw = 1.6;
       this.trainCols.push({ x: 1e9, z: 1e9, r: Math.hypot(hw, hd) + 0.5, hw, hd, rot: 0, box: true, vx: 0, vz: 0 });
     }
+    for (const model of new Set(consist.map((car) => car.model))) {
+      void loadFreightModel(model).then((template) => {
+        if (template) this.pendingTrainModels.set(model, template);
+      });
+    }
+  }
+
+  private applyTrainModels(): void {
+    for (const { model, group } of this.cars) {
+      const template = this.pendingTrainModels.get(model);
+      if (!template) continue;
+      const visual = cloneFreightModel(template, this.lampMat);
+      for (const fallback of group.children) (fallback as THREE.Mesh).geometry.dispose();
+      group.clear().add(visual);
+    }
+    this.pendingTrainModels.clear();
   }
 
   /** Booms and train cars that can block the player; registered once as dynamic colliders. */
   dynamicColliders(): Collider[] { return [...this.booms.map((b) => b.col), ...this.trainCols]; }
 
   update(dt: number, t: number, px: number, pz: number, pvx: number, pvz: number, dark: number): RailSound {
+    // Fit loaded models between passes so cars keep their appearance throughout the crossing.
+    if (!this.active && this.pendingTrainModels.size) this.applyTrainModels();
     const ox = px - this.cx, oz = pz - this.cz;
     // schedule a train for a race: the lamps start flashing (≈20.6 s before the
     // head) just as a van averaging 65 km/h from here would reach the crossing.
@@ -610,7 +626,7 @@ export class Railway {
         return;
       }
       const [x, z] = this.at(u);
-      const y = this.heightAt(u);
+      const y = this.heightAt(u) + RAIL_TOP;
       const pitch = -Math.atan2(this.heightAt(u + this.dir * 4) - this.heightAt(u - this.dir * 4), 8);
       c.group.visible = true;
       c.group.position.set(x, y, z);
