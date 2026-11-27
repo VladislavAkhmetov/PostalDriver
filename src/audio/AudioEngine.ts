@@ -106,7 +106,6 @@ export class AudioEngine {
   private thunderQ: number[] = [];
   private audioContext: AudioContext | null = null;
   private passing!: { osc: OscillatorNode; gain: GainNode; filter: BiquadFilterNode };
-  private bellT = 0;
   private freight: FreightPass | null = null;
   private freightYaw = 0;
   private chassis: ChassisSounds | null = null;
@@ -172,6 +171,7 @@ export class AudioEngine {
     this.world = ctx.createGain();
     this.world.gain.value = this.radioOnly ? 0 : 1;
     this.world.connect(this.cabin).connect(this.exteriorLevel).connect(this.master);
+    this.freight = new FreightPass(ctx, this.world);
     const verb = ctx.createConvolver();
     verb.buffer = impulseResponse(ctx, 0.35, 3);
     const verbG = ctx.createGain(); verbG.gain.value = 0.18;
@@ -301,7 +301,6 @@ export class AudioEngine {
     loop('leaves', 'pink', 'highpass', 2600, 0.3);
     // passing traffic: tyre roar plus a low engine drone that bends with the Doppler shift
     loop('traffic', 'brown', 'lowpass', 380, 0.7);
-    this.freight = new FreightPass(ctx, this.world, this.buffers.brown);
     {
       const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = 42;
       const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 260; filter.Q.value = 2;
@@ -539,7 +538,7 @@ export class AudioEngine {
   }
 
   /** Roadside life: passing trucks, the freight train and the crossing bell. */
-  life(dt: number, s: { traffic: TrafficSound; rail: RailSound }): void {
+  life(_dt: number, s: { traffic: TrafficSound; rail: RailSound }): void {
     const ctx = this.ctx;
     if (!ctx) return;
     const t = ctx.currentTime;
@@ -552,43 +551,7 @@ export class AudioEngine {
     set(this.passing.osc.frequency, 34 * tr.pitch * (1.4 - tr.heavy * 0.4), 0.1);
     if (tr.honk > 0) this.farHorn(tr.honk);
 
-    const rl = s.rail;
-    this.freight?.update(rl, this.freightYaw);
-    if (rl.bell > 0.01) {
-      // electric crossing bell: fast metallic strokes
-      this.bellT -= dt;
-      if (this.bellT < 0) {
-        this.bellT = 0.2;
-        this.tone('sine', 1480, 0.05 * rl.bell, 0.002, 0.16, this.world);
-        this.tone('sine', 2230, 0.025 * rl.bell, 0.002, 0.1, this.world);
-      }
-    }
-    if (rl.horn > 0) this.trainHorn(rl.horn);
-  }
-
-  /** One sustained, air-driven blast voiced around the 370 Hz TS-22 typhon. */
-  private trainHorn(v: number): void {
-    const ctx = this.ctx!;
-    const t = ctx.currentTime;
-    const tone = ctx.createOscillator();
-    tone.type = 'sawtooth';
-    tone.frequency.setValueAtTime(336, t);
-    tone.frequency.exponentialRampToValueAtTime(370, t + 0.12);
-    tone.frequency.setValueAtTime(370, t + 1.28);
-    tone.frequency.exponentialRampToValueAtTime(340, t + 1.6);
-
-    const bell = ctx.createBiquadFilter();
-    bell.type = 'lowpass';
-    bell.frequency.value = 1550;
-    bell.Q.value = 0.8;
-    const level = ctx.createGain();
-    level.gain.setValueAtTime(0, t);
-    level.gain.linearRampToValueAtTime(0.28 * v, t + 0.12);
-    level.gain.linearRampToValueAtTime(0.23 * v, t + 1.28);
-    level.gain.linearRampToValueAtTime(0, t + 1.6);
-    tone.connect(bell).connect(level).connect(this.world);
-    tone.start(t);
-    tone.stop(t + 1.6);
+    this.freight?.update(s.rail, this.freightYaw);
   }
 
   /** Somebody else's horn on the road (a car behind the van), 0…1. */

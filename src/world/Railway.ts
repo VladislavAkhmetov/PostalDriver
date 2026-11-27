@@ -61,8 +61,8 @@ export interface RailEmitter {
 }
 
 export interface RailSound {
-  bell: number;
-  horn: number;
+  bell: RailEmitter;
+  horn: RailEmitter;
   /** 0–1 ground vibration at the listener, zero beyond 45 m. */
   shake: number;
   diesel: readonly [RailEmitter, RailEmitter];
@@ -96,7 +96,7 @@ export class Railway {
   private cars: Car[] = [];
   // Reused every update. Consumers read it before the next simulation step.
   private readonly sound: RailSound = {
-    bell: 0, horn: 0, shake: 0, diesel: [railEmitter(), railEmitter()], wagons: railEmitter(), joint: railEmitter(),
+    bell: railEmitter(), horn: railEmitter(), shake: 0, diesel: [railEmitter(), railEmitter()], wagons: railEmitter(), joint: railEmitter(),
     hitCount: 0, hitAges: new Float32Array(0), hitWeights: new Float32Array(0),
   };
   private readonly pendingTrainModels = new Map<FreightModel, FreightTemplate>();
@@ -753,18 +753,24 @@ export class Railway {
       wagons.cutoff = lerp(155, 440, 1 - smoothstep(10, WAGON_RANGE, nearestWagon));
     }
     this.lampMat.emissiveIntensity = 0.6 + dark * 1.2;
-    let horn = 0;
+    const { bell, horn } = sound;
+    horn.gain = 0;
     // One crossing blast per approach, within audible range of the locomotive.
     if (sounding && !this.hornDone && headTo <= 380 && headTo >= 180) {
       const [lx, lz] = this.at(this.head);
       const locoD = Math.hypot(px - lx, pz - lz);
       if (locoD < 500) {
         this.hornDone = true;
-        horn = 1 - locoD / 600;
+        horn.gain = 1 - locoD / 600;
+        horn.dx = lx - px;
+        horn.dz = lz - pz;
+        horn.cutoff = 2000 + 1000 * horn.gain;
       }
     }
-    sound.bell = dt > 0 && (this.boomK > 0 || this.warn) ? clamp(1 - Math.hypot(ox, oz) / 260, 0, 1) : 0;
-    sound.horn = horn;
+    bell.dx = -ox;
+    bell.dz = -oz;
+    bell.gain = dt > 0 && (this.boomK > 0 || this.warn) ? clamp(1 - Math.hypot(ox, oz) / 260, 0, 1) : 0;
+    bell.cutoff = 1300 + 2000 * bell.gain;
     return sound;
   }
 }

@@ -1728,9 +1728,8 @@ async function boot(): Promise<void> {
     }
 
     // Keep the render offset out of the cab pose and the hotspot raycaster.
-    // Peak pitch moves the image by more than a pixel even at the lowest render scale.
-    const pitch = 0.48 * (0.8 * Math.sin(t * 39) + 0.2 * Math.sin(t * 51));
-    const yaw = 0.16 * Math.sin(t * 31);
+    const pitch = 0.12 * (0.8 * Math.sin(t * 39) + 0.2 * Math.sin(t * 51));
+    const yaw = 0.04 * Math.sin(t * 31);
     cabCameraRotation.copy(camera.quaternion);
     camera.rotateX(THREE.MathUtils.degToRad(pitch * railVibration));
     camera.rotateY(THREE.MathUtils.degToRad(yaw * railVibration));
