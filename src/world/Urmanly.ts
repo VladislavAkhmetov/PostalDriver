@@ -1,7 +1,8 @@
 import * as THREE from 'three';
-import { Bucket, boxGeo, gableRoof, planeGeo } from '../core/geom';
+import { Bucket, boxGeo, gableRoof, mat, planeGeo } from '../core/geom';
 import { pick, rand, RNG } from '../core/math';
 import { boxCollider, Collider, fence, Place, T } from './Props';
+import { carvedShell, entranceCanopy, houseBuilder, verandaWalls, verandaWindow, type CarvedStyle } from './CarvedHouse';
 
 /**
  * Urmanly («лесная»), the family's village: a Bashkir aul at the end of a forest road, in a valley
@@ -214,18 +215,9 @@ export interface HouseOpts {
 }
 
 const HOUSE_VARIANTS = {
-  'slate-veranda': {
-    rise: .46, roof: 'slate', roofTint: '#a6a8a3', wall: 'logs', wallTint: '#aa9b86',
-    gable: '#a69883', trim: '#ded4bf', annex: '#b7b19a', windows: 3, glazing: 4, width: 2.25, depth: .54,
-  },
-  'metal-seni': {
-    rise: .24, roof: 'metalRoof', roofTint: '#64796a', wall: 'boards', wallTint: '#b7bda8',
-    gable: '#b4b6a0', trim: '#ddd9cb', annex: '#a2ab97', windows: 2, glazing: 1, width: 1.90, depth: .34,
-  },
-  'hip-porch': {
-    rise: .34, roof: 'metalRoof', roofTint: '#79635d', wall: 'logs', wallTint: '#998d7d',
-    gable: '#998a78', trim: '#c9b9a7', annex: '#95816a', windows: 2, glazing: 0, width: 1.85, depth: .29,
-  },
+  'slate-veranda': { annex: '#bb9a70', glazing: 4, width: 2.25, depth: .54 },
+  'metal-seni': { annex: '#81957a', glazing: 1, width: 1.90, depth: .34 },
+  'hip-porch': { annex: '#a38d76', glazing: 2, width: 1.85, depth: .29 },
 } as const;
 
 export type UrmanlyHouseVariant = keyof typeof HOUSE_VARIANTS;
@@ -240,12 +232,13 @@ export function folkHouse(b: Bucket, p: Place, r: RNG, m: FolkMats, cols: Collid
   // Keep the original draws even when the variant uses a fixed finish. The street's RNG also lays out later lots.
   const painted = !o.abandoned && r() < 0.22;
   const wallTint = painted ? pick(r, PAINTED) : o.abandoned ? '#8a7e6e' : pick(r, LOGS);
-  const rise = w * rand(r, 0.42, 0.52);
+  const originalPitch = rand(r, 0.42, 0.52);
+  const rise = w * originalPitch;
   const iron = !o.abandoned && r() < 0.6;
   const roofTint = iron ? pick(r, IRON) : o.abandoned ? '#8e8e86' : pick(r, SLATE);
   const aerial = !o.abandoned && (o.aerial ?? r() < 0.7);
   if (o.variant && !o.abandoned) {
-    anonymousHouse(b, p, cols, o, o.variant, w, d, hw, base, aerial);
+    anonymousHouse(b, p, cols, o, o.variant, w, d, hw, base, aerial, (originalPitch - .42) / .10);
     return { w, d };
   }
   // Deep concrete foundation plinth extending 2.4m down into the earth (no gaps under any terrain slope)
@@ -310,118 +303,41 @@ export function folkHouse(b: Bucket, p: Place, r: RNG, m: FolkMats, cols: Collid
   return { w, d };
 }
 
-function anonymousRoof(b: Bucket, p: Place, w: number, d: number, eave: number, variant: UrmanlyHouseVariant): number {
-  const style = HOUSE_VARIANTS[variant];
-  const rise = w * style.rise, over = .36, drop = over * rise / (w / 2);
-  const at = T(p, 0, eave, 0);
-  if (variant === 'hip-porch') {
-    const ring = (x: number, y: number, z: number) => [
-      new THREE.Vector3(-x, y, z), new THREE.Vector3(x, y, z),
-      new THREE.Vector3(x, y, -z), new THREE.Vector3(-x, y, -z),
-    ];
-    const roof = mansionRoof([
-      ring(w / 2 + over, -drop, d / 2 + over), ring(w / 2, 0, d / 2), ring(0, rise, d / 2 - w * .38),
-    ]);
-    b.add(style.roof, roof, at, style.roofTint);
-    b.add('boards', boxGeo(w + .44, .13, d + .44), T(p, 0, eave - .15, 0), style.gable);
-    return eave + rise;
-  }
-
-  const { roof, gables } = gableRoof(w, d, rise, over);
-  // Continue the pitch down past the walls so the windboards and gable meet the roof.
-  const pos = roof.attributes.position;
-  for (let i = 0; i < pos.count; i++) if (pos.getY(i) === 0) pos.setY(i, -drop);
-  roof.computeVertexNormals();
-  if (variant === 'metal-seni') {
-    const uv = gables.attributes.uv;
-    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i), uv.getX(i));
-  }
-  b.add(style.roof, roof, at, style.roofTint);
-  b.add('boards', gables, at, style.gable);
-  const angle = Math.atan2(rise, w / 2), rake = Math.hypot(w / 2 + over, rise + drop);
-  for (const face of [-1, 1]) for (const side of [-1, 1]) {
-    b.add('boards', boxGeo(rake, .13, .08), T(p, side * (w / 2 + over) / 2, eave + (rise - drop) / 2 - .05,
-      face * (d / 2 + over - .04), 0, 0, -side * angle), style.trim);
-  }
-  const ventY = eave + rise * .40, ventW = variant === 'metal-seni' ? .76 : .46;
-  b.add('flat', planeGeo(ventW, .38), T(p, 0, ventY, d / 2 + .021), '#49453d');
-  for (const y of [-.11, 0, .11]) {
-    b.add('boards', boxGeo(ventW + .05, .035, .06), T(p, 0, ventY + y, d / 2 + .035), style.trim);
-  }
-  return eave + rise;
-}
-
-function plainWindow(b: Bucket, front: THREE.Matrix4, w: number, h: number, tint: string, lit: boolean): void {
-  b.add(lit ? 'bigWinLit' : 'bigWin', planeGeo(w, h), front, tint);
-  b.add('boards', boxGeo(w + .15, .08, .15), front.clone().multiply(new THREE.Matrix4().makeTranslation(0, -h / 2, .037)), tint);
-}
-
 function anonymousHouse(b: Bucket, p: Place, cols: Collider[], o: HouseOpts, variant: UrmanlyHouseVariant,
-  w: number, d: number, height: number, base: number, aerial: boolean): void {
-  const style = HOUSE_VARIANTS[variant], yard = o.yard, eave = base + height;
-  const skirt = variant === 'metal-seni' ? '#787d6c' : '#706153';
-  b.add('concrete', boxGeo(w + .36, 2.4, d + .36), T(p, 0, base - 1.2, 0), '#948e82');
-  b.add('boards', boxGeo(w + .46, .33, d + .46), T(p, 0, base - .165, 0), skirt);
-  b.add(style.wall, boxGeo(w, height, d, 2), T(p, 0, base + height / 2, 0), style.wallTint);
-  for (const side of [-1, 1]) for (const end of [-1, 1]) {
-    const corner = style.wall === 'logs' ? .30 : .14;
-    b.add(style.wall === 'logs' ? 'woodEnds' : 'boards', boxGeo(corner, height, corner, .6),
-      T(p, side * (w / 2 + .035), base + height / 2, end * (d / 2 + .035)), style.wall === 'logs' ? style.wallTint : style.trim);
-  }
-  const top = anonymousRoof(b, p, w, d, eave, variant);
-  b.add('brickRed', boxGeo(.50, 1.62, .50), T(p, -yard * w * .13, top - .40, -d * .19));
-  if (aerial) {
-    b.add('flat', boxGeo(.043, 1.75, .043), T(p, 0, top + .82, d * .12), '#51514c');
-    for (let i = 0; i < 3; i++)
-      b.add('flat', boxGeo(.90 - i * .17, .026, .026), T(p, 0, top + 1.07 + i * .23, d * .12), '#51514c');
-  }
-
-  const wy = base + height * .52, front = d / 2;
-  const offsets = style.windows === 3 ? [-.29, 0, .29] : [-.239, .239];
-  for (const x of offsets) {
-    const repaired = variant === 'hip-porch' && x * yard > 0;
-    plainWindow(b, T(p, x * w, wy, front + .025), style.windows === 3 ? 1.12 : 1.53,
-      variant === 'metal-seni' ? 1.23 : 1.50, repaired ? '#ede6d7' : style.trim, o.lit);
-  }
-  if (variant === 'slate-veranda') {
-    // A short run of recently replaced boards below the end window.
-    b.add('boards', boxGeo(1.43, .28, .048, .82), T(p, -yard * w * .29, base + .17, front + .024), '#aa997c');
-  }
-  for (const z of [-d * .24, d * .23])
-    plainWindow(b, T(p, -yard * (w / 2 + .025), wy, z, 0, -yard * Math.PI / 2), 1.09, 1.28, style.trim, o.lit);
+  w: number, d: number, height: number, base: number, aerial: boolean, variation: number): void {
+  const finish = HOUSE_VARIANTS[variant], yard = o.yard;
+  const style: CarvedStyle = variant === 'hip-porch' ? 3 : variant === 'metal-seni' ? 2 : variation < .5 ? 0 : 1;
+  const frame = T(p), house = houseBuilder(b, frame);
+  carvedShell(b, frame, { w, d, height, base, style, variation, yard, lit: o.lit, aerial });
   cols.push(boxCollider(p, 0, 0, w + .46, d + .46));
 
-  const aw = style.width, ad = style.depth * d, az = d * .15 - ad / 2;
-  const ax = yard * (w / 2 + aw / 2), entryZ = az + ad / 2;
-  const outerTop = base + 2.21, drop = .43, tilt = Math.atan2(drop, aw);
-  const porch = variant === 'hip-porch';
-  b.add('concrete', boxGeo(aw + .26, 2.4, ad + .26), T(p, ax, base - 1.24, az), '#948e82');
-  b.add('boards', boxGeo(aw + .17, .18, ad + .17), T(p, ax, base - .09, az), style.annex);
-  if (porch) {
-    for (const z of [az - ad / 2 + .11, entryZ - .12])
-      b.add('boards', boxGeo(.14, 2.24, .14), T(p, ax + yard * (aw / 2 - .12), base + 1.12, z), style.trim);
-    b.add('boards', boxGeo(.11, .12, ad - .13), T(p, ax + yard * (aw / 2 - .12), base + .91, az), style.annex);
-    b.add('door', planeGeo(1.02, 1.97), T(p, yard * (w / 2 + .023), base + .985, az, 0, yard * Math.PI / 2));
-  } else {
-    const walls = boxGeo(aw, outerTop - base, ad);
-    const pos = walls.attributes.position;
-    for (let i = 0; i < pos.count; i++) if (pos.getY(i) > 0) pos.setY(i, pos.getY(i) + drop * (.5 - yard * pos.getX(i) / aw));
-    walls.computeVertexNormals();
-    b.add('boards', walls, T(p, ax, (outerTop + base) / 2, az), style.annex);
-    const bay = ad / style.glazing;
-    for (let i = 0; i < style.glazing; i++) {
-      plainWindow(b, T(p, ax + yard * (aw / 2 + .023), base + 1.47, az - ad / 2 + bay * (i + .5), 0, yard * Math.PI / 2),
-        Math.min(1.05, bay - .12), style.glazing === 1 ? .58 : .91, style.trim, o.lit);
-    }
-    b.add('flat', planeGeo(1.13, 2.06), T(p, ax, base + 1.03, entryZ + .022), style.trim);
-    b.add('door', planeGeo(.96, 1.95), T(p, ax, base + .975, entryZ + .03));
+  const aw = finish.width, ad = finish.depth * d, az = d * .15 - ad / 2, entryZ = az + ad / 2;
+  const ax = yard * (w / 2 + aw / 2);
+  const outerTop = base + 2.21, drop = .36;
+  const trim = style === 2 ? '#3e806a' : '#e9ddc6';
+  const annex = style === 0 ? '#508ee1' : finish.annex;
+  house.box('concrete', aw + .26, 2.4, ad + .26, ax, base - 1.24, az, '#948e82');
+  house.box('boards', aw + .17, .18, ad + .17, ax, base - .09, az, annex);
+  verandaWalls(house, yard, ax, az, aw, ad, base, outerTop, drop, annex);
+  const outerX = ax + yard * (aw / 2 + .022), bay = ad / finish.glazing;
+  const glassY = base + 1.46;
+  for (let i = 0; i < finish.glazing; i++) {
+    const z = az - ad / 2 + bay * (i + .5);
+    verandaWindow(b, T(p, outerX, glassY, z, 0, yard * Math.PI / 2),
+      Math.min(1.30, bay - .115), finish.glazing === 1 ? .64 : 1.01, trim, o.lit);
   }
+  if (finish.glazing > 1) {
+    house.box('flat', .065, .092, ad + .05, outerX, glassY + .53, az, trim);
+  }
+  for (const z of [entryZ, entryZ - ad]) house.box('flat', .10, 2.22, .11, outerX - yard * .03, base + 1.11, z, trim);
+  house.add('door', planeGeo(.96, 1.96), mat(ax, base + .98, entryZ + .019));
+  for (const side of [-1, 1]) house.box('flat', .08, 2, .08, ax + side * .52, base + 1, entryZ + .012, trim);
+  house.box('flat', 1.12, .085, .08, ax, base + 2.01, entryZ + .013, trim);
   cols.push(boxCollider(p, ax, az, aw + .18, ad + .18));
-  b.add(style.roof, boxGeo(Math.hypot(aw, drop) + .37, .08, ad + (porch ? .93 : .42)),
-    T(p, ax, outerTop + drop / 2 + .047, az + (porch ? .22 : 0), 0, 0, -yard * tilt), style.roofTint);
+  entranceCanopy(house, style, yard, ax, az, aw, ad, outerTop, drop);
 
   const landing = .48, tread = .31, stepZ = entryZ + landing + 3 * tread;
-  const frame = T(p), foot = new THREE.Vector3(ax, 0, stepZ).applyMatrix4(frame);
+  const foot = new THREE.Vector3(ax, 0, stepZ).applyMatrix4(frame);
   const ground = Math.min(base - .12, (o.approach?.terrainAt(foot.x, foot.z) ?? p.y) - p.y);
   const stepBase = Math.min(-1.3, ground);
   for (let i = 0; i <= 3; i++) {
@@ -429,7 +345,7 @@ function anonymousHouse(b: Bucket, p: Place, cols: Collider[], o: HouseOpts, var
     const z = i === 0 ? entryZ + landing / 2 : entryZ + landing + (i - .5) * tread;
     const y = base - (base - ground) * i / 4;
     b.add(i === 0 ? 'boards' : 'concrete', boxGeo(1.30, y - stepBase, depth),
-      T(p, ax, (y + stepBase) / 2, z), i === 0 ? style.annex : '#9b9284');
+      T(p, ax, (y + stepBase) / 2, z), i === 0 ? annex : '#9b9284');
   }
   cols.push(boxCollider(p, ax, (entryZ + stepZ) / 2, 1.30, stepZ - entryZ));
   if (o.approach) houseWalk(b, frame, ax, stepZ, o.approach);

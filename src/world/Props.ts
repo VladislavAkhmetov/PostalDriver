@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Bucket, boxGeo, gableRoof, mat, planeGeo } from '../core/geom';
 import { pick, rand, RNG } from '../core/math';
+import { CARVED_STYLES, carvedShell, entranceCanopy, houseBuilder, verandaWalls, verandaWindow } from './CarvedHouse';
 
 export interface Place { x: number; y: number; z: number; rot: number }
 
@@ -27,60 +28,43 @@ export function boxCollider(p: Place, lx: number, lz: number, w: number, d: numb
   return { x: p.x + lx * c + lz * s, z: p.z - lx * s + lz * c, r: Math.hypot(w, d) / 2, hw: w / 2, hd: d / 2, rot: p.rot, box: true };
 }
 
-const LOG_TINTS = ['#c4b49c', '#a89a86', '#d6c6aa', '#9a8a76', '#b8a48a'];
-const PAINT_TINTS = ['#7d9cc0', '#86a878', '#d0bc8e', '#c9c3b2', '#9fb6c8'];
-const GABLE_TINTS = ['#c8b07a', '#6d8db0', '#9a4a32', '#e0dccf', '#6f9a6a', '#d8c070'];
-const ROOF_TINTS = ['#b8b8b0', '#a9aaa2', '#c8c8c0'];
-const METAL_TINTS = ['#6f8a5a', '#9a4a36', '#7a8a96', '#5c7a6a'];
-const TRIM_TINTS = ['#f2efe6', '#e8e4d8', '#7aa0c8', '#e0d48a', '#9cc0a0'];
-const SHUTTER_TINTS = ['#4f7fae', '#5f8f62', '#c9b25a', '#7a4a3a', '#e6e2d6'];
-
 export function izba(b: Bucket, p: Place, r: RNG, lit: boolean, cols: Collider[]): void {
-  const w = rand(r, 5.6, 7), d = rand(r, 6.6, 8.6), hw = rand(r, 2.6, 3.0);
+  const w = rand(r, 5.6, 7), d = rand(r, 6.6, 8.6), height = rand(r, 2.6, 3.0);
   const kind = r();
-  const painted = kind < 0.3, brick = kind > 0.86;
-  const wallKey = brick ? 'brickWhite' : painted ? 'boards' : 'logs';
-  const wallTint = brick ? '#e4ded0' : painted ? pick(r, PAINT_TINTS) : pick(r, LOG_TINTS);
-  const base = 0.55;
-  b.add('concrete', boxGeo(w + 0.25, 0.9, d + 0.25), T(p, 0, base - 0.45, 0), '#a8a49a');
-  b.add(wallKey, boxGeo(w, hw, d, 2), T(p, 0, base + hw / 2, 0), wallTint);
-  // log-cabin corners: the crossed log ends stick out past the walls
-  if (!painted && !brick) {
-    for (const sx of [-1, 1]) for (const sz of [-1, 1]) b.add('woodEnds', boxGeo(0.32, hw, 0.32, 0.6), T(p, sx * (w / 2 + 0.06), base + hw / 2, sz * (d / 2 + 0.06)), '#b8a688');
+  const brick = kind > .86;
+  // The old brick walls skipped the wall tint and shutter rolls. Subsequent yards share this stream.
+  const variation = brick ? (kind - .86) / .14 : r();
+  r(); // roof pitch
+  r(); // roof material
+  r(); // roof tint
+  r(); // gable tint
+  r(); // window material
+  r(); // trim tint
+  r(); // shutter tint
+  if (!brick) r(); // shutters
+  const aerial = r() < .6;
+  const style = CARVED_STYLES[Math.floor(kind * CARVED_STYLES.length)], base = .55;
+  const frame = T(p), house = houseBuilder(b, frame);
+  carvedShell(b, frame, { w, d, height, base, style, variation, yard: 1, lit, aerial, ordinary: true });
+
+  const x = w / 2 + .75, z = -d * .18, porchD = 1.8, outerTop = base + 2.12, drop = .36;
+  const trim = style === 2 ? '#488e76' : '#e3d8c1';
+  house.box('boards', 1.5, .37, porchD, x, base - .185, z, '#a69276');
+  if (style === 3) {
+    verandaWalls(house, 1, x, z, 1.5, porchD, base, outerTop, drop, '#ac9276');
+    verandaWindow(b, T(p, x + .77, base + 1.43, z, 0, Math.PI / 2), 1.57, .91, trim, lit);
+    house.add('door', planeGeo(.96, 1.96), mat(x, base + .98, z + porchD / 2 + .013));
+    house.box('boards', 1.16, .30, .39, x, .15, z + porchD / 2 + .195, '#b19a7a');
+  } else {
+    house.add('door', planeGeo(.98, 1.99), mat(w / 2 + .015, base + .995, z, 0, Math.PI / 2));
+    for (const end of [-1, 1]) {
+      house.box('flat', .082, 1.99, .08, w / 2 + .025, base + .995, z + end * .51, trim);
+      house.box('boards', .095, 2.13, .095, x + .64, base + 1.065, z + end * .76, trim);
+    }
+    house.box('flat', .085, .08, 1.10, w / 2 + .027, base + 2.02, z, trim);
+    house.box('boards', .39, .30, 1.21, x + .66, .15, z, '#b19a7a');
   }
-  const rise = w * rand(r, 0.38, 0.5);
-  const { roof, gables } = gableRoof(w, d, rise, 0.5);
-  const metal = r() < 0.4;
-  b.add(metal ? 'metalRoof' : 'slate', roof, T(p, 0, base + hw, 0), metal ? pick(r, METAL_TINTS) : pick(r, ROOF_TINTS));
-  b.add('boards', gables, T(p, 0, base + hw, 0), pick(r, GABLE_TINTS));
-  const win = pick(r, ['winBlue', 'winWhite', 'winGreen']) + (lit ? 'Lit' : '');
-  const wy = base + hw * 0.55;
-  const trim = pick(r, TRIM_TINTS), shutter = pick(r, SHUTTER_TINTS);
-  const shutters = !brick && r() < 0.65;
-  // street facade: three windows in carved surrounds (nalichniki) with a peaked crown
-  for (const x of [-w * 0.3, 0, w * 0.3]) {
-    b.add('flat', planeGeo(1.25, 1.72), T(p, x, wy, d / 2 + 0.02), trim);
-    b.add('flat', boxGeo(1.5, 0.12, 0.08), T(p, x, wy + 0.92, d / 2 + 0.05), trim);
-    b.add('flat', boxGeo(0.95, 0.07, 0.07), T(p, x - 0.36, wy + 1.06, d / 2 + 0.05, 0, 0, 0.42), trim);
-    b.add('flat', boxGeo(0.95, 0.07, 0.07), T(p, x + 0.36, wy + 1.06, d / 2 + 0.05, 0, 0, -0.42), trim);
-    b.add('flat', boxGeo(1.4, 0.1, 0.16), T(p, x, wy - 0.84, d / 2 + 0.08), trim);
-    b.add(win, planeGeo(0.95, 1.42), T(p, x, wy, d / 2 + 0.03));
-    if (shutters) for (const sx of [-1, 1]) b.add('flat', boxGeo(0.46, 1.4, 0.04), T(p, x + sx * 0.74, wy, d / 2 + 0.04), shutter);
-  }
-  for (const side of [-1, 1]) for (const z of [-d * 0.22, d * 0.22]) {
-    b.add('flat', planeGeo(1.2, 1.66), T(p, side * (w / 2 + 0.02), wy, z, 0, side * Math.PI / 2), trim);
-    b.add(win, planeGeo(0.95, 1.42), T(p, side * (w / 2 + 0.03), wy, z, 0, side * Math.PI / 2));
-  }
-  b.add('winWhite', planeGeo(0.55, 0.8), T(p, 0, base + hw + rise * 0.33, d / 2 + 0.03));
-  b.add('brickRed', boxGeo(0.55, 1.6, 0.55), T(p, w * 0.17, base + hw + rise * 0.55, -d * 0.12));
-  if (r() < 0.6) {
-    const ax = -w * 0.18, top = base + hw + rise;
-    b.add('flat', boxGeo(0.05, 2.6, 0.05), T(p, ax, top + 0.6, d * 0.2), '#4a4a4a');
-    for (let i = 0; i < 4; i++) b.add('flat', boxGeo(1.1 - i * 0.18, 0.03, 0.03), T(p, ax, top + 1.1 + i * 0.35, d * 0.2), '#4a4a4a');
-  }
-  // porch
-  b.add('boards', boxGeo(1.5, 0.6, 1.8), T(p, w / 2 + 0.75, base - 0.05, -d * 0.18), '#9a8a70');
-  b.add('slate', boxGeo(1.8, 0.06, 2.1), T(p, w / 2 + 0.8, base + 2.2, -d * 0.18, 0, 0, -0.25), '#a9aaa2');
+  entranceCanopy(house, style, 1, x, z, 1.5, porchD, outerTop, drop);
   cols.push(boxCollider(p, 0, 0, w + 0.4, d + 0.4));
 }
 
