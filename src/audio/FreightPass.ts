@@ -12,6 +12,7 @@ interface RollingVoice {
 /** World freight audio, with rolling sources alive only around an audible pass. */
 export class FreightPass {
   private diesel: AudioBuffer | null = null;
+  private wagonLoop: AudioBuffer | null = null;
   private impacts: AudioBuffer[] | null = null;
   private impactIndex = 0;
   private readonly voices: (RollingVoice | null)[] = [null, null, null];
@@ -33,7 +34,8 @@ export class FreightPass {
     const rightX = Math.cos(yaw), rightZ = -Math.sin(yaw);
     this.roll(0, this.diesel, sound.diesel[0], 0.82, 1, 0, rightX, rightZ, now);
     this.roll(1, this.diesel, sound.diesel[1], 0.76, 0.991, 0.41, rightX, rightZ, now);
-    this.roll(2, this.wagonNoise, sound.wagons, 0.31, 1, 0, rightX, rightZ, now);
+    if (sound.wagons.gain > 0) this.wagonLoop ??= loopWagonNoise(this.ctx, this.wagonNoise);
+    this.roll(2, this.wagonLoop, sound.wagons, 0.31, 1, 0, rightX, rightZ, now);
 
     if (sound.hitCount === 0 || sound.joint.gain === 0) return;
     this.impacts ??= [axleImpact(this.ctx, 0), axleImpact(this.ctx, 1), axleImpact(this.ctx, 2), axleImpact(this.ctx, 3)];
@@ -118,6 +120,21 @@ function monoRecording(ctx: AudioContext, buffer: AudioBuffer): AudioBuffer {
     for (let i = 0; i < samples.length; i++) samples[i] += part[i] / buffer.numberOfChannels;
   }
   return mono;
+}
+
+function loopWagonNoise(ctx: AudioContext, buffer: AudioBuffer): AudioBuffer {
+  const overlap = Math.round(buffer.sampleRate * 0.13);
+  const samples = buffer.getChannelData(0);
+  const loop = ctx.createBuffer(1, samples.length - overlap, buffer.sampleRate);
+  const output = loop.getChannelData(0);
+  output.set(samples.subarray(overlap));
+  // Join the end to the skipped lead-in so the noise keeps rolling across the seam.
+  const start = output.length - overlap;
+  for (let i = 0; i < overlap; i++) {
+    const phase = i / overlap * Math.PI / 2;
+    output[start + i] = output[start + i] * Math.cos(phase) + samples[i] * Math.sin(phase);
+  }
+  return loop;
 }
 
 /** A hammer-like contact, a damped wheel/rail body and inharmonic steel modes. */
