@@ -135,6 +135,11 @@ export class Cabin {
   private fresh = new THREE.Group();
   private readonly award = new THREE.Group();
   private freshState = { ax: 0, vx: 0, az: 0, vz: 0 };
+  private awardState = { ax: 0, vx: 0, az: 0, vz: 0 };
+  private freshAnchor = {
+    tie: new THREE.Vector3(),
+    stalkDir: new THREE.Vector3(0, 1, 0),
+  };
   private spots: THREE.SpotLight[] = [];
   private dashLight: THREE.PointLight;
   private temp = 40;
@@ -835,7 +840,9 @@ export class Cabin {
     stalk.position.copy(mount).add(neck).multiplyScalar(.5);
     stalk.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),mount.clone().sub(neck).normalize());
     this.award.position.set(0, -.03, 0).applyQuaternion(housing.quaternion).add(housing.position);
-    this.fresh.position.set(.077, -.027, 0).applyQuaternion(housing.quaternion).add(housing.position);
+    this.fresh.position.set(.083, .028, 0).applyQuaternion(housing.quaternion).add(housing.position);
+    this.freshAnchor.tie.copy(neck).lerp(mount, 0.36);
+    this.freshAnchor.stalkDir.copy(mount).sub(neck).normalize();
     const eyelet = new THREE.Mesh(new THREE.TorusGeometry(.004, .0015, 4, 8), M('#454a3d'));
     eyelet.position.copy(this.award.position);
     this.group.add(housing, stalk, eyelet, this.award);
@@ -843,17 +850,161 @@ export class Cabin {
   }
 
   private buildFreshener(): void {
-    const c = makeCanvas(16, 24);
+    const W = 0.062;
+    const H = 0.104;
+    const THICK = 0.0016;
+
+    const cw = 128;
+    const ch = 212;
+    const c = makeCanvas(cw, ch);
     const g = c.getContext('2d')!;
-    g.fillStyle = '#2f8a3a';
-    g.beginPath(); g.moveTo(8, 0); g.lineTo(14, 8); g.lineTo(11, 8); g.lineTo(15, 15); g.lineTo(11, 15); g.lineTo(13, 21); g.lineTo(3, 21); g.lineTo(5, 15); g.lineTo(1, 15); g.lineTo(5, 8); g.lineTo(2, 8); g.closePath(); g.fill();
-    g.fillStyle = '#e8e0c0'; g.fillRect(7, 21, 2, 3);
+    g.fillStyle = '#174b23';
+    g.fillRect(0, 0, cw, ch);
+    const rng = mulberry32(64);
+    for (let i = 0; i < 420; i++) {
+      const x = 8 + rng() * (cw - 8);
+      const y = 8 + rng() * (ch - 8);
+      g.fillStyle = rng() > 0.5 ? 'rgba(28,88,41,0.22)' : 'rgba(14,48,21,0.22)';
+      g.fillRect(x, y, 2, 2);
+    }
+    // Slanted white "Little Trees" label across mid-body
+    g.save();
+    g.translate(cw * 0.5, ch * 0.62);
+    g.rotate(-0.22);
+    const bw = cw * 0.52;
+    const bh = ch * 0.105;
+    g.fillStyle = '#0f3418';
+    g.fillRect(-bw * 0.5 - 1.5, -bh * 0.5 - 1.5, bw + 3, bh + 3);
+    g.fillStyle = '#f3f1e8';
+    g.fillRect(-bw * 0.5, -bh * 0.5, bw, bh);
+    g.fillStyle = '#123e1c';
+    g.font = 'bold 12px sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('Little Trees', 0, 0.5, bw - 6);
+    g.restore();
+    // Horizontal white "Royal Pine" label on rectangular base
+    const lx = cw * 0.315;
+    const ly = ch * 0.928;
+    const lw = cw * 0.37;
+    const lh = ch * 0.062;
+    g.fillStyle = '#0f3418';
+    g.fillRect(lx - 1, ly - 1, lw + 2, lh + 2);
+    g.fillStyle = '#f3f1e8';
+    g.fillRect(lx, ly, lw, lh);
+    g.fillStyle = '#123e1c';
+    g.font = 'bold 9px sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText('Royal Pine', cw * 0.5, ly + lh * 0.52, lw - 4);
     const tex = toTex(c, { repeat: false, mip: false });
-    const str = new THREE.Mesh(new THREE.BoxGeometry(0.003, 0.1, 0.003), M('#d8d0b8'));
-    str.position.y = -0.05;
-    const card = new THREE.Mesh(new THREE.PlaneGeometry(0.05, 0.075), new THREE.MeshLambertMaterial({ map: tex, alphaTest: 0.5, side: THREE.DoubleSide }));
-    card.position.y = -0.135;
-    this.fresh.add(str, card);
+
+    // Classic Royal Pine silhouette: small domed top, 4 rounded drooping lobes, short neck, wide base
+    const shape = new THREE.Shape();
+    shape.moveTo(0, 0);
+    shape.quadraticCurveTo(-0.08 * W, 0, -0.115 * W, -0.08 * H);
+    shape.quadraticCurveTo(-0.115 * W, -0.13 * H, -0.09 * W, -0.16 * H);
+    shape.bezierCurveTo(-0.16 * W, -0.21 * H, -0.225 * W, -0.26 * H, -0.215 * W, -0.305 * H);
+    shape.quadraticCurveTo(-0.20 * W, -0.33 * H, -0.115 * W, -0.325 * H);
+    shape.bezierCurveTo(-0.21 * W, -0.38 * H, -0.33 * W, -0.44 * H, -0.32 * W, -0.495 * H);
+    shape.quadraticCurveTo(-0.30 * W, -0.525 * H, -0.18 * W, -0.505 * H);
+    shape.bezierCurveTo(-0.29 * W, -0.57 * H, -0.43 * W, -0.63 * H, -0.42 * W, -0.685 * H);
+    shape.quadraticCurveTo(-0.40 * W, -0.72 * H, -0.25 * W, -0.695 * H);
+    shape.bezierCurveTo(-0.37 * W, -0.75 * H, -0.505 * W, -0.805 * H, -0.50 * W, -0.855 * H);
+    shape.bezierCurveTo(-0.48 * W, -0.895 * H, -0.28 * W, -0.875 * H, -0.115 * W, -0.865 * H);
+    shape.lineTo(-0.115 * W, -0.92 * H);
+    shape.lineTo(-0.20 * W, -0.92 * H);
+    shape.quadraticCurveTo(-0.215 * W, -0.92 * H, -0.215 * W, -0.935 * H);
+    shape.lineTo(-0.215 * W, -0.985 * H);
+    shape.quadraticCurveTo(-0.215 * W, -1.00 * H, -0.20 * W, -1.00 * H);
+    shape.lineTo(0.20 * W, -1.00 * H);
+    shape.quadraticCurveTo(0.215 * W, -1.00 * H, 0.215 * W, -0.985 * H);
+    shape.lineTo(0.215 * W, -0.935 * H);
+    shape.quadraticCurveTo(0.215 * W, -0.92 * H, 0.20 * W, -0.92 * H);
+    shape.lineTo(0.115 * W, -0.92 * H);
+    shape.lineTo(0.115 * W, -0.865 * H);
+    shape.bezierCurveTo(0.28 * W, -0.875 * H, 0.48 * W, -0.895 * H, 0.50 * W, -0.855 * H);
+    shape.bezierCurveTo(0.505 * W, -0.805 * H, 0.37 * W, -0.75 * H, 0.25 * W, -0.695 * H);
+    shape.quadraticCurveTo(0.40 * W, -0.72 * H, 0.42 * W, -0.685 * H);
+    shape.bezierCurveTo(0.43 * W, -0.63 * H, 0.29 * W, -0.57 * H, 0.18 * W, -0.505 * H);
+    shape.quadraticCurveTo(0.30 * W, -0.525 * H, 0.32 * W, -0.495 * H);
+    shape.bezierCurveTo(0.33 * W, -0.44 * H, 0.21 * W, -0.38 * H, 0.115 * W, -0.325 * H);
+    shape.quadraticCurveTo(0.20 * W, -0.33 * H, 0.215 * W, -0.305 * H);
+    shape.bezierCurveTo(0.225 * W, -0.26 * H, 0.16 * W, -0.21 * H, 0.09 * W, -0.16 * H);
+    shape.quadraticCurveTo(0.115 * W, -0.13 * H, 0.115 * W, -0.08 * H);
+    shape.quadraticCurveTo(0.08 * W, 0, 0, 0);
+
+    const holeR = 0.044 * W;
+    const holeY = -0.075 * H;
+    const hole = new THREE.Path();
+    hole.absarc(0, holeY, holeR, 0, Math.PI * 2, true);
+    shape.holes.push(hole);
+
+    const cardGeo = new THREE.ExtrudeGeometry(shape, { depth: THICK, bevelEnabled: false, curveSegments: 10 });
+    cardGeo.translate(0, 0, -THICK * 0.5);
+    const posAttr = cardGeo.attributes.position as THREE.BufferAttribute;
+    const normAttr = cardGeo.attributes.normal as THREE.BufferAttribute;
+    const uvAttr = cardGeo.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < posAttr.count; i++) {
+      const nz = normAttr.getZ(i);
+      if (nz > 0.5) {
+        uvAttr.setXY(i, (posAttr.getX(i) + W * 0.5) / W, (posAttr.getY(i) + H) / H);
+      } else if (nz < -0.5) {
+        uvAttr.setXY(i, 1 - (posAttr.getX(i) + W * 0.5) / W, (posAttr.getY(i) + H) / H);
+      } else {
+        uvAttr.setXY(i, 0.02, 0.02);
+      }
+    }
+    uvAttr.needsUpdate = true;
+
+    const threadMat = M('#dfd8c2');
+    const strand = (bucket: Bucket, a: THREE.Vector3, b: THREE.Vector3, r = 0.0008) => {
+      const dir = b.clone().sub(a);
+      const len = dir.length();
+      if (len < 1e-5) return;
+      const geo = new THREE.CylinderGeometry(r, r, len, 5);
+      geo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+      bucket.add('thread', geo, mat(mid.x, mid.y, mid.z));
+    };
+
+    const { tie, stalkDir } = this.freshAnchor;
+    const towardDriver = EYE.clone().sub(this.fresh.position);
+    const cardYaw = Math.atan2(towardDriver.x, towardDriver.z) * 0.72;
+    const cardNormal = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), cardYaw);
+
+    const toShoulder = this.fresh.position.clone().sub(tie);
+    const stalkSide = new THREE.Vector3().crossVectors(stalkDir, toShoulder).normalize().multiplyScalar(0.0076);
+    if (stalkSide.dot(cardNormal) < 0) stalkSide.negate();
+
+    // Stationary upper loop wrapped around the mirror stalk and resting over the mirror shoulder
+    const upperBucket = new Bucket();
+    const collarGeo = new THREE.TorusGeometry(0.0078, 0.00085, 5, 12);
+    collarGeo.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), stalkDir));
+    upperBucket.add('thread', collarGeo, mat(tie.x, tie.y, tie.z));
+    for (const s of [-1, 1]) {
+      strand(
+        upperBucket,
+        tie.clone().addScaledVector(stalkSide, s),
+        this.fresh.position.clone().addScaledVector(stalkSide, s * 0.12),
+      );
+    }
+    this.group.add(upperBucket.build({ thread: threadMat }, 'freshener-mount-thread'));
+
+    // Swinging Royal Pine card hanging vertically below the mirror shoulder, clear of housing and pennant
+    const cardTop = new THREE.Vector3(0, -0.068, 0);
+    cardGeo.rotateY(cardYaw);
+    cardGeo.translate(cardTop.x, cardTop.y, cardTop.z);
+    const card = new THREE.Mesh(cardGeo, new THREE.MeshLambertMaterial({ map: tex }));
+
+    const holeTop = cardTop.clone().add(new THREE.Vector3(0, holeY + holeR * 0.85, 0));
+    const holeFront = holeTop.clone().addScaledVector(cardNormal, THICK * 0.7);
+    const holeBack = holeTop.clone().addScaledVector(cardNormal, -THICK * 0.7);
+    const lowerBucket = new Bucket();
+    strand(lowerBucket, new THREE.Vector3().addScaledVector(stalkSide, 0.12), holeFront);
+    strand(lowerBucket, new THREE.Vector3().addScaledVector(stalkSide, -0.12), holeBack);
+    strand(lowerBucket, holeFront, holeBack);
+    this.fresh.add(lowerBucket.build({ thread: threadMat }, 'freshener-drop-thread'), card);
     this.mergeRigid(this.fresh, 'hanging-trinkets');
     this.group.add(this.fresh);
   }
@@ -972,14 +1123,37 @@ export class Cabin {
     this.toggles.lights.rotation.x = this.lightsOn ? -0.5 : 0.5;
     this.toggles.vent.rotation.x = this.ventOn ? -0.5 : 0.5;
 
-    // mirror hangers sway with the van
+    // mirror hangers sway with the van (pennant keeps original sway; Royal Pine runs frame-rate-independent damped lag)
+    const as = this.awardState;
+    as.vx += (-60 * as.ax - 1.2 * as.vx + v.accelLong * 2.2) * dt;
+    as.vz += (-60 * as.az - 1.2 * as.vz - v.accelLat * 2.2) * dt;
+    as.ax = clamp(as.ax + as.vx * dt, -0.8, 0.8);
+    as.az = clamp(as.az + as.vz * dt, -0.8, 0.8);
+    this.award.rotation.set(as.ax - v.pitch, 0, as.az + v.roll);
+
     const fs = this.freshState;
-    fs.vx += (-60 * fs.ax - 1.2 * fs.vx + v.accelLong * 2.2) * dt;
-    fs.vz += (-60 * fs.az - 1.2 * fs.vz - v.accelLat * 2.2) * dt;
-    fs.ax = clamp(fs.ax + fs.vx * dt, -0.8, 0.8);
-    fs.az = clamp(fs.az + fs.vz * dt, -0.8, 0.8);
-    this.fresh.rotation.set(fs.ax - v.pitch, 0, fs.az + v.roll);
-    this.award.rotation.copy(this.fresh.rotation);
+    const stepDt = Math.min(dt, 0.05);
+    const substeps = Math.max(1, Math.ceil(stepDt * 120));
+    const h = stepDt / substeps;
+    const k = 74;
+    const c = 5.6;
+    const maxAx = 0.22;
+    const maxAz = 0.16;
+    for (let i = 0; i < substeps; i++) {
+      fs.vx += (-k * fs.ax - c * fs.vx + v.accelLong * 1.75) * h;
+      fs.vz += (-k * fs.az - c * fs.vz - v.accelLat * 1.75) * h;
+      fs.ax += fs.vx * h;
+      fs.az += fs.vz * h;
+      if (fs.ax > maxAx) { fs.ax = maxAx; if (fs.vx > 0) fs.vx = 0; }
+      else if (fs.ax < -maxAx) { fs.ax = -maxAx; if (fs.vx < 0) fs.vx = 0; }
+      if (fs.az > maxAz) { fs.az = maxAz; if (fs.vz > 0) fs.vz = 0; }
+      else if (fs.az < -maxAz) { fs.az = -maxAz; if (fs.vz < 0) fs.vz = 0; }
+    }
+    this.fresh.rotation.set(
+      clamp(fs.ax - v.pitch, -0.24, 0.24),
+      0,
+      clamp(fs.az + v.roll, -0.17, 0.17),
+    );
 
     this.updateWipers(dt);
     this.updateRain(dt, v, rain);

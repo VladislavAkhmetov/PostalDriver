@@ -961,8 +961,8 @@ export class World {
         if (road !== home && road !== g.main && !woodPool && !mirePool) continue;
         const ragged = road === home || mirePool || woodPool;
         const levelSheet = ragged && road !== home && !mirePool;
-        const N = ragged ? 24 : 12;
-        const rings = ragged ? [0, 0.24, 0.46, 0.67, 0.84, 1.02] : [0, 0.35, 0.65, 0.88, 1.02];
+        const N = levelSheet ? 36 : ragged ? 24 : 12;
+        const rings = levelSheet ? [0, 0.16, 0.32, 0.48, 0.63, 0.77, 0.90, 1.02] : ragged ? [0, 0.24, 0.46, 0.67, 0.84, 1.02] : [0, 0.35, 0.65, 0.88, 1.02];
         const angle = (k: number) => (k / N) * Math.PI * 2;
         const grid = rings.map((t) => Array.from({ length: N }, (_, k) => {
           const ds = Math.cos(angle(k)) * p.r * (p.len ?? 1) * t;
@@ -985,10 +985,14 @@ export class World {
           let deepest = Infinity;
           for (const ring of grid) for (const v of ring) deepest = Math.min(deepest, v.carved);
           const level = Math.min(spill - 0.012, Math.max(spill - p.depth * 0.38, deepest + 0.018));
+          const fadeDepth = Math.min(0.032, Math.max(0.014, (level - deepest) * 0.65));
           for (const ring of grid) for (const v of ring) {
-            const holds = v.carved < level - 0.006;
-            v.y = holds ? level : v.carved + 0.008;
-            v.hold = holds ? v.t : 1.2;
+            const depth = level - v.carved;
+            v.y = level;
+            const shore = depth <= 0
+              ? 1 + Math.min(0.6, -depth / fadeDepth)
+              : 1 - smoothstep(0, fadeDepth, depth);
+            v.hold = Math.max(v.t, shore);
           }
         }
         const emit = (ri: number, k: number) => {
