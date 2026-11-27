@@ -21,6 +21,7 @@ type CowModel = 'cow1' | 'cow2';
 type DogModel = 'dog1' | 'dog2';
 export interface AnimalOptions {
   cowModel?: CowModel;
+  penned?: boolean;
   dogModel?: DogModel;
   temperament?: 'calm' | 'excitable';
   peck?: boolean;
@@ -143,6 +144,7 @@ export class Animal {
   private readonly leash: number;
   private readonly tpl: Template;
   private readonly excitable: boolean;
+  private readonly penned: boolean;
   private readonly mixer: THREE.AnimationMixer;
   private readonly model = new THREE.Group();
   private readonly gaitDistance?: GaitDistance;
@@ -170,6 +172,7 @@ export class Animal {
     const tpl = templates[key];
     if (!tpl) throw new Error('loadAnimals() must finish before animals are built');
     this.tpl = tpl;
+    this.penned = options.penned ?? false;
     this.excitable = options.temperament === 'excitable';
     this.gaitDistance = kind === 'hen' ? HEN_STRIDE : tpl.gaitDistance;
     const rig = cloneSkinned(tpl.scene);
@@ -540,7 +543,7 @@ export class Animal {
     const sgn = (this.x - van.x) * px + (this.z - van.z) * pz >= 0 ? 1 : -1;
     const x = this.x + px * sgn * (10 + Math.random() * 5);
     const z = this.z + pz * sgn * (10 + Math.random() * 5);
-    if (this.kind === 'hen') this.targetWithinHome(x, z, this.leash);
+    if (this.kind === 'hen' || this.penned) this.targetWithinHome(x, z, this.leash);
     else { this.tx = x; this.tz = z; }
     this.state = 'run';
     this.timer = this.kind === 'cow' ? Math.hypot(this.tx - this.x, this.tz - this.z) / SPEED.cow[1] + 1 : d < 10 ? 4 : 3;

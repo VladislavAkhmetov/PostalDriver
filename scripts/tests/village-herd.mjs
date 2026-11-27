@@ -312,3 +312,19 @@ for (const model of ['cow1', 'cow2']) {
     assert.equal(drops, 1);
 }
 console.log('PASS: each walking cow releases a single pat from its tail without breaking stride.');
+
+const farm = ground.pois.find(p => p.kind === 'kolkhoz');
+const farmCenter = farm.road.frame(farm.s);
+const paddockCows = fauna('cow').filter(cow => Math.hypot(cow.home.x - farmCenter.x, cow.home.z - farmCenter.z) < 55);
+assert(paddockCows.length >= 4, 'Cows graze beside the farmyard');
+for (let s = 0; s <= farm.road.length; s += 0.5) {
+    const p = farm.road.frame(s);
+    for (const c of world.colliders.query(p.x, p.z, 3)) {
+        if (world.colliders.dynamic.includes(c)) continue;
+        const dx = p.x - c.x, dz = p.z - c.z;
+        const x = c.box ? Math.max(0, Math.abs(dx * Math.cos(c.rot) - dz * Math.sin(c.rot)) - c.hw) : dx;
+        const z = c.box ? Math.max(0, Math.abs(dx * Math.sin(c.rot) + dz * Math.cos(c.rot)) - c.hd) : dz;
+        assert(Math.hypot(x, z) > 1.15 + (c.box ? 0 : c.r), 'Blocked farm approach at ' + s + ' m');
+    }
+}
+console.log('PASS: the van clears the entire farm approach and the herd lives beside the yard.');

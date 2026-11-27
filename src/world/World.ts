@@ -7,9 +7,10 @@ import {
 import { Ground, Poi, Road, Surface } from './Ground';
 import { type ApproachKind, forestJoin, STREET_DIVISIONS } from './UrmanlyStreet';
 import {
-  boardFence, busStop, church, Collider, farm, fence, garages, yardGate, haystack, izba, khrushchyovka, Place,
+  boardFence, busStop, church, Collider, fence, garages, yardGate, haystack, izba, khrushchyovka, Place,
   pole, postOffice, shed, shop, signPost, streetLamp, waterTower, well, woodpile, bench, T, boxCollider,
 } from './Props';
+import { buildFarmyard, farmCowPlaces, farmyardFootprint } from './Farmyard';
 import { Railway, RailSound } from './Railway';
 import { barrierArm, BILLBOARDS, billboard, billboardTex, cafe, chimney, crossingBooth, gaiPost, gasStation, grainElevator, pylon, stela, vendorStall } from './Roadside';
 import { Traffic, TrafficSound } from './Traffic';
@@ -262,7 +263,7 @@ export class World {
     buildTownRoadWear(b, ground);
     // Original world generator state after building Klyuchevsk. Village addresses in saved games
     // must stay in place when the number of trees or props inside the town changes.
-    const r = mulberry32(3301300635);
+    let r = mulberry32(3301300635);
     for (const [from, to, stop, sides] of villages) this.buildVillage(b, r, from, to, stop, sides);
     this.buildStops(b);
     this.buildHome(b, r);
@@ -276,6 +277,8 @@ export class World {
     this.buildRoadside(b, r);
     this.buildLandmarks(b, r);
     this.buildPOIs(b, r);
+    // Keep the established sawmill and branch villages independent of farm decoration.
+    r = mulberry32(1824250162);
     this.buildSawmill(b, r);
     this.buildBranch(b, r);
     this.buildEvents(r);
@@ -910,14 +913,31 @@ export class World {
     return m;
   }
 
-  private fenceAlong(b: Bucket, s0: number, s1: number, lat: number, r: RNG, solid = false, road: Road = this.ground.main): void {
-    if (s1 - s0 < 0.8) return;
-    const sm = (s0 + s1) / 2;
-    const f = road.frame(sm);
-    const x = f.x + f.rx * lat, z = f.z + f.rz * lat;
-    const fp = { x, y: this.ground.terrainAt(x, z), z, rot: Math.atan2(-f.tz, f.tx) };
-    if (solid) boardFence(b, fp, s1 - s0, r); else fence(b, fp, s1 - s0, r);
-    this.colliders.add({ x, z, r: (s1 - s0) / 2 + 0.3, hw: (s1 - s0) / 2, hd: 0.15, rot: Math.atan2(-f.tz, f.tx), box: true });
+  /**
+   * A run of fence beside a road. One straight span used to miss the next run on a bend and sit at one
+   * height on a grade, so the frontage opened between yards. Pieces stay short enough to follow both.
+   * A run of 0.8 m or more still draws exactly one story random (the tint); a shorter run used to be
+   * dropped and must not draw one, or every later yard shifts.
+   */
+  private fenceAlong(b: Bucket, s0: number, s1: number, lat: number, r: RNG, solid = false, road: Road = this.ground.main, originalLength = s1 - s0): void {
+    const tint = originalLength >= 0.8 ? r() : 0.37;
+    this.fenceRun(b, s0, s1, lat, solid, road, () => tint);
+  }
+
+  /** The same run with the tint already chosen. Does not touch the story RNG. */
+  private fenceRun(b: Bucket, s0: number, s1: number, lat: number, solid: boolean, road: Road, roll: RNG = () => 0.37): void {
+    if (s1 - s0 < 0.2) return;
+    const pieces = Math.ceil((s1 - s0) / 4);
+    let start = this.placeOn(road, s0, lat);
+    for (let i = 1; i <= pieces; i++) {
+      const end = this.placeOn(road, lerp(s0, s1, i / pieces), lat);
+      const dx = end.x - start.x, dz = end.z - start.z;
+      const len = Math.hypot(dx, dz);
+      const fp = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, z: (start.z + end.z) / 2, rot: Math.atan2(-dz, dx) };
+      if (solid) boardFence(b, fp, len, roll); else fence(b, fp, len, roll);
+      this.colliders.add(boxCollider(fp, 0, 0, len, 0.3));
+      start = end;
+    }
   }
 
   /**
@@ -1521,8 +1541,9 @@ export class World {
           const gate = on(gs, FL);
           mansionGate(b, gate, cols);
           this.streetApproach(gs, side, gate, 'wide', 0.15);
-          this.fenceAlong(b, s + .3, gs - 4.1, FL, r, true, road);
-          this.fenceAlong(b, gs + 4.1, s + plotW - .3, FL, r, true, road);
+          // Posts stand at ±3.7 and are 0.65 thick; the run tucks into them and into the side fences.
+          this.fenceAlong(b, s + .05, gs - 4, FL, r, true, road);
+          this.fenceAlong(b, gs + 4, s + plotW - .05, FL, r, true, road);
           const cp = on(gs, FL - 2.4, false);
           cols.push(this.parkedMansionSuv(b, cp));
           b.add('brickRed', boxGeo(2.1, .8, 1.1), T(on(s + 33, FL + 8), 0, .4, 0));
@@ -1575,9 +1596,12 @@ export class World {
           b.add('boards',boxGeo(1.6,.12,.45),T(on(gs+3.5,side*(FL-1.2)),0,.45,0),'#9a896b');
         }
         clear(hp, 15);
-        // along the street: boards, the palisade before the windows, the gates, boards again
+        // along the street: boards, the palisade before the windows, the gates, boards again.
+        // Posts are centred at ±2.42; meet them, and meet the side fence, without crossing the 0.8 m
+        // tint threshold (that draw is the story's random stream).
         const p0 = hs - w / 2 - 0.2, p1 = hs + w / 2 + 0.2, g0 = gs - gw / 2, g1 = gs + gw / 2;
-        this.fenceAlong(b, s + 0.3, Math.min(p0, g0) - 0.1, side * FL, r, true, road);
+        const firstRunLength = Math.min(p0, g0) - 0.1 - (s + 0.3);
+        this.fenceAlong(b, s + 0.05, Math.min(p0, gs - 2.48) + 0.02, side * FL, r, true, road, firstRunLength);
         this.fenceAlong(b, p0, p1, side * FL, r, false, road);
         if (abandoned) this.fenceAlong(b, g0, g1, side * FL, r, true, road);
         else {
@@ -1589,7 +1613,8 @@ export class World {
             this.streetApproach(gs, side, wicket, 'wicket', 0.12);
           }
         }
-        this.fenceAlong(b, Math.max(p1, g1) + 0.1, s + plotW - 0.3, side * FL, r, true, road);
+        const lastRunLength = s + plotW - 0.3 - (Math.max(p1, g1) + 0.1);
+        this.fenceAlong(b, Math.max(p1, gs + 2.48) - 0.02, s + plotW - 0.05, side * FL, r, true, road, lastRunLength);
         // rowan or lilac in the palisade (on the empty yard, nettles and a self-sown birch)
         tree('bush', on(hs + rand(r, -w / 3, w / 3), side * (FL + 0.8)), rand(r, 2.6, 3.6));
         if (abandoned) {
@@ -1776,8 +1801,8 @@ export class World {
     mp.y = this.groundMin(mp, 9, 14);
     mosque(b, mp, this.folk[0], cols);
     this.exclusions.push({ x: mp.x, z: mp.z, r: 17 });
-    this.fenceAlong(b, s0 + 0.3, c - 2.4, side * FL, r, false, road);
-    this.fenceAlong(b, c + 2.4, s1 - 0.3, side * FL, r, false, road);
+    this.fenceAlong(b, s0 + 0.05, c - 2.4, side * FL, r, false, road);
+    this.fenceAlong(b, c + 2.4, s1 - 0.05, side * FL, r, false, road);
     this.streetApproach(c, side, this.placeOn(road, c, side * FL), 'walk', 4.7);
     for (const ds of [-11, 11]) {
       const t = this.placeOn(road, c + ds, side * (FL + 3));
@@ -2339,6 +2364,7 @@ export class World {
     for (const side of sides) {
       let s = from + rand(r, 4, 14);
       let wellDone = false;
+      let previousPlotEnd: number | undefined;
       while (s < to - 10) {
         const plotW = rand(r, 22, 30);
         const c = s + plotW / 2;
@@ -2346,6 +2372,22 @@ export class World {
         const nearStop = stopS !== null && Math.abs(c - stopS) < 36;
         const half = main.zoneAt(c).width / 2;
         if (r() < 0.84) {
+          // A single unused parcel between two homes is their kitchen garden.
+          if (previousPlotEnd !== undefined && s - previousPlotEnd >= 22 && s - previousPlotEnd <= 30) {
+            const middle = (previousPlotEnd + s) / 2;
+            const fl = side * (road.zoneAt(middle).width / 2 + 6.6);
+            const crossesLane = [previousPlotEnd + 2, middle, s - 2].some(station => {
+              const p = at(station, fl);
+              const hit = this.ground.nearestRoad(p.x, p.z, 7);
+              return hit && hit.sample.road !== road;
+            });
+            if (!crossesLane && (stopS === null || Math.abs(middle - stopS) > 36)) {
+              this.fenceRun(b, previousPlotEnd, middle - 0.8, fl, false, road);
+              this.fenceRun(b, middle + 0.8, s, fl, false, road);
+              for (const depth of [4, 6, 8]) this.gardenBed(b, at(middle, fl + side * depth), s - previousPlotEnd - 5, 1.2);
+            }
+          }
+          previousPlotEnd = s + plotW;
           const hp = at(c, side * (half + rand(r, 13, 16.5)));
           hp.y = this.groundMin(hp, folk ? 9.5 : 7, folk ? 9 : 8.6);
           // the gates are at +s of the house: on the right of the road that is the house's local −x
@@ -2367,27 +2409,32 @@ export class World {
           if (r() < 0.65) this.gardenBed(b, back(rand(r, 17, 20), rand(r, -2, 2)), rand(r, 10, 14), 8);
           if (r() < 0.3) haystack(b, back(rand(r, 25, 29), rand(r, -6, 6)), r, cols);
           const fl = side * (half + 6.6);
-          if (road === this.ground.main && stopS === this.ground.marks.sosStop && !nearStop) {
-            this.sosGates.push(at(c, fl));
-          }
+          // Sosnovka's herd leaves through this slot. Everywhere else the house front is fenced
+          // and the yard gate (or the picket gap below) is the way in.
+          const herdGate = road === this.ground.main && stopS === this.ground.marks.sosStop && !nearStop;
+          if (herdGate) this.sosGates.push(at(c, fl));
           if (folk) {
-            // board fences and the broad painted gates beside the house
+            // Painted gates: posts at ±2.42. The run meets the posts and the next yard.
             const gs = c + 5.2, m = this.folk[Math.floor(r() * this.folk.length)];
-            this.fenceAlong(b, s + 1, c - 1.6, fl, r, true, road);
-            this.fenceAlong(b, c + 1.6, gs - 2.65, fl, r, true, road);
+            const post = 2.48;
+            this.fenceAlong(b, s, herdGate ? c - 1.6 : c, fl, r, true, road);
+            this.fenceAlong(b, herdGate ? c + 1.6 : c, gs - post, fl, r, true, road);
             folkGate(b, at(gs, fl), m, cols);
-            this.fenceAlong(b, gs + 2.65, s + plotW - 1, fl, r, true, road);
+            this.fenceAlong(b, gs + post, s + plotW, fl, r, true, road);
           } else if (r() < 0.45) {
-            // solid board fence with tall gates beside the house
+            // The gate includes a wicket on local +x. Its centre shifts in opposite
+            // directions along the street on the two sides of the road.
             const gs = c + 5.2;
-            this.fenceAlong(b, s + 1, c - 1.6, fl, r, true, road);
-            this.fenceAlong(b, c + 1.6, gs - 3.0, fl, r, true, road);
-            const gp = at(gs, fl);
-            yardGate(b, gp, r, cols);
-            this.fenceAlong(b, gs + 3.0, s + plotW - 1, fl, r, true, road);
+            const gateCentre = gs - side * 0.55;
+            const left = gateCentre - 2.45, right = gateCentre + 2.45;
+            this.fenceAlong(b, s, herdGate ? c - 1.6 : left, fl, r, true, road);
+            if (herdGate) this.fenceRun(b, c + 1.6, left, fl, true, road);
+            yardGate(b, at(gs, fl), r, cols);
+            this.fenceAlong(b, right, s + plotW, fl, r, true, road);
           } else {
-            this.fenceAlong(b, s + 1, c - 1.6, fl, r, false, road);
-            this.fenceAlong(b, c + 1.6, s + plotW - 1, fl, r, false, road);
+            // Picket with the house gap left as the entrance. Neighbouring yards meet at the boundary.
+            this.fenceAlong(b, s, c - 1.6, fl, r, false, road);
+            this.fenceAlong(b, c + 1.6, s + plotW, fl, r, false, road);
           }
           if (r() < 0.5) { const bp = at(c + 2.6, side * (half + 5.9)); bench(b, bp); this.benches.push(bp); }
           if (!wellDone && r() < 0.3) { well(b, at(c + plotW / 2, side * (half + 4)), cols); wellDone = true; }
@@ -2551,18 +2598,10 @@ export class World {
           break;
         }
         case 'kolkhoz': {
-          const fp = at(S - 50, 20);
-          fp.y = this.groundMin(fp, 44, 11);
-          farm(b, fp, r, cols);
-          clear(fp, 30);
-          const gp = at(S - 8, 15);
-          garages(b, gp, 3, r, cols);
-          // a silo and a pile of straw
-          const sl = at(S - 20, -13);
-          b.add('concrete', new THREE.CylinderGeometry(2.2, 2.2, 9, 12), T(sl, 0, 4.5, 0), '#b8b4a6');
-          b.add('metalRoof', new THREE.ConeGeometry(2.4, 1.4, 12), T(sl, 0, 9.7, 0), '#8a8a82');
-          cols.push({ x: sl.x, z: sl.z, r: 2.4, hw: 0, hd: 0, rot: 0, box: false });
-          for (let i = 0; i < 3; i++) { const hp = at(S - 90 + i * 16, -24 - i * 3); haystack(b, hp, r, cols); clear(hp, 4); }
+          const origin = at(S, 0, false);
+          g.farmyardContains = farmyardFootprint(origin);
+          buildFarmyard(b, origin, (x, z) => this.surfaceHeightAt(x, z), mulberry32(199804), cols);
+          clear(origin, 55);
           break;
         }
         case 'cemetery': {
@@ -2625,10 +2664,6 @@ export class World {
     const cp: Place = { x: g.churchPos.x, y: g.terrainAt(g.churchPos.x, g.churchPos.y) - 0.3, z: g.churchPos.y, rot: 0.6 };
     church(b, cp, cols);
     this.exclusions.push({ x: cp.x, z: cp.z, r: 30 });
-    const fp = this.place(m.farm, 78);
-    fp.y = this.groundMin(fp, 44, 11);
-    farm(b, fp, r, cols);
-    this.exclusions.push({ x: fp.x, z: fp.z, r: 32 });
     // timber stack by the forest road
     const lp = this.place(m.forest + 280, main(g).zoneAt(m.forest + 280).width / 2 + 4.5, false);
     for (let i = 0; i < 9; i++) {
@@ -2943,7 +2978,13 @@ export class World {
     }
     // the back roads have their own herds
     for (const poi of g.pois) {
-      if (poi.kind === 'kolkhoz') { herd('cow', poi.s, 38, 5, 30, 16, poi.road); herd('horse', poi.s, -45, 2, 20, 18, poi.road); }
+      if (poi.kind === 'kolkhoz') {
+        const origin = this.placeOn(poi.road, poi.s, 0, false);
+        for (const cow of farmCowPlaces(origin, (x, z) => g.terrainAt(x, z))) {
+          this.spawnAnimal('cow', cow.x, cow.z, cow.rot, 2, { penned: true });
+        }
+        herd('horse', poi.s - 65, -58, 2, 14, 10, poi.road);
+      }
       if (poi.kind === 'khutor') { herd('pig', poi.s, 20, 3, 15, 5, poi.road); add('dog', this.placeOn(poi.road, poi.s, 11, false), 8); herd('sheep', poi.s, -30, 4, 20, 8, poi.road); }
       if (poi.kind === 'apiary') add('dog', this.placeOn(poi.road, poi.s, 12, false), 8);
     }

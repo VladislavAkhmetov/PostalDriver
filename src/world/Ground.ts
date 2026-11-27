@@ -312,6 +312,7 @@ export class Ground {
   bedY = 0;
   /** 0..1 how soaked the roads are (rain now or recently); set by the game loop. */
   wet = 0;
+  farmyardContains?: (x: number, z: number) => boolean;
   /** Wheel support from the crossing, ballast and bank, including the road approach. */
   railSupportAt: ((x: number, z: number, terrainY: number, groundY: number, onLane: boolean) => number) | null = null;
   /** 0..1 how much snow lies (winter); set by the game loop. Packed snow and ice on the roads, frozen mud, ice on the water. */
@@ -1025,6 +1026,7 @@ export class Ground {
         }
       }
     }
+    if (surf === 'grass' && this.farmyardContains?.(x, z)) surf = 'gravel';
     let onPad = false;
     for (const pad of this.pads) {
       if (!pad.surface) continue;
