@@ -13,6 +13,7 @@ const source = `
   export {FBXLoader} from 'three/examples/jsm/loaders/FBXLoader.js';
   export * as T from 'three';`;
 const result = await build({ stdin: { contents: source, resolveDir: process.cwd() }, bundle: true, write: false, platform: 'node', format: 'esm', logLevel: 'silent',
+    define: { 'import.meta.env.BASE_URL': JSON.stringify(path.resolve('public') + '/') },
     plugins: [{ name: 'assets', setup(b) {
                 b.onResolve({ filter: /\?(url|raw)$/ }, a => ({ path: path.resolve(a.resolveDir, a.path), namespace: 'asset' }));
                 b.onLoad({ filter: /.*/, namespace: 'asset' }, a => {
