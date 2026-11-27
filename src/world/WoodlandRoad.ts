@@ -91,6 +91,14 @@ export function woodlandEndFade(road: Road, s: number): number {
   return road.id === 'hunters-track' ? smoothstep(9, 72, road.length - s) : 1;
 }
 
+/** The approach into Kainly shares the surrounding grade on both sides of its gravel lane. */
+export function kaiynlyVergeWeight(road: Road, s: number): number {
+  if (road.id !== 'stub' || s > road.length) return 0;
+  const zone = road.zones[road.zones.length - 1];
+  if (zone?.surface !== 'gravel' || zone.tag !== 'fields' || s >= zone.to) return 0;
+  return smoothstep(0, 28, s - zone.from);
+}
+
 /** Ordinary unsealed tracks share the grade of the surrounding ground. */
 export function ruralTrackGroundWeight(road: Road, s: number): number {
   const zone = road.zoneAt(s);

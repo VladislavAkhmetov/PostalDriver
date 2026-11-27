@@ -5,7 +5,7 @@ import { shapeSosnovkaBends } from './WoodlandBends';
 import { forestJoin, STREET_DIVISIONS, streetRuts, UrmanlyStreet } from './UrmanlyStreet';
 import { homeForestBypassAt, homeForestCrossfall, homeForestDryRelief, homeForestProfile, homeForestShoulder, homeForestWetAt } from './HomeForest';
 import { HUNTER_MIRE_PUDDLES, hunterMire, hunterMireBanks, hunterMireRelief, hunterMireSpan } from './HuntersMire';
-import { ruralTrackGroundWeight, woodlandCrossfall, woodlandDrivingWeight, woodlandEndFade, woodlandPuddles, woodlandRelief, woodlandShoulderWidth, woodlandVergeWeight, woodlandWetness } from './WoodlandRoad';
+import { kaiynlyVergeWeight, ruralTrackGroundWeight, woodlandCrossfall, woodlandDrivingWeight, woodlandEndFade, woodlandPuddles, woodlandRelief, woodlandShoulderWidth, woodlandVergeWeight, woodlandWetness } from './WoodlandRoad';
 
 export type Surface = 'asphalt' | 'gravel' | 'dirt' | 'mud' | 'wood' | 'grass' | 'water';
 
@@ -32,6 +32,7 @@ interface HomeForestCell { ix: number; iz: number; relief: Float32Array }
 const FOREST_STRIDE = STREET_DIVISIONS + 1;
 export const RURAL_TRACK_TERRAIN_DIVISIONS = 8;
 const RURAL_STRIDE = RURAL_TRACK_TERRAIN_DIVISIONS + 1;
+const KAIYNLY_TERRAIN_RADIUS = 27;
 
 export interface GroundInfo {
   height: number;
@@ -1314,13 +1315,14 @@ export class Ground {
     return h[i + stride + 1] + (h[i + stride] - h[i + stride + 1]) * (1 - tx) + (h[i + 1] - h[i + stride + 1]) * (1 - tz);
   }
 
-  /** Refine only the cells crossed by a track so the terrain can clear the ruts without a wide trench. */
+  /** Refine track beds and their near ground with the same triangles the renderer uses. */
   private buildRuralTrackTerrain(): void {
     const div = RURAL_TRACK_TERRAIN_DIVISIONS;
     const cells = new Map<number, Set<Road>>();
     for (const road of this.roads) for (const p of road.samples) {
-      if (ruralTrackGroundWeight(road, p.s) <= 0) continue;
-      const r = road.zoneAt(p.s).width / 2 + 4;
+      const kaiynly = kaiynlyVergeWeight(road, p.s) > 0;
+      if (!kaiynly && ruralTrackGroundWeight(road, p.s) <= 0) continue;
+      const r = kaiynly ? KAIYNLY_TERRAIN_RADIUS : road.zoneAt(p.s).width / 2 + 4;
       const ix0 = Math.floor((p.x - r - this.minX) / this.step), ix1 = Math.floor((p.x + r - this.minX) / this.step);
       const iz0 = Math.floor((p.z - r - this.minZ) / this.step), iz1 = Math.floor((p.z + r - this.minZ) / this.step);
       for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
@@ -1333,7 +1335,8 @@ export class Ground {
     for (const [key, roads] of cells) {
       const iz = Math.floor(key / this.nx), ix = key % this.nx;
       const heights = new Float32Array(RURAL_STRIDE ** 2);
-      let carved = false;
+      const hasStub = roads.has(this.stub);
+      let changed = false;
       for (let j = 0; j <= div; j++) for (let i = 0; i <= div; i++) {
         const x = this.minX + (ix + i / div) * this.step, z = this.minZ + (iz + j / div) * this.step;
         let y = this.gridHeight(x, z, false);
@@ -1353,11 +1356,68 @@ export class Ground {
             y = Math.min(y, ground - cut);
           }
         }
+        if (hasStub) y = this.kaiynlyTerrainVertex(x, z, y);
         heights[j * RURAL_STRIDE + i] = y;
-        carved ||= y < ground;
+        changed ||= y !== ground;
       }
-      if (carved) this.ruralTrackTerrainCells.set(key, heights);
+      if (changed) this.ruralTrackTerrainCells.set(key, heights);
     }
+  }
+
+  private kaiynlyTerrainVertex(x: number, z: number, ground: number): number {
+    const road = this.stub;
+    const hit = this.index.nearest(x, z, KAIYNLY_TERRAIN_RADIUS, (p) => p.road === road);
+    if (!hit) return ground;
+    const p = hit.item;
+    const s = p.s + (x - p.x) * p.tx + (z - p.z) * p.tz;
+    const station = Math.min(s, road.length);
+    const pastEnd = Math.max(0, s - road.length);
+    const weight = kaiynlyVergeWeight(road, station) * (1 - smoothstep(1, 8, pastEnd));
+    if (weight === 0) return ground;
+
+    const f = road.frame(station);
+    const lat = (x - f.x) * f.rx + (z - f.z) * f.rz;
+    const a = Math.abs(lat), side = lat < 0 ? -1 : 1;
+    const blend = weight * (1 - smoothstep(17, 25, a));
+    if (blend === 0) return ground;
+    const zone = road.zoneAt(station), half = zone.width / 2;
+    const d = Math.max(0, a - half);
+    const natural = this.base(x, z);
+    if (d >= 10) return lerp(ground, natural, blend);
+
+    let top = f.y + road.detail(s, clamp(lat, -half, half), zone) - 0.015;
+    if (d > 0) {
+      const edgeLat = side * half, probe = edgeLat + side * 5;
+      const slope = (this.base(f.x + f.rx * probe, f.z + f.rz * probe)
+        - this.base(f.x + f.rx * edgeLat, f.z + f.rz * edgeLat)) / 5;
+      const width = 5.6 + 3.1 * smoothstep(0.015, 0.08, Math.abs(slope))
+        + 1.4 * (noise2(station * 0.025, side * 3.7, 529) - 0.5);
+      top = lerp(top + clamp(slope, -0.08, 0.065) * d, natural, smoothstep(0, width, d));
+    }
+    // Leave space for the independent gravel strip, including the wheel cuts and the
+    // triangles which straddle its edge. Close that space where the road runs out.
+    const bed = lerp(0.32, 0.14, smoothstep(0.3, half, a)) * (1 - smoothstep(0, 1.85, d));
+    const clearance = lerp(bed, Math.min(bed, 0.037), smoothstep(-6, 0, s - road.length))
+      * (1 - smoothstep(0, 1, pastEnd));
+    return lerp(ground, top - clearance, blend);
+  }
+
+  private kaiynlyShoulderHeight(s: number, lat: number, cy: number, ground: number, zone: Zone, weight: number): number {
+    const road = this.stub, side = lat < 0 ? -1 : 1;
+    const half = zone.width / 2, a = Math.abs(lat), d = a - half;
+    const edge = cy + road.detail(s, side * half, zone) - 0.015;
+    const graded = Math.max(ground, lerp(edge, ground, smoothstep(0, 1.85, d)));
+    if (weight === 1) return graded;
+    const legacy = lerp(edge, ground, smoothstep(0, 2.6, d));
+    const entry = smoothstep(0, 8, s - zone.from);
+    if (entry === 1) return lerp(legacy, graded, weight);
+    // Continue the incoming dirt shoulder as the two lane widths meet.
+    const incoming = road.zoneAt(zone.from - 1), incomingHalf = incoming.width / 2;
+    const incomingEdge = cy + road.detail(s, side * incomingHalf, incoming);
+    const incomingVerge = lerp(incomingEdge, ground, smoothstep(0, 2.6, a - incomingHalf));
+    const incomingAtEdge = lerp(incomingEdge, ground, smoothstep(0, 2.6, half - incomingHalf));
+    const apron = incomingVerge + (edge - incomingAtEdge) * (1 - smoothstep(0, 0.9, d));
+    return lerp(lerp(apron, legacy, entry), graded, weight);
   }
 
   /** Ground and the woodland road strip meet at this shared cross-section. */
@@ -1547,6 +1607,11 @@ export class Ground {
           const cut = road.puddleCut(hit.s, hit.lat);
           out.puddle = cut < -0.01;
           out.water = Math.max(0, -cut * 0.75 - 0.03);
+        } else if (road === this.stub && zone.surface === 'gravel' && zone.tag === 'fields') {
+          const weight = kaiynlyVergeWeight(road, Math.min(hit.s, road.length));
+          const shoulder = this.kaiynlyShoulderHeight(hit.s, hit.lat, cy, groundY, zone, weight);
+          out.height = lerp(shoulder, groundY, smoothstep(0, 1, hit.s - road.length));
+          if (!out.onRoad && a <= half + 2.6) surf = 'grass';
         } else if (woodland && a <= half + woodlandShoulderWidth(road, hit.s, side)) {
           out.height = end === 0 ? groundY : this.woodlandRoadHeight(road, hit.s, hit.lat, zone);
           if (!out.onRoad) surf = 'grass';
