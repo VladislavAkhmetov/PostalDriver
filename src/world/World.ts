@@ -6,7 +6,13 @@ import {
   BLUE, blueSign, directionSign, FOLK_SCHEMES, folkGableTex, folkGateTex, folkWindowGlow, folkWindowTex, gasServiceSign, kmPost, paint, prioritySign, settlementSign, Textures, warningSign, woodDirectionSign, yieldSign,
 } from '../core/textures';
 import { Ground, Poi, Road, Surface } from './Ground';
-import { type ApproachKind, forestJoin, STREET_DIVISIONS } from './UrmanlyStreet';
+import { homeForestWetAt } from './HomeForest';
+import { hunterMire, hunterMireBanks, hunterMireSpan } from './HuntersMire';
+import { shadeForestPuddles, shadeHuntersMire, shadeUrmanlyTerrain } from './ForestRoadMaterial';
+import { addRuralTerrain } from './RuralTerrain';
+import { shadeWoodlandCarriage, shadeWoodlandVerge } from './WoodlandMaterial';
+import { kaiynlyVergeWeight, ruralTrackGroundWeight, woodlandEndFade, woodlandLine, woodlandRoadWeight, woodlandShoulderWidth, woodlandVergeWeight, woodlandWetness } from './WoodlandRoad';
+import { type ApproachKind, STREET_DIVISIONS } from './UrmanlyStreet';
 import {
   boardFence, busStop, church, Collider, fence, garages, yardEntrance, yardGate, haystack, izba, khrushchyovka, Place,
   pole, postOffice, shed, shop, signPost, streetLamp, waterTower, well, woodpile, bench, T, boxCollider,
@@ -174,6 +180,7 @@ export class World {
   private litMats: { m: THREE.MeshLambertMaterial; k: number }[] = [];
   private puddleMat: THREE.MeshBasicMaterial;
   private puddles!: THREE.Mesh;
+  private readonly puddleRise = { value: 0 };
   private waterMat: THREE.MeshLambertMaterial;
   private waterTex: THREE.Texture;
   /** Tree instances by kind and ground cell (one instanced mesh each, so far cells are culled). */
@@ -231,6 +238,7 @@ export class World {
     this.makeMaterials();
     // translucent: the dark mud floor shows through a dull sky reflection
     this.puddleMat = new THREE.MeshBasicMaterial({ color: 0x8a949a, side: THREE.DoubleSide, transparent: true, opacity: 0.62, depthWrite: false });
+    shadeForestPuddles(this.puddleMat, this.puddleRise);
     this.waterTex = T.water.clone();
     this.waterTex.needsUpdate = true;
     this.waterTex.repeat.set(2, 1);
@@ -289,6 +297,12 @@ export class World {
     this.buildPoles(b, r);
     this.buildSigns(b);
     this.buildVegetation(r);
+    // Saplings on the inside of the forest bend screen its exit from the driver's seat.
+    const saplings = mulberry32(458);
+    for (const [station, lateral, height] of [[270, 7, 6], [277, 6.1, 5], [282, 6.5, 8], [288, 6, 4], [297, 7.5, 6], [305, 7, 7], [314, 8, 5], [321, 8.5, 4]]) {
+      const f = ground.homeRoad.frame(station);
+      this.addTree(height < 6 ? 'bush' : 'birch', f.x + lateral * f.rx, f.z + lateral * f.rz, height, saplings);
+    }
     this.buildFauna(r);
     this.group.add(b.build(this.mats, 'static'));
 
@@ -344,7 +358,7 @@ export class World {
       lamp: lit(T.plaster, null, 2.2),
       asphalt: wet(L(T.asphalt)), gravel: wet(L(T.gravel)), dirt: wet(L(T.dirt)), fieldDirt: wet(L(T.fieldDirt)), mud: wet(L(T.mud)), wood: wet(L(T.planks)),
       shoulder: wet(L(T.grass)), terrain: wet(L(T.grass)),
-      urmanlyTerrain: wet(L(T.grass)),
+      urmanlyTerrain: wet(L(T.grass)), huntersDirt: wet(L(T.dirt)), huntersMud: wet(L(T.mud)),
     };
     const glow = folkWindowGlow();
     this.folk = FOLK_SCHEMES.map((sc, i) => {
@@ -363,7 +377,7 @@ export class World {
       this.mats[carvedWindowKey(style, true)] = lit(map, carvedGlow, 1.2, carvedCutout);
     }
     // winter: whatever faces the sky can take the snow; the roads take it packed and grey
-    const roads = new Set(['asphalt', 'gravel', 'dirt', 'fieldDirt', 'mud', 'wood']);
+    const roads = new Set(['asphalt', 'gravel', 'dirt', 'fieldDirt', 'huntersDirt', 'huntersMud', 'mud', 'wood']);
     for (const [k, m] of Object.entries(this.mats)) snowy(m, roads.has(k) ? 'road' : 'ground');
     const fb = this.ground.fieldBelt;
     if (fb) {
@@ -483,34 +497,18 @@ export class World {
       patchField(this.mats.terrain as THREE.MeshLambertMaterial);
       patchField(this.mats.shoulder as THREE.MeshLambertMaterial);
     }
-    const street = this.mats.urmanlyTerrain;
-    const snow = street.onBeforeCompile;
-    street.onBeforeCompile = (shader, renderer) => {
-      snow.call(street, shader, renderer);
-      shader.uniforms.urmanlySoil = { value: T.urmanlySoil };
-      shader.vertexShader = shader.vertexShader
-        .replace('#include <common>', `#include <common>
-          attribute vec2 streetWear;
-          varying vec2 vStreetWear;
-          varying vec2 vStreetUv;`)
-        .replace('#include <uv_vertex>', `#include <uv_vertex>
-          vStreetWear = streetWear;
-          vStreetUv = position.xz / 4.6;`);
-      shader.fragmentShader = shader.fragmentShader
-        .replace('#include <common>', `#include <common>
-          uniform sampler2D urmanlySoil;
-          varying vec2 vStreetWear;
-          varying vec2 vStreetUv;`)
-        .replace('#include <color_fragment>', `#include <color_fragment>
-          vec3 soil = texture2D(urmanlySoil, vStreetUv).rgb;
-          float wear = vStreetWear.x;
-          float grain = clamp((soil.r - 0.46) * 3.4, -0.33, 0.33);
-          float bare = smoothstep(0.12, 0.90, wear + grain * (4.0 * wear * (1.0 - wear)));
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuse * soil * vStreetWear.y, bare);`)
-        .replace('float k = clamp(uSnow * smoothstep', 'float k = clamp(uSnow * (1.0 - 0.23 * bare) * smoothstep')
-        .replace('vec3 sc = uSnowColor *', 'vec3 sc = mix(uSnowColor, uSnowColor * 0.86, bare) *');
-    };
-    street.customProgramCacheKey = () => 'urmanly-soil-and-snow';
+    shadeUrmanlyTerrain(this.mats.urmanlyTerrain as THREE.MeshLambertMaterial, T, this.ground.homeMarks.village);
+    shadeHuntersMire(this.mats.huntersDirt as THREE.MeshLambertMaterial);
+    shadeHuntersMire(this.mats.huntersMud as THREE.MeshLambertMaterial);
+    this.woodlandGrass.value = T.grass;
+    shadeWoodlandCarriage(this.mats.dirt as THREE.MeshLambertMaterial, T, this.woodlandGrass);
+    shadeWoodlandCarriage(this.mats.mud as THREE.MeshLambertMaterial, T, this.woodlandGrass);
+    shadeWoodlandCarriage(this.mats.fieldDirt as THREE.MeshLambertMaterial, T, this.woodlandGrass);
+    const shoulder = this.mats.shoulder as THREE.MeshLambertMaterial;
+    shoulder.polygonOffset = true;
+    shoulder.polygonOffsetFactor = -1;
+    shoulder.polygonOffsetUnits = -1;
+    shadeWoodlandVerge(shoulder, T, this.woodlandGrass);
   }
 
   private signMat(tex: THREE.Texture): string {
@@ -532,47 +530,96 @@ export class World {
   }
 
   private buildRoads(): void {
-    const tile: Record<Surface | 'fieldDirt', number> = { asphalt: 8, gravel: 4, dirt: 4, fieldDirt: 24, mud: 4, wood: 2, grass: 4, water: 4 };
-    // one fixed column layout for the whole road (no T-junction cracks between zones),
-    // fine enough to carve readable wheel ruts
-    const LAT = Array.from({ length: 21 }, (_, i) => -1 + i * 0.1);
-    const buf: Record<string, { p: number[]; u: number[]; c: number[]; fz?: number[] }> = {};
+    const tile: Record<Surface | 'fieldDirt' | 'huntersDirt' | 'huntersMud', number> = {
+      asphalt: 8, gravel: 4, dirt: 4, fieldDirt: 24, huntersDirt: 4, huntersMud: 4, mud: 4, wood: 2, grass: 4, water: 4,
+    };
+    // A fixed column layout across surface boundaries keeps the strip watertight.
+    const latCols = Array.from({ length: 21 }, (_, i) => -1 + i * 0.1);
+    const buf: Record<string, { p: number[]; u: number[]; c: number[]; fz?: number[]; hunter?: number[]; wood?: number[]; meta?: number[]; tint?: number[]; rural?: number[] }> = {};
     const get = (k: string) => (buf[k] ??= { p: [], u: [], c: [] });
     const g = this.ground;
+    // Three long puddles in the seeded floodplain, starting with the one ahead of the test spawn.
+    const bypassPuddles = [26, 142, 254].flatMap(offset =>
+      g.main.puddles.filter(p => Math.abs(p.s - g.marks.mud - offset) < 2));
+    const tint = new THREE.Color();
+    const junctions = g.sideRoads.flatMap(road => [road.samples[0], road.samples[road.samples.length - 1]])
+      .map(point => ({ point, s: g.main.nearestS(point.x, point.z) }))
+      .filter(({ point, s }) => {
+        const f = g.main.frame(s);
+        return Math.hypot(f.x - point.x, f.z - point.z) < 10;
+      }).map(({ s }) => s);
     for (const road of g.roads) {
       const isFieldLink = road === g.fieldRoad;
       const home = road === g.homeRoad;
-      const end = home ? g.homeMarks.village : road.length;
+      const hunters = road.id === 'hunters-track';
+      const salt = this.roadSalt(road.id);
+      const mergesWithRuts = (s: number) =>
+        (road.id === 'apiary' && s < 23) || (road.id === 'mud-bypass' && road.length - s < 23);
+      // Only the paved and gravel entrance remains a strip. The forest lane is part of the terrain.
+      const end = home ? 45 : road.length;
       // rows every 2 m, every metre where the relief is rough enough to need it
       const ss: number[] = [];
       for (let s = 0; s < end; ) {
         ss.push(s);
         const surf = road.zoneAt(s).surface;
         const f = road.frame(s);
-        s += this.rail.dist(f.x, f.z) < 10 ? 0.5 : surf === 'dirt' || surf === 'mud' ? 1 : 2;
+        const spacing = mergesWithRuts(s) ? 0.25 : this.rail.dist(f.x, f.z) < 10 ? 0.5 : surf === 'dirt' || surf === 'mud' ? 1 : 2;
+        if (hunters && s >= 169 && s < 233) ss.push(s + spacing / 3, s + 2 * spacing / 3);
+        s += spacing;
       }
       ss.push(end);
       const rows = ss.map((s) => {
         const p = road.frame(s);
-        const zone = road.zoneAt(home ? Math.min(s, end - 0.001) : s);
+        const zone = road.zoneAt(home ? Math.min(s, 44.999) : s);
         const half = zone.width / 2;
         const rx = p.rx, rz = p.rz;
-        const join = home ? forestJoin(s, end) : 0;
         const tuck = isFieldLink ? 1 - smoothstep(1.6, 3.8, s) * smoothstep(1.6, 3.8, end - s) : 0;
         const off = road !== g.main ? -0.015 - 0.008 * tuck : 0;
         const offroad = zone.surface === 'dirt' || zone.surface === 'mud';
-        const isFieldDirt = isFieldLink && zone.surface === 'dirt' && zone.tag === 'fields';
-        const pts = LAT.map((u) => {
-          const lat = u * half;
-          const x = p.x + rx * lat, z = p.z + rz * lat;
-          let y = this.rail.crossingRoadHeight(x, z, p.y + road.detail(s, lat, zone) + 0.03 + off);
-          if (join > 0) y = lerp(y, g.terrainAt(x, z) - 0.065, join);
-          return [x, y, z];
+        const isFieldDirt = isFieldLink && offroad && zone.tag === 'fields';
+        const lift = 0.03 * (1 - (hunters ? hunterMireSpan(s) : 0))
+          - (home ? 0.026 * smoothstep(42, end, s) : 0);
+        const woodW = woodlandRoadWeight(road, s);
+        const rural = ruralTrackGroundWeight(road, s);
+        const weight = Math.max(woodW, rural);
+        const ruralOnly = clamp(rural * (1 - woodW), 0, 1);
+        const gravelVerge = kaiynlyVergeWeight(road, s);
+        const bypass = road === g.main && zone.tag === 'mud'
+          ? bypassPuddles.find(p => Math.abs(s - p.s) < p.r * (p.len ?? 1) + 7.5)
+          : undefined;
+        const poolDistance = bypass ? Math.abs(s - bypass.s) - bypass.r * (bypass.len ?? 1) : 0;
+        const bypassWear = bypass ? 1 - smoothstep(0.15, 7.5, poolDistance) : 0;
+        const bypassOffset = bypass ? -Math.sign(bypass.lat) * 1.45 * (1 - smoothstep(-0.6, 7.5, poolDistance)) : 0;
+        const fade = woodlandEndFade(road, s);
+        const line = woodlandLine(road, s);
+        const verge = this.vergeOn(road, s, zone);
+        const mireKeep = hunters && weight < 0.35 && s > 168 && s < 234;
+        const profile = !mireKeep && zone.surface !== 'wood'
+          && (weight > 0.02 || woodlandVergeWeight(road, s) > 0.02 || (hunters && fade < 0.999));
+        const junction = offroad && road !== g.homeRoad && (road === g.main
+          ? junctions.some(station => Math.abs(station - s) < 21)
+          : s < 21 || end - s < 21);
+        const lats = latCols.map((u) => u * half);
+        const pts = lats.map((lat) => {
+          let x = p.x + rx * lat, z = p.z + rz * lat;
+          if (hunters && fade < 0.85) {
+            const along = (noise2(s * 0.16, lat * 0.37, 88) - 0.5) * 5.2 + (noise2(s * 0.05, Math.sign(lat) || 1, 91) - 0.5) * 2.4;
+            const jag = (1 - fade) * along * smoothstep(0.2, 1.2, Math.abs(lat));
+            x += p.tx * jag;
+            z += p.tz * jag;
+          }
+          const yBase = profile
+            ? g.woodlandRoadHeight(road, s, lat, zone) + 0.012 * fade
+            : p.y + road.detail(s, lat, zone) + lift + off;
+          const trackY = hunters && fade < 0.85 ? Math.max(yBase, g.terrainAt(x, z) + 0.007) : yBase;
+          const top = junction ? g.height(x, z) + (road === g.main ? 0.018 : 0.008) : trackY;
+          return [x, this.rail.crossingRoadHeight(x, z, top), z];
         });
-        // darker, wetter wheel ruts (fieldDirt keeps dry pale tracks with local dark patches)
+        // Darker wheel ruts on the original strips, with separate coloration for cultivated ground.
         const shade = 0.9 + noise2(s * 0.04, 1, 12) * 0.16;
-        const cols: [number, number, number][] = LAT.map((u, j) => {
-          const a = Math.abs(u * half);
+        const cols: [number, number, number][] = latCols.map((u, j) => {
+          const lat = lats[j];
+          const a = Math.abs(lat);
           if (isFieldDirt) {
             const wx = pts[j][0], wz = pts[j][2];
             const patch = fbm(wx * 0.032, wz * 0.032, 3, 501);
@@ -583,62 +630,175 @@ export class World {
             const warm = (noise2(wx * 0.022, wz * 0.022, 503) - 0.5) * 0.06;
             return [clamp(base * (1 + warm), 0.6, 1.1), base, clamp(base * (1 - warm * 0.8), 0.6, 1.1)];
           }
-          const rut = offroad ? Math.exp(-(((a - 0.72) / 0.26) ** 2)) * 0.28 : zone.surface === 'gravel' ? Math.exp(-(((a - 0.72) / 0.3) ** 2)) * 0.1 : 0;
-          const v = shade * (1 - rut);
-          return [v, v, v];
+          const baseRut = offroad ? Math.exp(-(((a - 0.72) / 0.26) ** 2)) * 0.28 : zone.surface === 'gravel' ? Math.exp(-(((a - 0.72) / 0.3) ** 2)) * 0.1 : 0;
+          const pv = shade * (1 - baseRut);
+          return [pv, pv, pv];
         });
-        const outerOff = [-1, 1].map((side) => (isFieldLink && zone.tag === 'fields'
-          ? 2.6 + (noise2(s * 0.065, side + 4, 507) - 0.5) * 1.3
-          : 2.6));
-        const outer = [-1, 1].map((side, si) => {
-          const lat = side * (half + outerOff[si]);
-          const x = p.x + rx * lat, z = p.z + rz * lat;
-          return [x, g.terrainAt(x, z) - 0.04 - 0.025 * join, z];
-        });
-        return { pts, cols, outer, outerLat: outerOff.map((o) => half + o) as [number, number], half, s };
+        const mire = hunters && s > 170 && s < 232 ? lats.map((lat) => hunterMire(s, lat)) : undefined;
+        return { pts, cols, lats, mire, half, s, weight, ruralOnly, gravelVerge, bypassWear, bypassOffset, fade, line, verge, profile, isFieldDirt, frame: p, zone, junction };
       });
       for (let i = 0; i < rows.length - 1; i++) {
         const A = rows[i], B = rows[i + 1];
+        if (A.fade === 0 && B.fade === 0) continue;
         const midS = (A.s + B.s) / 2;
         const zone = road.zoneAt(midS);
         const surf = road.surfaceAt(midS, zone);
-        const matKey = isFieldLink && surf === 'dirt' && zone.tag === 'fields' ? 'fieldDirt' : surf;
+        const mire = hunters && A.s < 232 && B.s > 170 && woodlandRoadWeight(road, midS) < 0.35;
+        const matKey = mire
+          ? (surf === 'mud' ? 'huntersMud' : 'huntersDirt')
+          : isFieldLink && surf === 'dirt' && zone.tag === 'fields' ? 'fieldDirt' : surf;
         const tl = tile[matKey];
-        // split by area so the stretches behind the van and past the fog are culled
-        const mid = A.pts[LAT.length >> 1];
+        const merge = mergesWithRuts(midS);
+        // The through lane owns its ruts where a side track fans into it.
+        const coveredByMain = (a: number[], b: number[]) => {
+          const hit = g.nearestRoad((a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5, 8, g.main);
+          return hit && Math.abs(hit.lat) < g.main.zoneAt(hit.s).width / 2 - 0.25;
+        };
+        const woodMat = matKey === 'dirt' || matKey === 'mud' || matKey === 'fieldDirt';
+        // Split by area so the stretches behind the van and past the fog are culled.
+        const mid = A.pts[latCols.length >> 1];
         const cell = cellKey(mid[0], mid[2], CELL);
         const dst = get(`${matKey}@${cell}`);
-        for (let j = 0; j < LAT.length - 1; j++) {
-          const a = A.pts[j], bb = A.pts[j + 1], c = B.pts[j + 1], d = B.pts[j];
-          const u0 = (LAT[j] + 1) / 2, u1 = (LAT[j + 1] + 1) / 2;
-          dst.p.push(...a, ...bb, ...d, ...bb, ...c, ...d);
-          dst.u.push(u0, A.s / tl, u1, A.s / tl, u0, B.s / tl, u1, A.s / tl, u1, B.s / tl, u0, B.s / tl);
-          for (const v of [A.cols[j], A.cols[j + 1], B.cols[j], A.cols[j + 1], B.cols[j + 1], B.cols[j]]) dst.c.push(v[0], v[1], v[2]);
+        if (mire) dst.hunter ??= [];
+        if (woodMat) { dst.wood ??= []; dst.meta ??= []; dst.tint ??= []; dst.rural ??= []; }
+        const tinted = woodMat && (A.weight > 0.02 || B.weight > 0.02 || (hunters && (A.fade < 0.999 || B.fade < 0.999)));
+        for (let j = 0; j < latCols.length - 1; j++) {
+          if (merge && coveredByMain(A.pts[j], B.pts[j + 1])) continue;
+          for (const [row, col] of [[A, j], [A, j + 1], [B, j], [A, j + 1], [B, j + 1], [B, j]] as const) {
+            dst.p.push(...row.pts[col]);
+            dst.u.push((latCols[col] + 1) * 0.5, row.s / tl);
+            dst.c.push(...row.cols[col]);
+            if (dst.hunter) dst.hunter.push(row.s, row.lats[col], row.mire?.[col] ?? 0);
+            if (!woodMat) continue;
+            const lat = row.lats[col];
+            const earthMix = row.weight > 0.02 || (hunters && row.fade < 0.999)
+              ? clamp(Math.max(row.weight, hunters ? 1 - row.fade : 0), 0, 1) : 0;
+            const beyond = Math.max(0, Math.abs(lat) - row.half);
+            const physical = woodlandShoulderWidth(road, row.s, lat < 0 ? -1 : 1);
+            let edge = beyond > 0
+              ? clamp(beyond / Math.max(physical * 0.72, 0.8), 0, 1)
+              : clamp((Math.abs(lat - row.line) - 0.95) / Math.max(row.half - 0.95, 0.4), 0, 0.55);
+            if (hunters && row.fade < 1) {
+              const wheelWear = 1 - smoothstep(0.13, 0.40, Math.abs(Math.abs(lat - row.line) - 0.74));
+              const fadeLimit = lerp(0.67, lat < row.line ? 0.12 : 0.28, wheelWear);
+              edge = lerp(1, edge, smoothstep(0.005, fadeLimit, row.fade));
+            }
+            const furrow = Math.exp(-(((Math.abs(lat) - 0.72) / 0.32) ** 2));
+            const mudWet = row.zone.surface === 'mud' ? 0.64 : 0.24;
+            const wet = Math.max(woodlandWetness(road, row.s, lat), furrow * mudWet * row.ruralOnly);
+            dst.wood!.push(lat - row.line, wet, edge, row.s);
+            dst.meta!.push(earthMix, salt, row.ruralOnly);
+            dst.rural!.push(Math.abs(lat) - row.half, row.bypassOffset, row.bypassWear);
+            if (tinted) {
+              const pt = row.pts[col];
+              this.terrainColorAt(pt[0], pt[2], g.terrainAt(pt[0], pt[2]), tint);
+              dst.tint!.push(tint.r, tint.g, tint.b);
+            } else dst.tint!.push(1, 1, 1);
+          }
         }
         if (zone.surface === 'wood') continue;
         if (isFieldLink && (A.s < 3.5 || B.s > end - 3.5)) continue;
         const sh = get(`shoulder@${cell}`);
-        sh.fz ??= [];
-        const strips: [number[], number[], number[], number[], number, number][] = [
-          [A.outer[0], A.pts[0], B.pts[0], B.outer[0], A.outerLat[0], B.outerLat[0]],
-          [A.pts[LAT.length - 1], A.outer[1], B.outer[1], B.pts[LAT.length - 1], A.outerLat[1], B.outerLat[1]],
-        ];
-        strips.forEach(([a, bb, c, d, oA, oB], si) => {
-          sh.p.push(...a, ...bb, ...d, ...bb, ...c, ...d);
-          sh.u.push(0, A.s / 4, 0.6, A.s / 4, 0, B.s / 4, 0.6, A.s / 4, 0.6, B.s / 4, 0, B.s / 4);
-          if (isFieldLink && zone.tag === 'fields') {
-            const k = 0.94 + (noise2(midS * 0.035, si + 2, 505) - 0.5) * 0.12;
-            for (let k2 = 0; k2 < 6; k2++) sh.c.push(0.74 * k, 0.72 * k, 0.52 * k);
+        sh.fz ??= []; sh.wood ??= []; sh.meta ??= []; sh.tint ??= []; sh.rural ??= [];
+        const kaiSpan = Math.max(A.gravelVerge, B.gravelVerge);
+        const shoulderSteps = merge ? 16 : kaiSpan > 0 ? 8 : 4;
+        const shoulder = (row: typeof A, side: -1 | 1) => {
+          const edgePt = side < 0 ? row.pts[0] : row.pts[row.pts.length - 1];
+          const legacyWidth = row.isFieldDirt ? 2.6 + (noise2(row.s * 0.065, side + 4, 507) - 0.5) * 1.3 : 2.6;
+          const physical = woodlandShoulderWidth(road, row.s, side);
+          const kai = row.gravelVerge;
+          const vergeMix = Math.max(woodlandVergeWeight(road, row.s), row.weight);
+          const ragged = (0.15 + Math.max(0, noise2(row.s * 0.087, side * 3.1, 510)) * 2.3
+            + (noise2(row.s * 0.19, side * 8.2, 524) - 0.45) * 1.4) * (row.verge ? vergeMix : 0);
+          // Cover at least the physical grade. Extra width differs by side and wanders along the street.
+          const swell = smoothstep(0.34, 0.88, noise2(row.s * 0.046, side * 4.2, 640)) * (side < 0 ? 1.85 : 1.05)
+            + Math.max(0, noise2(row.s * 0.128, side * 9.1, 658) - 0.42) * (side < 0 ? 1.15 : 1.7);
+          const kaiWidth = physical + swell;
+          const width = row.verge ? Math.max(0.3, (physical + ragged) * row.fade)
+            : kai > 0 ? lerp(legacyWidth, kaiWidth, kai) : legacyWidth;
+          const samples: { pt: number[]; lat: number }[] = [{ pt: edgePt, lat: side * row.half }];
+          const ox = row.frame.x + row.frame.rx * side * (row.half + width);
+          const oz = row.frame.z + row.frame.rz * side * (row.half + width);
+          const outerY = g.terrainAt(ox, oz) - 0.04;
+          for (let k = 1; k <= shoulderSteps; k++) {
+            const t = k / shoulderSteps;
+            const lat = side * (row.half + width * t);
+            let x = row.frame.x + row.frame.rx * lat, z = row.frame.z + row.frame.rz * lat, y: number;
+            if (!row.verge) {
+              x = lerp(edgePt[0], ox, t);
+              z = lerp(edgePt[2], oz, t);
+              // Kainly: the kerb vertex stays the carriage edge; the bank follows the physical grade.
+              y = kai > 0
+                ? (k === shoulderSteps ? g.terrainAt(x, z) : g.height(x, z))
+                : lerp(edgePt[1], outerY, t);
+            } else {
+              if (hunters && row.fade < 0.85) {
+                const jag = (1 - row.fade) * ((noise2(row.s * 0.2, side * 5, 80) - 0.5) * 6 + (noise2(lat * 0.4, row.s * 0.05, 90) - 0.5) * 2);
+                x += row.frame.tx * jag;
+                z += row.frame.tz * jag;
+              }
+              y = this.rail.crossingRoadHeight(x, z, g.woodlandRoadHeight(road, row.s, lat, row.zone) + 0.012 * (1 - t) * row.fade + 0.005);
+            }
+            if (row.junction) y = g.height(x, z) + (road === g.main ? 0.008 : 0.003);
+            samples.push({ pt: [x, y, z], lat });
+          }
+          return samples;
+        };
+        const pushSh = (sample: { pt: number[]; lat: number }, row: typeof A, u: number) => {
+          const { pt, lat } = sample;
+          const kai = row.gravelVerge;
+          sh.p.push(pt[0], pt[1], pt[2]);
+          if (row.verge || kai > 0) sh.u.push(pt[0] / 6, pt[2] / 6);
+          else sh.u.push(u, row.s / 4);
+          if (row.verge) {
+            this.terrainColorAt(pt[0], pt[2], g.terrainAt(pt[0], pt[2]), tint);
+            sh.c.push(tint.r, tint.g, tint.b);
+            sh.tint!.push(tint.r, tint.g, tint.b);
+          } else if (kai > 0) {
+            this.terrainColorAt(pt[0], pt[2], g.terrainAt(pt[0], pt[2]), tint);
+            sh.c.push(lerp(0.78, tint.r, kai), lerp(0.72, tint.g, kai), lerp(0.5, tint.b, kai));
+            sh.tint!.push(1, 1, 1);
+          } else if (isFieldLink && zone.tag === 'fields') {
+            const k = 0.94 + (noise2(midS * 0.035, Math.sign(lat) + 2, 505) - 0.5) * 0.12;
+            sh.c.push(0.74 * k, 0.72 * k, 0.52 * k);
+            sh.tint!.push(1, 1, 1);
+          } else if (hunters) {
+            const bank = hunterMireBanks(midS);
+            const soil = 0.84 + 0.26 * noise2(pt[0] * 0.25, pt[2] * 0.25, 714);
+            sh.c.push(lerp(0.78, 0.17 * soil, bank), lerp(0.72, 0.14 * soil, bank), lerp(0.5, 0.07 * soil, bank));
+            sh.tint!.push(1, 1, 1);
           } else {
-            for (let k2 = 0; k2 < 6; k2++) sh.c.push(0.78, 0.72, 0.5);
+            sh.c.push(0.78, 0.72, 0.5);
+            sh.tint!.push(1, 1, 1);
           }
-          const verts: [number[], number][] = si === 0
-            ? [[a, oA], [bb, A.half], [d, oB], [bb, A.half], [c, B.half], [d, oB]]
-            : [[a, A.half], [bb, oA], [d, B.half], [bb, oA], [c, oB], [d, B.half]];
-          for (const [pt, latD] of verts) {
-            sh.fz!.push(isFieldLink ? this.fieldMaskAt(pt[0], pt[2]) : 0, latD);
+          sh.fz!.push(isFieldLink ? this.fieldMaskAt(pt[0], pt[2]) : 0, Math.abs(lat));
+          const beyond = Math.max(0, Math.abs(lat) - row.half);
+          const physical = Math.max(0.8, woodlandShoulderWidth(road, row.s, lat < 0 ? -1 : 1));
+          let edge = row.verge ? clamp(beyond / (physical * 0.85), 0, 1) : 0;
+          if (hunters && row.verge) edge = Math.min(1, edge + (1 - row.fade) * smoothstep(0.3, 1.5, Math.abs(lat)));
+          const shade = kai > 0 ? row.cols[lat < 0 ? 0 : row.cols.length - 1][0] : 0;
+          sh.wood!.push(lat - row.line, row.verge ? woodlandWetness(road, row.s, lat) : 0, edge, row.s);
+          // Negative salt selects the continuous earth-to-turf edge on unsealed lanes.
+          const unsealed = row.zone.surface === 'dirt' || row.zone.surface === 'mud';
+          sh.meta!.push(row.verge ? row.fade : 0, unsealed ? -salt : salt, row.ruralOnly);
+          sh.rural!.push(Math.abs(lat) - row.half, kai > 0 ? shade : row.bypassOffset, kai > 0 ? -kai : row.bypassWear);
+        };
+        for (const side of [-1, 1] as const) {
+          const SA = shoulder(A, side), SB = shoulder(B, side);
+          for (let k = 0; k < shoulderSteps; k++) {
+            if (merge && coveredByMain(SA[k].pt, SB[k + 1].pt)) continue;
+            const first = side < 0 ? k + 1 : k;
+            const second = side < 0 ? k : k + 1;
+            const firstU = 0.6 * (1 - first / shoulderSteps);
+            const secondU = 0.6 * (1 - second / shoulderSteps);
+            pushSh(SA[first], A, firstU);
+            pushSh(SA[second], A, secondU);
+            pushSh(SB[first], B, firstU);
+            pushSh(SA[second], A, secondU);
+            pushSh(SB[second], B, secondU);
+            pushSh(SB[first], B, firstU);
           }
-        });
+        }
       }
     }
     for (const [k, v] of Object.entries(buf)) {
@@ -649,11 +809,29 @@ export class World {
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(v.u, 2));
       geo.setAttribute('color', new THREE.Float32BufferAttribute(v.c, 3));
       if (v.fz) geo.setAttribute('fieldZone', new THREE.Float32BufferAttribute(v.fz, 2));
+      if (v.hunter) geo.setAttribute('hunterTrack', new THREE.Float32BufferAttribute(v.hunter, 3));
+      if (v.wood) geo.setAttribute('woodland', new THREE.Float32BufferAttribute(v.wood, 4));
+      if (v.meta) geo.setAttribute('woodMeta', new THREE.Float32BufferAttribute(v.meta, 3));
+      if (v.tint) geo.setAttribute('woodTint', new THREE.Float32BufferAttribute(v.tint, 3));
+      if (v.rural) geo.setAttribute('ruralTrack', new THREE.Float32BufferAttribute(v.rural, 3));
       geo.computeVertexNormals();
       const mesh = new THREE.Mesh(geo, this.mats[surface]);
       mesh.name = `road:${k}`;
       this.group.add(mesh);
       this.addCowPatSurface(cell, pos);
+      if (v.p.length > 0) {
+        let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+        for (let n = 0; n < v.p.length; n += 3) {
+          minX = Math.min(minX, v.p[n]); maxX = Math.max(maxX, v.p[n]);
+          minZ = Math.min(minZ, v.p[n + 2]); maxZ = Math.max(maxZ, v.p[n + 2]);
+        }
+        for (let iz = Math.floor(minZ / CELL); iz <= Math.floor(maxZ / CELL); iz++) {
+          for (let ix = Math.floor(minX / CELL); ix <= Math.floor(maxX / CELL); ix++) {
+            const key = `${ix},${iz}`;
+            if (key !== cell) this.addCowPatSurface(key, pos);
+          }
+        }
+      }
     }
     this.buildDecals();
   }
@@ -697,7 +875,7 @@ export class World {
     }
     // Sample visible triangles so the footprint follows the terrain, raised roads and wheel ruts.
     const g = this.ground;
-    let y = g.terrainAt(x, z);
+    let y = g.terrainAt(x, z) + g.homeForestReliefAt(x, z);
     const street = g.urmanlyStreet.cellAt(x, z);
     if (street) {
       g.urmanlyStreet.sample(street, x, z, this.patTerrain, y);
@@ -772,35 +950,65 @@ export class World {
     this.wetMats.push(hm.material as THREE.MeshLambertMaterial);
     this.group.add(hm);
 
-    // Puddles: a water sheet draped over the *undisturbed* road relief (ruts included)
-    // and sunk by ~30 % of the hole depth, so the road surface clips it exactly where
-    // the carved depression is deep. Works on grades where a flat sheet would spill.
-    const pp: number[] = [], pu: number[] = [];
-    const N = 12, RINGS = [0, 0.35, 0.65, 0.88, 1.02];
-    for (const p of main.puddles) {
-      const zone = main.zoneAt(p.s);
-      if (zone.surface === 'wood') continue;
-      const len = p.len ?? 1;
-      const at = (t: number, a: number) => {
-        const ds = Math.cos(a) * p.r * len * t, dl = Math.sin(a) * p.r * t;
-        const s2 = p.s + ds, l2 = p.lat + dl;
-        const f = main.frame(s2);
-        const y = f.y + main.detail(s2, l2, main.zoneAt(s2)) - main.puddleCut(s2, l2) - p.depth * 0.3 + 0.03;
-        return [f.x + f.rx * l2, y, f.z + f.rz * l2];
-      };
-      const grid = RINGS.map((t) => Array.from({ length: N }, (_, k) => at(t, (k / N) * Math.PI * 2)));
-      const uvAt = (t: number, k: number) => [0.5 + Math.cos((k / N) * Math.PI * 2) * 0.5 * t, 0.5 + Math.sin((k / N) * Math.PI * 2) * 0.5 * t];
-      for (let ri = 0; ri < RINGS.length - 1; ri++) for (let k = 0; k < N; k++) {
-        const k1 = (k + 1) % N;
-        const a0 = grid[ri][k], a1 = grid[ri][k1], b0 = grid[ri + 1][k], b1 = grid[ri + 1][k1];
-        if (ri === 0) { pp.push(...a0, ...b1, ...b0); pu.push(...uvAt(0, k), ...uvAt(RINGS[1], k1), ...uvAt(RINGS[1], k)); continue; }
-        pp.push(...a0, ...b1, ...b0, ...a0, ...a1, ...b1);
-        pu.push(...uvAt(RINGS[ri], k), ...uvAt(RINGS[ri + 1], k1), ...uvAt(RINGS[ri + 1], k), ...uvAt(RINGS[ri], k), ...uvAt(RINGS[ri], k1), ...uvAt(RINGS[ri + 1], k1));
+    // Sink each sheet below the uncut lane so the actual depression clips the water.
+    const pp: number[] = [], pu: number[] = [], edge: number[] = [];
+    const g = this.ground, home = g.homeRoad;
+    for (const road of g.roads) {
+      for (const p of road.puddles) {
+        if (road.zoneAt(p.s).surface === 'wood') continue;
+        const mirePool = road.id === 'hunters-track' && p.s >= 170 && p.s <= 232 && woodlandRoadWeight(road, p.s) < 0.25;
+        const woodPool = road !== home && !mirePool && (ruralTrackGroundWeight(road, p.s) > 0.02 || woodlandRoadWeight(road, p.s) > 0.2 || woodlandEndFade(road, p.s) < 0.999);
+        if (road !== home && road !== g.main && !woodPool && !mirePool) continue;
+        const ragged = road === home || mirePool || woodPool;
+        const levelSheet = ragged && road !== home && !mirePool;
+        const N = ragged ? 24 : 12;
+        const rings = ragged ? [0, 0.24, 0.46, 0.67, 0.84, 1.02] : [0, 0.35, 0.65, 0.88, 1.02];
+        const angle = (k: number) => (k / N) * Math.PI * 2;
+        const grid = rings.map((t) => Array.from({ length: N }, (_, k) => {
+          const ds = Math.cos(angle(k)) * p.r * (p.len ?? 1) * t;
+          const dl = Math.sin(angle(k)) * p.r * t;
+          const s = p.s + ds, lat = p.lat + dl, f = road.frame(s);
+          const x = f.x + f.rx * lat, z = f.z + f.rz * lat;
+          const lift = road === g.main ? 0.03 : 0.03 * (1 - hunterMireSpan(s)) - 0.015;
+          const y = road === home
+            ? g.terrainAt(x, z) + g.homeForestReliefAt(x, z)
+            : woodPool
+              ? this.rail.crossingRoadHeight(x, z, g.woodlandRoadHeight(road, s, lat) + 0.02)
+              : f.y + road.detail(s, lat, road.zoneAt(s)) + lift;
+          const cut = road.puddleCut(s, lat);
+          const sink = ragged ? 0.32 + 0.14 * noise2(s * 0.87, lat * 3, 718) : 0.30;
+          return { x, y: y - cut - p.depth * sink, z, lip: y - cut, carved: y, t, hold: t };
+        }));
+        if (levelSheet) {
+          const rim = grid[grid.length - 1].map((v) => v.lip).sort((a, b) => a - b);
+          const spill = rim[Math.min(rim.length - 1, Math.floor(rim.length * 0.22))];
+          let deepest = Infinity;
+          for (const ring of grid) for (const v of ring) deepest = Math.min(deepest, v.carved);
+          const level = Math.min(spill - 0.012, Math.max(spill - p.depth * 0.38, deepest + 0.018));
+          for (const ring of grid) for (const v of ring) {
+            const holds = v.carved < level - 0.006;
+            v.y = holds ? level : v.carved + 0.008;
+            v.hold = holds ? v.t : 1.2;
+          }
+        }
+        const emit = (ri: number, k: number) => {
+          const v = grid[ri][k];
+          pp.push(v.x, v.y, v.z);
+          const a = angle(k);
+          pu.push(0.5 + Math.cos(a) * 0.5 * v.t, 0.5 + Math.sin(a) * 0.5 * v.t);
+          edge.push(ragged ? 1 : 0, levelSheet ? v.hold : v.t);
+        };
+        for (let ri = 0; ri < rings.length - 1; ri++) for (let k = 0; k < N; k++) {
+          const k1 = (k + 1) % N;
+          emit(ri, k); emit(ri + 1, k1); emit(ri + 1, k);
+          if (ri > 0) { emit(ri, k); emit(ri, k1); emit(ri + 1, k1); }
+        }
       }
     }
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', new THREE.Float32BufferAttribute(pp, 3));
     pg.setAttribute('uv', new THREE.Float32BufferAttribute(pu, 2));
+    pg.setAttribute('poolEdge', new THREE.Float32BufferAttribute(edge, 2));
     pg.computeVertexNormals();
     this.puddles = new THREE.Mesh(pg, this.puddleMat);
     this.puddles.name = 'puddles';
@@ -851,6 +1059,42 @@ export class World {
     return { dens, belt, tag, d, s: f.s, main: main || tag === 'forest', hill, urmanly: f.road === g.homeRoad && tag === 'fields', fieldRoad };
   }
 
+  /** Same tint the terrain mesh stores, so a woodland edge can meet the ground without a seam. */
+  private terrainColorAt(x: number, z: number, h: number, c: THREE.Color, lay = this.layout(x, z), fMask = this.fieldMaskAt(x, z)): void {
+    const g = this.ground;
+    c.copy(TERRAIN_A).lerp(TERRAIN_B, fbm(x * 0.004, z * 0.004, 3, 21)).lerp(TERRAIN_DARK, noise2(x * 0.03, z * 0.03, 22) * 0.45);
+    const fieldN = fbm(x * 0.0022, z * 0.0022, 2, 23);
+    if (fMask < 0.05 && lay.dens < 0.3 && lay.d > 38 && lay.hill < 0.2 && fieldN > 0.56) c.lerp(fieldN > 0.63 ? TERRAIN_FIELD : TERRAIN_STUBBLE, 0.85);
+    c.lerp(TERRAIN_FOREST, smoothstep(0.3, 0.9, lay.dens) * 0.8);
+    if (lay.hill > 0) c.lerp(lay.dens > 0.5 ? TERRAIN_HILL : TERRAIN_B, lay.hill * (lay.dens > 0.5 ? 0.5 : 0.35));
+    const dr = g.riverDist(x, z);
+    if (dr < 30) c.lerp(TERRAIN_BANK, 1 - smoothstep(10, 30, dr));
+    const dl = Math.hypot(x - g.lake.x, z - g.lake.z) - g.lake.r;
+    if (dl < 25) c.lerp(TERRAIN_BANK, 1 - smoothstep(0, 25, dl));
+    const dsh = Math.hypot(x - g.shikhan.x, z - g.shikhan.z);
+    if (dsh < g.shikhan.r * 1.3) {
+      c.lerp(TERRAIN_STUBBLE, (1 - smoothstep(g.shikhan.r * 0.6, g.shikhan.r * 1.3, dsh)) * 0.55);
+      if (dsh < 80) c.lerp(TERRAIN_LIME, (1 - smoothstep(25, 80, dsh)) * (0.45 + noise2(x * 0.08, z * 0.08, 41) * 0.5));
+    }
+    const dq = Math.hypot(x - g.quarryPit.x, z - g.quarryPit.z);
+    if (dq < g.quarryPit.r + 14) c.lerp(TERRAIN_SAND, 1 - smoothstep(g.quarryPit.r - 6, g.quarryPit.r + 14, dq));
+    if (h < g.waterAt(x, z)) c.copy(TERRAIN_BED);
+    if (lay.d < 10 && !lay.urmanly) c.lerp(TERRAIN_DUST, 0.5);
+  }
+
+  private roadSalt(id: string): number {
+    let h = 2166136261;
+    for (let i = 0; i < id.length; i++) h = Math.imul(h ^ id.charCodeAt(i), 16777619);
+    return (h >>> 0) / 4294967295;
+  }
+
+  /** Broken grass verge. Geometry follows woodlandVergeWeight; gravel keeps its carriage. */
+  private vergeOn(road: Road, s: number, zone: { surface: string; tag: string }): boolean {
+    if (zone.surface === 'wood' || road.id === 'home-road') return false;
+    if (woodlandEndFade(road, s) < 0.98) return true;
+    return Math.max(woodlandVergeWeight(road, s), ruralTrackGroundWeight(road, s)) > 0.04;
+  }
+
   private buildTerrain(): void {
     const g = this.ground;
     const nx = g.nx, nz = g.nz;
@@ -859,11 +1103,6 @@ export class World {
     const col = new Float32Array(nx * nz * 3);
     const fz = new Float32Array(nx * nz * 2);
     const c = new THREE.Color();
-    const cA = new THREE.Color('#7f8c3e'), cB = new THREE.Color('#a8a058'), cDark = new THREE.Color('#56632c');
-    const cField = new THREE.Color('#6e5642'), cStubble = new THREE.Color('#b8a868'), cForest = new THREE.Color('#4a562a');
-    const cBank = new THREE.Color('#5f6440'), cBed = new THREE.Color('#4a4636'), cDust = new THREE.Color('#9a9068');
-    const cLime = new THREE.Color('#a8a596'), cSand = new THREE.Color('#e6cf94');
-    const cHillWood = new THREE.Color('#3c4826');
     const fb = g.fieldBelt;
     for (let iz = 0; iz < nz; iz++) {
       for (let ix = 0; ix < nx; ix++) {
@@ -873,8 +1112,6 @@ export class World {
         pos[i * 3] = x; pos[i * 3 + 1] = h; pos[i * 3 + 2] = z;
         uv[i * 2] = x / 6; uv[i * 2 + 1] = z / 6;
         const lay = this.layout(x, z);
-        c.copy(cA).lerp(cB, fbm(x * 0.004, z * 0.004, 3, 21)).lerp(cDark, noise2(x * 0.03, z * 0.03, 22) * 0.45);
-        const fieldN = fbm(x * 0.0022, z * 0.0022, 2, 23);
         const fMask = this.fieldMaskAt(x, z);
         let fRoadDist = 50;
         if (fb) {
@@ -888,25 +1125,7 @@ export class World {
         }
         fz[i * 2] = fMask;
         fz[i * 2 + 1] = fRoadDist;
-        // no ploughland up in the hills: their glades are hay meadow
-        if (fMask < 0.05 && lay.dens < 0.3 && lay.d > 38 && lay.hill < 0.2 && fieldN > 0.56) c.lerp(fieldN > 0.63 ? cField : cStubble, 0.85);
-        c.lerp(cForest, smoothstep(0.3, 0.9, lay.dens) * 0.8);
-        // the hills' woods darker still under spruce, their glades dry and pale
-        if (lay.hill > 0) c.lerp(lay.dens > 0.5 ? cHillWood : cB, lay.hill * (lay.dens > 0.5 ? 0.5 : 0.35));
-        const dr = g.riverDist(x, z);
-        if (dr < 30) c.lerp(cBank, 1 - smoothstep(10, 30, dr));
-        // the lake's shore; the shikhan's dry grass and bare limestone crown; the quarry's sand
-        const dl = Math.hypot(x - g.lake.x, z - g.lake.z) - g.lake.r;
-        if (dl < 25) c.lerp(cBank, 1 - smoothstep(0, 25, dl));
-        const dsh = Math.hypot(x - g.shikhan.x, z - g.shikhan.z);
-        if (dsh < g.shikhan.r * 1.3) {
-          c.lerp(cStubble, (1 - smoothstep(g.shikhan.r * 0.6, g.shikhan.r * 1.3, dsh)) * 0.55);
-          if (dsh < 80) c.lerp(cLime, (1 - smoothstep(25, 80, dsh)) * (0.45 + noise2(x * 0.08, z * 0.08, 41) * 0.5));
-        }
-        const dq = Math.hypot(x - g.quarryPit.x, z - g.quarryPit.z);
-        if (dq < g.quarryPit.r + 14) c.lerp(cSand, 1 - smoothstep(g.quarryPit.r - 6, g.quarryPit.r + 14, dq));
-        if (h < g.waterAt(x, z)) c.copy(cBed);
-        if (lay.d < 10 && !lay.urmanly) c.lerp(cDust, 0.5);
+        this.terrainColorAt(x, z, h, c, lay, fMask);
         col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
       }
     }
@@ -938,7 +1157,8 @@ export class World {
       }
       const ci: number[] = [];
       for (let j = 0; j < hgt - 1; j++) for (let i = 0; i < w - 1; i++) {
-        if (g.urmanlyStreet.cells.has((cz + j) * nx + cx + i)) continue;
+        const key = (cz + j) * nx + cx + i;
+        if (g.urmanlyStreet.cells.has(key) || g.homeForestCells.has(key) || g.ruralTrackTerrainCells.has(key)) continue;
         const a = j * w + i, b = a + 1, cc = a + w, d = cc + 1;
         ci.push(a, cc, b, b, cc, d);
       }
@@ -955,18 +1175,32 @@ export class World {
       mesh.matrixAutoUpdate = false;
       this.group.add(mesh);
     }
-    this.buildStreetTerrain(col, nrm);
+    addRuralTerrain(this.group, this.mats.terrain, g, col, nrm, fz);
+    this.buildUrmanlyTerrain(col, nrm);
   }
 
-  private buildStreetTerrain(colors: Float32Array, normals: Float32Array): void {
+  private buildUrmanlyTerrain(colors: Float32Array, normals: Float32Array): void {
     const g = this.ground, street = g.urmanlyStreet;
     const div = STREET_DIVISIONS, stride = div + 1, spacing = g.step / div;
-    const chunks = new Map<string, { p: number[]; n: number[]; c: number[]; uv: number[]; wear: number[]; idx: number[] }>();
-    for (const cell of street.cells.values()) {
-      const { ix, iz } = cell;
+    const village = g.homeMarks.village, villageFrame = g.homeRoad.frame(village);
+    const chunks = new Map<string, {
+      p: number[]; n: number[]; c: number[]; uv: number[]; wear: number[]; lane: number[]; floor: number[]; idx: number[];
+    }>();
+    const reliefAt = (i: number, j: number) => {
+      const ix = Math.floor(i / div), iz = Math.floor(j / div);
+      const home = g.homeForestCells.get(iz * g.nx + ix);
+      const p = (j - iz * div) * stride + i - ix * div;
+      return street.reliefAtVertex(i, j) + (home?.relief[p] ?? 0);
+    };
+    const keys = new Set([...g.homeForestCells.keys(), ...street.cells.keys()]);
+    for (const id of keys) {
+      const iz = Math.floor(id / g.nx), ix = id - iz * g.nx;
+      const home = g.homeForestCells.get(id), cell = street.cells.get(id);
+      const forestReach = home || Math.hypot(g.minX + (ix + 0.5) * g.step - villageFrame.x,
+        g.minZ + (iz + 0.5) * g.step - villageFrame.z) < 45;
       const key = cellKey(ix, iz, 8);
       let chunk = chunks.get(key);
-      if (!chunk) chunks.set(key, chunk = { p: [], n: [], c: [], uv: [], wear: [], idx: [] });
+      if (!chunk) chunks.set(key, chunk = { p: [], n: [], c: [], uv: [], wear: [], lane: [], floor: [], idx: [] });
       const start = chunk.p.length / 3, base = iz * g.nx + ix;
       for (let j = 0; j <= div; j++) for (let i = 0; i <= div; i++) {
         const x = g.minX + (ix * div + i) * spacing, z = g.minZ + (iz * div + j) * spacing;
@@ -976,13 +1210,32 @@ export class World {
         const b = upper ? base + 1 : base + g.nx, c = upper ? base + g.nx : base + 1;
         const ub = upper ? u : 1 - u, vc = upper ? v : 1 - v, wa = 1 - ub - vc;
         const sample = (field: Float32Array, k: number) => field[a * 3 + k] * wa + field[b * 3 + k] * ub + field[c * 3 + k] * vc;
-        const dx = (street.reliefAtVertex(ix * div + i + 1, iz * div + j) - street.reliefAtVertex(ix * div + i - 1, iz * div + j)) / (2 * spacing);
-        const dz = (street.reliefAtVertex(ix * div + i, iz * div + j + 1) - street.reliefAtVertex(ix * div + i, iz * div + j - 1)) / (2 * spacing);
-        chunk.p.push(x, g.terrainAt(x, z) + cell.relief[p], z);
+        const dx = (reliefAt(ix * div + i + 1, iz * div + j) - reliefAt(ix * div + i - 1, iz * div + j)) / (2 * spacing);
+        const dz = (reliefAt(ix * div + i, iz * div + j + 1) - reliefAt(ix * div + i, iz * div + j - 1)) / (2 * spacing);
+        let y = g.terrainAt(x, z) + (home?.relief[p] ?? 0) + (cell?.relief[p] ?? 0);
+        const hit = forestReach ? g.nearestRoad(x, z, 14) : null;
+        if (hit?.sample.road === g.homeRoad) {
+          const { s, lat } = hit;
+          const prof = g.homeRoad.forestProfileAt(s);
+          const main = prof?.main ?? 0, bypass = prof?.bypass ?? 0;
+          const dist = Math.min(Math.abs(lat - main), Math.abs(lat - bypass));
+          const influence = smoothstep(41, 46, s) * (1 - smoothstep(3.45, 4.65, dist));
+          chunk.lane.push(s, lat, main, bypass);
+          chunk.floor.push(influence, prof ? homeForestWetAt(prof, lat) : 0);
+          if (home && s >= 45 && this.rail.dist(x, z) < 6) {
+            const edge = lat < 0 ? prof?.left ?? 2 : prof?.right ?? 2;
+            const apron = 1 - smoothstep(edge - 0.25, edge + 0.7, Math.abs(lat));
+            y = lerp(y, this.rail.crossingRoadHeight(x, z, y), apron);
+          }
+        } else {
+          chunk.lane.push(0, 0, 0, 0);
+          chunk.floor.push(0, 0);
+        }
+        chunk.p.push(x, y, z);
         chunk.n.push(sample(normals, 0) - dx, sample(normals, 1), sample(normals, 2) - dz);
         chunk.c.push(sample(colors, 0), sample(colors, 1), sample(colors, 2));
         chunk.uv.push(x / 6, z / 6);
-        chunk.wear.push(cell.wear[p], cell.shade[p]);
+        chunk.wear.push(cell?.wear[p] ?? 0, cell?.shade[p] ?? 1);
         if (i < div && j < div) {
           const a = start + p, b = a + 1, c = a + stride, d = c + 1;
           chunk.idx.push(a, c, b, b, c, d);
@@ -996,6 +1249,8 @@ export class World {
       geo.setAttribute('color', new THREE.Float32BufferAttribute(chunk.c, 3));
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(chunk.uv, 2));
       geo.setAttribute('streetWear', new THREE.Float32BufferAttribute(chunk.wear, 2));
+      geo.setAttribute('forestLane', new THREE.Float32BufferAttribute(chunk.lane, 4));
+      geo.setAttribute('forestGround', new THREE.Float32BufferAttribute(chunk.floor, 2));
       geo.setIndex(chunk.idx);
       geo.computeBoundingSphere();
       const mesh = new THREE.Mesh(geo, this.mats.urmanlyTerrain);
@@ -3607,7 +3862,8 @@ export class World {
     // unlit, so scale the mirrored sky down to the brightness of the lit road around it
     this.puddleMat.color.copy(sky).lerp(fog, 0.25).lerp(MUD_WATER, 0.5).multiplyScalar(0.24 + wet * 0.06);
     this.puddleMat.opacity = 0.62 + clamp(wet, 0, 1) * 0.2;
-    this.puddles.position.y = (clamp(wet, 0, 1) - 0.62) * 0.12;
+    this.puddleRise.value = (clamp(wet, 0, 1) - 0.62) * 0.12;
+    this.puddles.position.y = this.puddleRise.value;
     this.waterMat.color.copy(sky).lerp(new THREE.Color(0x56686a), 0.55);
     (this.farRing.material as THREE.MeshBasicMaterial).color.copy(new THREE.Color(0x3c4a34)).lerp(fog, 0.52);
     (this.farRidge.material as THREE.MeshBasicMaterial).color.copy(new THREE.Color(0x4a5a52)).lerp(fog, 0.7);
@@ -3627,6 +3883,8 @@ export class World {
   private snowNow = 0;
   private readonly fieldCrop = { value: 0 };
   private readonly fieldStubble = { value: 0 };
+  /** Summer/winter grass shared by woodland carriage edges so they match the terrain map. */
+  private readonly woodlandGrass = { value: null as unknown as THREE.Texture };
   /** Birch and bush foliage: thinned to bare twigs as the winter comes. */
   private readonly leafy: THREE.MeshLambertMaterial[] = [];
 
@@ -3657,6 +3915,7 @@ export class World {
       }
     }
     const grassWant = isSummer ? this.T.grassSummer : this.T.grass;
+    this.woodlandGrass.value = grassWant;
     for (const key of ['terrain', 'urmanlyTerrain', 'shoulder']) {
       const material = this.mats[key] as THREE.MeshLambertMaterial;
       if (material.map !== grassWant) {
@@ -3775,6 +4034,10 @@ const RIDGE_H = 150, RIDGE_EYE = 0.6;
 const MUD_WATER = new THREE.Color(0x4a4232);
 /** A puddle frozen over. */
 const ICE = new THREE.Color(0x9aa8b0);
+const TERRAIN_A = new THREE.Color('#7f8c3e'), TERRAIN_B = new THREE.Color('#a8a058'), TERRAIN_DARK = new THREE.Color('#56632c');
+const TERRAIN_FIELD = new THREE.Color('#6e5642'), TERRAIN_STUBBLE = new THREE.Color('#b8a868'), TERRAIN_FOREST = new THREE.Color('#4a562a');
+const TERRAIN_BANK = new THREE.Color('#5f6440'), TERRAIN_BED = new THREE.Color('#4a4636'), TERRAIN_DUST = new THREE.Color('#9a9068');
+const TERRAIN_LIME = new THREE.Color('#a8a596'), TERRAIN_SAND = new THREE.Color('#e6cf94'), TERRAIN_HILL = new THREE.Color('#3c4826');
 
 /** Month is zero-based. Green rows emerge in May and fill in through June. */
 function fieldPhenology(month: number, day: number): { crop: number; stubble: number } {

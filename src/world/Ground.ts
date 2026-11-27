@@ -1,7 +1,11 @@
 import * as THREE from 'three';
 import { TOWN_PITS } from './TownLayout';
 import { clamp, fbm, lerp, mulberry32, noise2, smoothstep } from '../core/math';
-import { forestJoin, streetRuts, UrmanlyStreet } from './UrmanlyStreet';
+import { shapeSosnovkaBends } from './WoodlandBends';
+import { forestJoin, STREET_DIVISIONS, streetRuts, UrmanlyStreet } from './UrmanlyStreet';
+import { homeForestBypassAt, homeForestCrossfall, homeForestDryRelief, homeForestProfile, homeForestShoulder, homeForestWetAt } from './HomeForest';
+import { HUNTER_MIRE_PUDDLES, hunterMire, hunterMireBanks, hunterMireRelief, hunterMireSpan } from './HuntersMire';
+import { kaiynlyVergeWeight, ruralTrackGroundWeight, woodlandCrossfall, woodlandDrivingWeight, woodlandEndFade, woodlandPuddles, woodlandRelief, woodlandShoulderWidth, woodlandVergeWeight, woodlandWetness } from './WoodlandRoad';
 
 export type Surface = 'asphalt' | 'gravel' | 'dirt' | 'mud' | 'wood' | 'grass' | 'water';
 
@@ -23,6 +27,12 @@ export interface Spot { s: number; lat: number; r: number; depth: number; len?: 
 /** Waterlogged stretch of a dirt road that behaves (and looks) like mud. */
 export interface Bog { from: number; to: number; deep: number }
 export interface Sample { x: number; y: number; z: number; tx: number; tz: number; s: number; road: Road; i: number }
+
+interface HomeForestCell { ix: number; iz: number; relief: Float32Array }
+const FOREST_STRIDE = STREET_DIVISIONS + 1;
+export const RURAL_TRACK_TERRAIN_DIVISIONS = 8;
+const RURAL_STRIDE = RURAL_TRACK_TERRAIN_DIVISIONS + 1;
+const KAIYNLY_TERRAIN_RADIUS = 27;
 
 export interface GroundInfo {
   height: number;
@@ -53,7 +63,7 @@ export class PointIndex<T extends { x: number; z: number }> {
     if (!l) { l = []; this.cells.set(k, l); }
     l.push(p);
   }
-  nearest(x: number, z: number, maxR: number): { item: T; d2: number } | null {
+  nearest(x: number, z: number, maxR: number, accept?: (item: T) => boolean): { item: T; d2: number } | null {
     const r = Math.ceil(maxR / this.cell);
     const cx = Math.floor(x / this.cell), cz = Math.floor(z / this.cell);
     let best: T | null = null;
@@ -65,7 +75,7 @@ export class PointIndex<T extends { x: number; z: number }> {
         for (const p of l) {
           const dx = p.x - x, dz = p.z - z;
           const d2 = dx * dx + dz * dz;
-          if (d2 < bd) { bd = d2; best = p; }
+          if (d2 < bd && (!accept || accept(p))) { bd = d2; best = p; }
         }
       }
     }
@@ -81,6 +91,8 @@ export class Road {
   puddles: Spot[] = [];
   zones: Zone[] = [];
   bogs: Bog[] = [];
+  homeForestMarks?: { village: number; hollow: number };
+  woodlandJoinAt?: number;
 
   constructor(public id: string, pts: THREE.Vector3[], spacing = 2) {
     const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
@@ -106,7 +118,7 @@ export class Road {
     return this.samples[clamp(Math.round(s / this.spacing), 0, this.samples.length - 1)];
   }
 
-  /** Interpolated centre point, tangent and right vector at arc length s. */
+  /** Interpolated centre point, tangent and right vector at road station s. */
   frame(s: number): { x: number; y: number; z: number; tx: number; tz: number; rx: number; rz: number } {
     const f = clamp(s / this.spacing, 0, this.samples.length - 1);
     const i = Math.min(this.samples.length - 2, Math.floor(f));
@@ -161,7 +173,13 @@ export class Road {
 
   /** Surface the wheels actually feel: bogs turn a dirt road into mud. */
   surfaceAt(s: number, z = this.zoneAt(s)): Surface {
-    return z.surface === 'dirt' && this.bogAt(s) > 0.45 ? 'mud' : z.surface;
+    return z.surface === 'dirt' && woodlandDrivingWeight(this, s, z) === 0 && this.bogAt(s) > 0.45 ? 'mud' : z.surface;
+  }
+
+  forestProfileAt(s: number, z = this.zoneAt(s)): ReturnType<typeof homeForestProfile> | undefined {
+    if (!this.homeForestMarks || (z.surface !== 'dirt' && z.surface !== 'mud') || z.tag === 'fields') return undefined;
+    const { village, hollow } = this.homeForestMarks;
+    return homeForestProfile(s, village, hollow);
   }
 
   /** Long rolling whoops of an unmade road; wavelengths stay above the mesh row spacing. */
@@ -196,6 +214,7 @@ export class Road {
     const half = z.width / 2;
     const u = lat / half;
     const a = Math.abs(lat);
+    const woodland = woodlandDrivingWeight(this, s, z);
     let h = 0;
     switch (z.surface) {
       case 'asphalt':
@@ -222,7 +241,7 @@ export class Road {
           break;
         }
         h = this.dirtRelief(s, lat, u, a, z.tag === 'forest' ? 1 : 0);
-        const bog = this.bogAt(s);
+        const bog = woodland === 0 ? this.bogAt(s) : 0;
         if (bog > 0) h = lerp(h, this.mudRelief(s, lat, a, bog), smoothstep(0, 0.6, bog));
         break;
       }
@@ -234,6 +253,26 @@ export class Road {
     }
     // cross-fall that wanders from side to side on unmade roads
     if (z.surface === 'dirt' || z.surface === 'mud' || z.surface === 'gravel') h += (noise2(s * 0.018, 5.5, 91) - 0.5) * (z.surface === 'gravel' ? 0.05 : 0.09) * lat;
+    if (woodland > 0) h = lerp(h, woodlandRelief(this, s, lat, half), woodland);
+    const forest = this.forestProfileAt(s, z);
+    if (forest) {
+      const mainLat = lat - forest.main;
+      const wet = homeForestWetAt(forest, lat);
+      const bypassMix = homeForestBypassAt(forest, lat);
+      const mainRut = lerp(homeForestDryRelief(s, mainLat), this.ruts(Math.abs(mainLat), 0.166, 0.28), wet);
+      const bypassRut = homeForestDryRelief(s, lat - forest.bypass) * 0.8;
+      const shelf = 0.34 * smoothstep(0.55, 4.6, forest.main - forest.bypass)
+        * smoothstep(0.9, 4, forest.main - lat);
+      const relief = homeForestCrossfall(s, lat) + shelf + lerp(mainRut, bypassRut, bypassMix)
+        + (noise2(s * 0.29, lat * 0.4, 7) - 0.5) * lerp(0.035, 0.07, wet)
+        + this.whoops(s, lerp(0.02, 0.047, wet));
+      const entry = smoothstep(45, 66, s);
+      h = entry < 1 ? lerp(this.detail(s, lat, this.zoneAt(44)), relief, entry) : relief;
+    }
+    if (this.id === 'hunters-track') {
+      const mire = hunterMireSpan(s);
+      if (mire > 0) h = lerp(h, hunterMireRelief(s, lat), mire);
+    }
     if (this.id === 'field-road') h *= smoothstep(2, 14, s) * smoothstep(2, 14, this.length - s);
     // overlapping holes add up, but never into a bottomless crater
     h += Math.max(-0.6, this.spotDepth(this.holes, s, lat) + this.spotDepth(this.puddles, s, lat));
@@ -301,6 +340,8 @@ export class Ground {
   /** Along the home road: the hollow's centre, and where the village street starts. */
   homeMarks = { hollow: 0, village: 0 };
   readonly urmanlyStreet = new UrmanlyStreet(this);
+  /** Refined forest floor, replacing the coarse triangles in these cells. */
+  readonly homeForestCells = new Map<number, HomeForestCell>();
   /** Dead-end tracks off the branch road (quarry, pioneer camp), and where on the branch each starts. */
   branchSpurs: Road[] = [];
   private branchAttach = new Map<Road, number>();
@@ -317,6 +358,7 @@ export class Ground {
   quarryPit = { x: 0, z: 0, r: 38 };
   /** Main-road distance where each side track starts and ends (null for a dead end). */
   private attach = new Map<Road, [number, number | null]>();
+  private readonly sharedJunctionTips: Sample[] = [];
   roads: Road[];
   marks: Marks;
   private index = new PointIndex<Sample>(8);
@@ -340,6 +382,10 @@ export class Ground {
   // terrain grid
   minX = 0; minZ = 0; step = 10; nx = 0; nz = 0;
   heights = new Float32Array(0);
+  /** Fine height vertices in row order, keyed by the coarse cell's top-left vertex. */
+  readonly ruralTrackTerrainCells = new Map<number, Float32Array>();
+  private readonly ruralCrossfalls = new Map<Road, Float32Array>();
+  private readonly deadEnds: Set<Road>;
   // coarse nearest-road field
   private fCell = 16; private fNx = 0; private fNz = 0;
   private fDist = new Float32Array(0);
@@ -380,6 +426,8 @@ export class Ground {
       { from: bridge + 190, to: L + 1, surface: 'dirt', width: 5, tag: 'fields' },
     ];
 
+    shapeSosnovkaBends(this.main, this.marks);
+
     // asphalt road continuing straight past the junction
     const jf = this.main.frame(junction);
     const pf = this.main.frame(junction - 40);
@@ -394,7 +442,7 @@ export class Ground {
     this.roads = [this.main, this.stub];
     this.buildSideRoads();
     this.buildBranch();
-    this.buildHomeRoad();
+    const homeGradeGuide = this.buildHomeRoad();
     this.buildFieldRoad();
 
     this.scatterSpots();
@@ -420,11 +468,14 @@ export class Ground {
     this.waterY = this.bedY + 0.55;
     this.lake.y = this.hills(this.lake.x, this.lake.z) - 1.2;
 
-    this.assignHeights();
+    this.deadEnds = new Set(this.roads.filter((road) => this.deadEnd(road)));
+    this.assignHeights(homeGradeGuide);
     // the road field first: the foothills rise with distance from every road
     this.sizeGrid();
     this.buildField();
     this.buildGrid();
+    this.buildRuralTrackTerrain();
+    this.buildHomeForestCells();
   }
 
   /**
@@ -508,6 +559,10 @@ export class Ground {
     spur('cemetery', 'кладбище', 'forest', 3.8, m.sosStart - 200, 260, 'gravel', 'cemetery');
     spur('kolkhoz', 'колхозная ферма', 'fields', 4.2, m.bridge + 150, 360, 'gravel', 'kolkhoz');
     spur('apiary', 'пасека у реки', 'forest', 3.4, m.bridge + 390, 380, 'dirt', 'apiary');
+    for (const [road, [, rejoin]] of this.attach) {
+      if (road.id === 'mud-bypass' && rejoin !== null) this.sharedJunctionTips.push(road.samples[road.samples.length - 1]);
+      if (road.id === 'apiary') this.sharedJunctionTips.push(road.samples[0]);
+    }
     this.roads.push(...this.sideRoads);
   }
 
@@ -567,7 +622,7 @@ export class Ground {
    * the route and inside the map's frame). A gravel mouth, the forest, a hollow with mud in its
    * bottom (a dip made in the hills), and the village street to the family's gate.
    */
-  private buildHomeRoad(): void {
+  private buildHomeRoad(): { x: number; z: number }[] {
     const f = this.main.frame(this.marks.home);
     const pts: [number, number][] = [
       [f.x, f.z],
@@ -579,20 +634,54 @@ export class Ground {
     const road = new Road('home-road', pts.map(([x, z]) => new THREE.Vector3(x, 0, z)), 2);
     const L = road.length;
     const hollow = Math.round(L * 0.47), village = L - 330;
+    this.homeMarks = { hollow, village };
+    road.homeForestMarks = this.homeMarks;
     road.zones = [
       { from: 0, to: 16, surface: 'asphalt', width: 6.0, tag: 'town' },
       { from: 16, to: 45, surface: 'gravel', width: 4.8, tag: 'town' },
       { from: 45, to: hollow - 32, surface: 'dirt', width: 4, tag: 'forest' },
-      { from: hollow - 32, to: hollow + 32, surface: 'mud', width: 4.4, tag: 'mud' },
+      { from: hollow - 32, to: hollow + 32, surface: 'mud', width: 4, tag: 'mud' },
       { from: hollow + 32, to: village, surface: 'dirt', width: 4, tag: 'forest' },
       { from: village, to: 1e9, surface: 'dirt', width: 4.6, tag: 'fields' },
     ];
-    this.homeMarks = { hollow, village };
     // the hollow: a dip in the hills the road runs down into and climbs out of
     const h = road.frame(hollow);
     this.bumps.push({ x: h.x, z: h.z, r: 60, h: -5 });
+
+    // Keep the original stations and grade guide at the junction, crossings and village. Move
+    // the travelled centreline between the crossings, with zero offset and tangent at each tie-in.
+    const gradeGuide = road.samples.map(({ x, z }) => ({ x, z }));
+    const lobe = (s: number, from: number, to: number) => {
+      const t = (s - from) / (to - from);
+      return t > 0 && t < 1 ? Math.sin(Math.PI * t) ** 2 : 0;
+    };
+    const offsets = road.samples.map(({ s }) => 14 * lobe(s, 198, 310) - 8 * lobe(s, 270, 366)
+      - 12 * lobe(s, hollow - 29, hollow + 96));
+    road.samples.forEach((p, i) => {
+      p.x -= p.tz * offsets[i];
+      p.z += p.tx * offsets[i];
+    });
+    road.samples.forEach((p, i, samples) => {
+      if (!offsets[i - 1] && !offsets[i] && !offsets[i + 1]) return;
+      const a = samples[i - 1], b = samples[i + 1];
+      const d = Math.hypot(b.x - a.x, b.z - a.z);
+      p.tx = (b.x - a.x) / d;
+      p.tz = (b.z - a.z) / d;
+    });
+
+    for (const [d, offset, r, depth, len] of [
+      [-13, -0.75, 0.53, 0.13, 7],
+      [-4, 0.48, 0.91, 0.17, 5.2],
+      [5, -0.32, 1.12, 0.21, 3.8],
+      [14, 0.73, 0.61, 0.16, 7.8],
+      [23, -0.7, 0.57, 0.15, 6.9],
+    ]) {
+      const s = hollow + d;
+      road.puddles.push({ s, lat: homeForestProfile(s, village, hollow).main + offset, r, depth, len });
+    }
     this.homeRoad = road;
     this.roads.push(road);
+    return gradeGuide;
   }
 
   /**
@@ -639,6 +728,8 @@ export class Ground {
     ];
     this.fieldRoad = road;
     this.fieldLink = { quarryS, quarrySide, forestryS, forestrySide };
+    quarry.woodlandJoinAt = quarryS;
+    forestry.woodlandJoinAt = forestryS;
     const t0 = 0.13, t1 = 0.85;
     this.fieldBelt = {
       ax: qf.x + dx * t0, az: qf.z + dz * t0,
@@ -726,6 +817,26 @@ export class Ground {
     }
     main.puddles.sort((a, b) => a.s - b.s);
     this.scatterSide(r);
+    this.formWoodlandSpots();
+  }
+
+  /** Replace forest obstacles after the legacy rolls have been consumed for every road. */
+  private formWoodlandSpots(): void {
+    for (const road of this.roads) {
+      const pools = woodlandPuddles(road);
+      if (pools.length === 0 && !woodlandDrivingWeight(road, road.length / 2)) continue;
+      const legacy = (s: number) => {
+        const zone = road.zoneAt(s);
+        if (road === this.main) return zone.tag !== 'forest' && woodlandDrivingWeight(road, s, zone) < 0.04;
+        if (road.id === 'hunters-track') return s >= 170 && s <= 232;
+        return false;
+      };
+      road.holes = road.holes.filter(({ s }) => legacy(s));
+      road.puddles = [...road.puddles.filter(({ s }) => legacy(s)), ...pools].sort((a, b) => a.s - b.s);
+      // The patrol uses the second hollow as a pursuit obstacle. Player wheels sample its width.
+      road.bogs = road === this.main ? road.bogs.filter(({ from }) =>
+        from === this.marks.junction + 520 || legacy(from)) : [];
+    }
   }
 
   /** Holes, puddles and a bog or two on each side track: rougher the deeper in the woods. */
@@ -763,6 +874,18 @@ export class Ground {
       road.holes.sort((a, b) => a.s - b.s);
       road.puddles.sort((a, b) => a.s - b.s);
     }
+    // Replace only obstacles in and around the authored trial, after consuming the seeded rolls.
+    const hunters = this.sideRoads.find((road) => road.id === 'hunters-track')!;
+    const outsideMire = (spot: Spot) => {
+      const reach = spot.r * (spot.len ?? 1);
+      return spot.s + reach < 158 || spot.s - reach > 244;
+    };
+    hunters.holes = hunters.holes.filter(outsideMire);
+    hunters.puddles = [
+      ...hunters.puddles.filter(outsideMire),
+      ...HUNTER_MIRE_PUDDLES.map((puddle) => ({ ...puddle })),
+    ].sort((a, b) => a.s - b.s);
+    hunters.bogs = hunters.bogs.filter((bog) => bog.to + 8 < 158 || bog.from - 8 > 244);
     // Keep both parent-road junction mouths clear of deep ruts, puddles and bogs.
     const quarry = this.branchSpurs.find((q) => q.id === 'quarry');
     const forestry = this.sideRoads.find((q) => q.id === 'forestry-ring');
@@ -834,9 +957,10 @@ export class Ground {
     return lerp(L.y + 0.6, v, smoothstep(L.r, L.r + 70, dl));
   }
 
-  private assignHeights(): void {
+  private assignHeights(homeGradeGuide: { x: number; z: number }[]): void {
     for (const road of this.roads) {
-      const raw = road.samples.map((p) => this.base(p.x, p.z));
+      const guide = road === this.homeRoad ? homeGradeGuide : road.samples;
+      const raw = guide.map((p) => this.base(p.x, p.z));
       let ys = raw;
       const R = 20;
       for (let pass = 0; pass < 2; pass++) {
@@ -848,7 +972,20 @@ export class Ground {
         }
         ys = out;
       }
-      road.samples.forEach((p, i) => { p.y = ys[i]; });
+      const crossfalls = new Float32Array(ys.length);
+      road.samples.forEach((p, i) => {
+        p.y = ys[i];
+        const rural = this.ruralTrackGradeWeight(road, p.s);
+        if (rural <= 0) return;
+        // Suppress metre-scale bumps while following hills and hollows along the track.
+        const near = (raw[Math.max(0, i - 2)] + 2 * raw[Math.max(0, i - 1)] + 3 * raw[i]
+          + 2 * raw[Math.min(raw.length - 1, i + 1)] + raw[Math.min(raw.length - 1, i + 2)]) / 9;
+        p.y = lerp(ys[i], near - 0.045, rural);
+        const left = this.base(p.x + p.tz * 3, p.z - p.tx * 3);
+        const right = this.base(p.x - p.tz * 3, p.z + p.tx * 3);
+        crossfalls[i] = clamp((right - left) / 6, -0.063, 0.063) * rural;
+      });
+      if (crossfalls.some((fall) => fall !== 0)) this.ruralCrossfalls.set(road, crossfalls);
     }
     const deck = this.waterY + 2.4;
     for (const p of this.main.samples) {
@@ -861,20 +998,32 @@ export class Ground {
     // the road home leaves the main street at its level (stays level through intersection and gas station apron)
     {
       const ya = this.main.frame(this.marks.home).y;
-      for (const p of this.homeRoad.samples) p.y = lerp(ya, p.y, smoothstep(20, 60, p.s));
+      for (const p of this.homeRoad.samples) {
+        const d = p.s - this.homeMarks.hollow;
+        const crest = 2 * smoothstep(22, 72, d) * (1 - smoothstep(77, 104, d));
+        p.y = lerp(ya, p.y, smoothstep(20, 60, p.s)) + crest;
+      }
     }
     // the branch's dead ends meet it at its own level
     for (const road of this.branchSpurs) {
       const ya = this.stub.frame(this.branchAttach.get(road)!).y;
       for (const p of road.samples) p.y = lerp(ya, p.y, smoothstep(0, 40, p.s));
     }
-    // side tracks meet the main road at its own level
+    // Lay the meeting woodland grades out from the long direction of the parent carriageway.
     for (const road of this.sideRoads) {
       const [a, b] = this.attach.get(road)!;
-      const ya = this.main.frame(a).y, yb = b === null ? 0 : this.main.frame(b).y;
+      const start = this.main.frame(a), end = b === null ? null : this.main.frame(b);
+      const blendStart = woodlandVergeWeight(road, 0) > 0 && road.zoneAt(0).surface === 'dirt';
+      const blendEnd = end && woodlandVergeWeight(road, road.length) > 0;
+      const join = (p: Sample, station: number, f: ReturnType<Road['frame']>, refined: boolean, distance: number) => {
+        if (distance >= 40) return p.y;
+        const advance = (p.x - f.x) * f.tx + (p.z - f.z) * f.tz;
+        const y = refined ? this.main.frame(station + advance).y : f.y;
+        return lerp(y, p.y, smoothstep(0, 40, distance));
+      };
       for (const p of road.samples) {
-        p.y = lerp(ya, p.y, smoothstep(0, 40, p.s));
-        if (b !== null) p.y = lerp(yb, p.y, smoothstep(0, 40, road.length - p.s));
+        p.y = join(p, a, start, blendStart, p.s);
+        if (b !== null && end) p.y = join(p, b, end, Boolean(blendEnd), road.length - p.s);
       }
     }
     // field-road meets quarry and forestry-ring at their exact edge surface levels
@@ -894,7 +1043,14 @@ export class Ground {
     // a dead end runs out onto the ground it stops on: no ledge down (or wall up) past its last metre;
     // the quarry track stops on the pit's rim and keeps its drop
     for (const road of this.roads) {
-      if (!this.deadEnd(road)) continue;
+      if (road.id === 'hunters-track') {
+        for (const p of road.samples) {
+          const k = woodlandEndFade(road, p.s);
+          if (k < 1) p.y = lerp(this.base(p.x, p.z), p.y, k);
+        }
+        continue;
+      }
+      if (!this.deadEnds.has(road)) continue;
       const last = road.samples[road.samples.length - 1];
       if (Math.abs(this.base(last.x, last.z) - last.y) > 1.5) continue;
       for (const p of road.samples) {
@@ -918,15 +1074,40 @@ export class Ground {
     }
   }
 
-  nearestRoad(x: number, z: number, maxR: number): { sample: Sample; s: number; lat: number; along: number; d: number } | null {
-    const n = this.index.nearest(x, z, maxR);
+  nearestRoad(x: number, z: number, maxR: number, only?: Road): { sample: Sample; s: number; lat: number; along: number; d: number } | null {
+    let n = this.index.nearest(x, z, maxR, only && ((p) => p.road === only));
     if (!n) return null;
+    const isPastTip = (p: Sample) => {
+      if (p.i !== 0 && p.i !== p.road.samples.length - 1) return false;
+      const advance = (x - p.x) * p.tx + (z - p.z) * p.tz;
+      return p.i === 0 ? advance < -1 : advance > 1;
+    };
+    if (isPastTip(n.item)) {
+      if (only) return null;
+      const road = n.item.road;
+      const junction = this.attach.get(road);
+      if (!junction || (n.item.i !== 0 && junction[1] === null)) return null;
+      // An adjoining track must not shadow the parent road when its end sample is closer.
+      n = this.index.nearest(x, z, maxR, (p) => p.road === this.main);
+      if (!n) return null;
+    }
     const p = n.item;
     const vx = x - p.x, vz = z - p.z;
-    const along = vx * p.tx + vz * p.tz;
+    let along = vx * p.tx + vz * p.tz;
     const last = p.road.samples.length - 1;
-    if ((p.i === 0 && along < -1) || (p.i === last && along > 1)) return null;
-    const lat = vx * -p.tz + vz * p.tx;
+    let lat = vx * -p.tz + vz * p.tx;
+    if ((p.road === this.homeRoad && p.s > 188 && p.s < this.homeMarks.hollow + 106)
+      || (p.i > 0 && p.i < last && (p.road.id === 'hunters-track' || this.ruralTrackGradeWeight(p.road, p.s) > 0
+        || (p.road.zoneAt(p.s).surface === 'dirt' && woodlandVergeWeight(p.road, p.s) > 0)))) {
+      // Intersect the mesh row normals to recover the station and lateral offset on a bend.
+      const a = p.road.samples[p.i - 1], b = p.road.samples[p.i + 1];
+      const other = along >= 0 ? b : a;
+      const tangentAtOther = (x - other.x) * other.tx + (z - other.z) * other.tz;
+      const t = clamp(along / (along - tangentAtOther || 1), 0, 1);
+      along = (other.s - p.s) * t;
+      const tx = lerp(p.tx, other.tx, t), tz = lerp(p.tz, other.tz, t);
+      lat = (-(x - lerp(p.x, other.x, t)) * tz + (z - lerp(p.z, other.z, t)) * tx) / Math.hypot(tx, tz);
+    }
     return { sample: p, s: p.s + along, lat, along, d: Math.sqrt(n.d2) };
   }
 
@@ -934,6 +1115,53 @@ export class Ground {
     const road = p.road;
     const j = clamp(along >= 0 ? p.i + 1 : p.i - 1, 0, road.samples.length - 1);
     return lerp(p.y, road.samples[j].y, clamp(Math.abs(along) / road.spacing, 0, 1));
+  }
+
+  private sharedJunctionHeight(x: number, z: number, height: number, hit: NonNullable<ReturnType<Ground['nearestRoad']>>): number {
+    for (const tip of this.sharedJunctionTips) {
+      const d2 = (x - tip.x) ** 2 + (z - tip.z) ** 2;
+      if (d2 >= 28 ** 2) continue;
+      const main = hit.sample.road === this.main ? hit : this.nearestRoad(x, z, 12, this.main);
+      if (!main) return height;
+      const mainZone = this.main.zoneAt(main.s);
+      const mainEdge = Math.abs(main.lat) - mainZone.width / 2;
+      if (mainEdge <= 0.3 && main === hit) return height;
+      const branch = hit.sample.road === tip.road ? hit : this.nearestRoad(x, z, 12, tip.road);
+      if (!branch) return height;
+      const branchZone = tip.road.zoneAt(branch.s);
+      const branchEdge = Math.max(0, Math.abs(branch.lat) - branchZone.width / 2);
+      const intoBranch = tip.i === 0 ? branch.s : tip.s - branch.s;
+      // Protect the parent wheel ruts and hand the shoulder over as the lanes separate.
+      const branchMix = smoothstep(0.3, 2.8, mainEdge - branchEdge) * smoothstep(-1, 2, intoBranch);
+      if (branchMix === 1 && branch === hit) return height;
+      const mainY = main === hit ? height : this.woodlandRoadHeight(this.main, main.s, main.lat, mainZone);
+      const shared = branchMix === 0 ? mainY
+        : lerp(mainY, branch === hit ? height : this.woodlandRoadHeight(tip.road, branch.s, branch.lat, branchZone), branchMix);
+      // Both shoulders can still overlap beyond the shared road strips.
+      return lerp(shared, height, smoothstep(22, 28, Math.sqrt(d2)));
+    }
+    return height;
+  }
+
+  private ruralTrackGradeWeight(road: Road, s: number): number {
+    const weight = ruralTrackGroundWeight(road, s);
+    if (weight === 0 || road !== this.main) return weight;
+    // Keep the stops level with their existing frontage.
+    const stop = Math.min(Math.abs(s - this.marks.sosStop), Math.abs(s - this.marks.zarStop));
+    return weight * smoothstep(4, 27, stop);
+  }
+
+  private ruralCrossfallAt(road: Road, s: number): number {
+    const falls = this.ruralCrossfalls.get(road);
+    if (!falls) return 0;
+    const f = clamp(s / road.spacing, 0, falls.length - 1);
+    const i = Math.min(falls.length - 2, Math.floor(f));
+    return lerp(falls[i], falls[i + 1], f - i);
+  }
+
+  private ruralTrackTipFade(road: Road, s: number): number {
+    if (!this.deadEnds.has(road) || road.id === 'hunters-track') return 1;
+    return smoothstep(1, 13, road.length - s);
   }
 
   /**
@@ -1001,7 +1229,6 @@ export class Ground {
   }
 
   private buildGrid(): void {
-    const dead = new Set(this.roads.filter((r) => this.deadEnd(r)));
     for (let iz = 0; iz < this.nz; iz++) {
       for (let ix = 0; ix < this.nx; ix++) {
         const x = this.minX + ix * this.step, z = this.minZ + iz * this.step;
@@ -1014,19 +1241,41 @@ export class Ground {
         if (hit) {
           const zone = hit.sample.road.zoneAt(hit.s);
           if (zone.surface !== 'wood') {
-            const half = zone.width / 2;
             // unmade roads carve deep relief, so sink the coarse terrain grid further below them;
             // over a dead end's last stretch the track fades out into the ground instead.
             // Urmanly is the exception: the street and the yards share one grade.
             const road = hit.sample.road;
-            const fade = dead.has(road) ? smoothstep(0, 12, road.length - hit.s) : 1;
+            const forest = road.forestProfileAt(hit.s, zone);
+            const half = forest ? (hit.lat < 0 ? forest.left : forest.right) : zone.width / 2;
+            const fade = this.deadEnds.has(road) ? smoothstep(0, 12, road.length - hit.s) : 1;
             const street = this.centerY(hit.sample, hit.along);
             const d = Math.abs(hit.lat);
             const village = road === this.homeRoad ? smoothstep(this.homeMarks.village - 30, this.homeMarks.village + 8, hit.s) : 0;
-            // The field track has shallow ruts and runs nearly flush with the cultivated ground.
-            const sink = (road === this.fieldRoad ? 0.32 : zone.surface === 'asphalt' ? 0.5 : 1.15) * fade;
-            const target = street - sink;
-            const carved = d < half + 2.6 ? target : lerp(target, h, smoothstep(half + 2.6, half + 18, d));
+            const rail = this.railLine;
+            const railDist = Math.abs((z - rail.cz) * rail.dx - (x - rail.cx) * rail.dz);
+            const bench = (forest?.weight ?? 0) * smoothstep(5, 12, railDist);
+            const sink = (road === this.fieldRoad ? 0.32 : zone.surface === 'asphalt' ? 0.5 : lerp(1.15, 0.58, bench)) * fade;
+            const shelf = forest ? 0.2 * bench * smoothstep(0.55, 4.6, forest.main - forest.bypass)
+              * smoothstep(2.5, 5, forest.main - hit.lat) : 0;
+            const bedDepth = road.id === 'hunters-track' ? lerp(sink, 0.74, hunterMireBanks(hit.s)) : sink;
+            const legacy = lerp(street - bedDepth + shelf, h, smoothstep(half + lerp(2.6, 8.5, bench), half + 18, d));
+            let carved = legacy;
+            if (forest) {
+              // Grade the woodland floor across the lane. The finer triangles below carry its actual ruts.
+              const woodland = forest.weight * smoothstep(14.2, 24, railDist);
+              const crossfall = homeForestCrossfall(hit.s, clamp(hit.lat, -12, 12));
+              const apron = homeForestShoulder(hit.s, Math.sign(hit.lat) || 1, 1);
+              const floor = lerp(street - 0.025 + shelf + crossfall, h, smoothstep(half + apron, half + 22, d));
+              carved = lerp(legacy, floor, woodland);
+            }
+            const woodland = woodlandVergeWeight(road, hit.s);
+            if (woodland > 0) {
+              const fall = woodlandCrossfall(road, hit.s) * clamp(hit.lat, -10, 10);
+              const bed = lerp(zone.surface === 'asphalt' ? 0.28 : 0.43, 0.11, smoothstep(half + 1, half + 9, d));
+              const floor = lerp(street + fall - bed, h, smoothstep(half + 9, half + 23, d));
+              carved = lerp(legacy, lerp(h, floor, woodlandEndFade(road, hit.s)), woodland);
+            }
+            carved = lerp(carved, h, smoothstep(0, 0.7, ruralTrackGroundWeight(road, hit.s)));
             if (village <= 0) h = carved;
             else {
               const lane = 1 - smoothstep(half + 2.6, half + 9, d);
@@ -1042,15 +1291,221 @@ export class Ground {
   }
 
   terrainAt(x: number, z: number): number {
+    return this.gridHeight(x, z, true);
+  }
+
+  private gridHeight(x: number, z: number, ruralTrack: boolean): number {
     const fx = clamp((x - this.minX) / this.step, 0, this.nx - 1.001);
     const fz = clamp((z - this.minZ) / this.step, 0, this.nz - 1.001);
     const ix = Math.floor(fx), iz = Math.floor(fz);
     const tx = fx - ix, tz = fz - iz;
     const i = iz * this.nx + ix;
-    const h = this.heights;
+    const cut = ruralTrack ? this.ruralTrackTerrainCells.get(i) : undefined;
+    if (cut) {
+      const u = tx * RURAL_TRACK_TERRAIN_DIVISIONS, v = tz * RURAL_TRACK_TERRAIN_DIVISIONS;
+      const a = Math.floor(u), b = Math.floor(v);
+      return this.interpolateTerrain(cut, b * RURAL_STRIDE + a, RURAL_STRIDE, u - a, v - b);
+    }
+    return this.interpolateTerrain(this.heights, i, this.nx, tx, tz);
+  }
+
+  private interpolateTerrain(h: Float32Array, i: number, stride: number, tx: number, tz: number): number {
     // match the triangle split used by the rendered grid
-    if (tx + tz <= 1) return h[i] + (h[i + 1] - h[i]) * tx + (h[i + this.nx] - h[i]) * tz;
-    return h[i + this.nx + 1] + (h[i + this.nx] - h[i + this.nx + 1]) * (1 - tx) + (h[i + 1] - h[i + this.nx + 1]) * (1 - tz);
+    if (tx + tz <= 1) return h[i] + (h[i + 1] - h[i]) * tx + (h[i + stride] - h[i]) * tz;
+    return h[i + stride + 1] + (h[i + stride] - h[i + stride + 1]) * (1 - tx) + (h[i + 1] - h[i + stride + 1]) * (1 - tz);
+  }
+
+  /** Refine track beds and their near ground with the same triangles the renderer uses. */
+  private buildRuralTrackTerrain(): void {
+    const div = RURAL_TRACK_TERRAIN_DIVISIONS;
+    const cells = new Map<number, Set<Road>>();
+    for (const road of this.roads) for (const p of road.samples) {
+      const kaiynly = kaiynlyVergeWeight(road, p.s) > 0;
+      if (!kaiynly && ruralTrackGroundWeight(road, p.s) <= 0) continue;
+      const r = kaiynly ? KAIYNLY_TERRAIN_RADIUS : road.zoneAt(p.s).width / 2 + 4;
+      const ix0 = Math.floor((p.x - r - this.minX) / this.step), ix1 = Math.floor((p.x + r - this.minX) / this.step);
+      const iz0 = Math.floor((p.z - r - this.minZ) / this.step), iz1 = Math.floor((p.z + r - this.minZ) / this.step);
+      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const key = iz * this.nx + ix;
+        let roads = cells.get(key);
+        if (!roads) cells.set(key, roads = new Set());
+        roads.add(road);
+      }
+    }
+    for (const [key, roads] of cells) {
+      const iz = Math.floor(key / this.nx), ix = key % this.nx;
+      const heights = new Float32Array(RURAL_STRIDE ** 2);
+      const hasStub = roads.has(this.stub);
+      let changed = false;
+      for (let j = 0; j <= div; j++) for (let i = 0; i <= div; i++) {
+        const x = this.minX + (ix + i / div) * this.step, z = this.minZ + (iz + j / div) * this.step;
+        let y = this.gridHeight(x, z, false);
+        const ground = y;
+        for (const road of roads) {
+          const hit = this.nearestRoad(x, z, 8, road);
+          if (!hit) continue;
+          const { s, lat } = hit;
+          const weight = ruralTrackGroundWeight(road, s);
+          const zone = road.zoneAt(s), half = zone.width / 2, a = Math.abs(lat);
+          if (weight > 0 && a < half + 2.7) {
+            const taper = 1 - smoothstep(half + 0.45, half + 2.7, a);
+            const edge = road.detail(s, lat < 0 ? -half : half, zone);
+            const bed = lerp(-0.91, edge - 0.10, smoothstep(half - 0.35, half + 0.6, a));
+            const grade = this.centerY(hit.sample, hit.along) + this.ruralCrossfallAt(road, s) * lat;
+            const cut = Math.max(0, ground - (grade + bed)) * Math.sqrt(weight) * taper * this.ruralTrackTipFade(road, s);
+            y = Math.min(y, ground - cut);
+          }
+        }
+        if (hasStub) y = this.kaiynlyTerrainVertex(x, z, y);
+        heights[j * RURAL_STRIDE + i] = y;
+        changed ||= y !== ground;
+      }
+      if (changed) this.ruralTrackTerrainCells.set(key, heights);
+    }
+  }
+
+  private kaiynlyTerrainVertex(x: number, z: number, ground: number): number {
+    const road = this.stub;
+    const hit = this.index.nearest(x, z, KAIYNLY_TERRAIN_RADIUS, (p) => p.road === road);
+    if (!hit) return ground;
+    const p = hit.item;
+    const s = p.s + (x - p.x) * p.tx + (z - p.z) * p.tz;
+    const station = Math.min(s, road.length);
+    const pastEnd = Math.max(0, s - road.length);
+    const weight = kaiynlyVergeWeight(road, station) * (1 - smoothstep(1, 8, pastEnd));
+    if (weight === 0) return ground;
+
+    const f = road.frame(station);
+    const lat = (x - f.x) * f.rx + (z - f.z) * f.rz;
+    const a = Math.abs(lat), side = lat < 0 ? -1 : 1;
+    const blend = weight * (1 - smoothstep(17, 25, a));
+    if (blend === 0) return ground;
+    const zone = road.zoneAt(station), half = zone.width / 2;
+    const d = Math.max(0, a - half);
+    const natural = this.base(x, z);
+    if (d >= 10) return lerp(ground, natural, blend);
+
+    let top = f.y + road.detail(s, clamp(lat, -half, half), zone) - 0.015;
+    if (d > 0) {
+      const edgeLat = side * half, probe = edgeLat + side * 5;
+      const slope = (this.base(f.x + f.rx * probe, f.z + f.rz * probe)
+        - this.base(f.x + f.rx * edgeLat, f.z + f.rz * edgeLat)) / 5;
+      const width = 5.6 + 3.1 * smoothstep(0.015, 0.08, Math.abs(slope))
+        + 1.4 * (noise2(station * 0.025, side * 3.7, 529) - 0.5);
+      top = lerp(top + clamp(slope, -0.08, 0.065) * d, natural, smoothstep(0, width, d));
+    }
+    // Leave space for the independent gravel strip, including the wheel cuts and the
+    // triangles which straddle its edge. Close that space where the road runs out.
+    const bed = lerp(0.32, 0.14, smoothstep(0.3, half, a)) * (1 - smoothstep(0, 1.85, d));
+    const clearance = lerp(bed, Math.min(bed, 0.037), smoothstep(-6, 0, s - road.length))
+      * (1 - smoothstep(0, 1, pastEnd));
+    return lerp(ground, top - clearance, blend);
+  }
+
+  private kaiynlyShoulderHeight(s: number, lat: number, cy: number, ground: number, zone: Zone, weight: number): number {
+    const road = this.stub, side = lat < 0 ? -1 : 1;
+    const half = zone.width / 2, a = Math.abs(lat), d = a - half;
+    const edge = cy + road.detail(s, side * half, zone) - 0.015;
+    const graded = Math.max(ground, lerp(edge, ground, smoothstep(0, 1.85, d)));
+    if (weight === 1) return graded;
+    const legacy = lerp(edge, ground, smoothstep(0, 2.6, d));
+    const entry = smoothstep(0, 8, s - zone.from);
+    if (entry === 1) return lerp(legacy, graded, weight);
+    // Continue the incoming dirt shoulder as the two lane widths meet.
+    const incoming = road.zoneAt(zone.from - 1), incomingHalf = incoming.width / 2;
+    const incomingEdge = cy + road.detail(s, side * incomingHalf, incoming);
+    const incomingVerge = lerp(incomingEdge, ground, smoothstep(0, 2.6, a - incomingHalf));
+    const incomingAtEdge = lerp(incomingEdge, ground, smoothstep(0, 2.6, half - incomingHalf));
+    const apron = incomingVerge + (edge - incomingAtEdge) * (1 - smoothstep(0, 0.9, d));
+    return lerp(lerp(apron, legacy, entry), graded, weight);
+  }
+
+  /** Ground and the woodland road strip meet at this shared cross-section. */
+  woodlandRoadHeight(road: Road, s: number, lat: number, zone = road.zoneAt(s)): number {
+    const { x, y, z, rx, rz } = road.frame(s);
+    const half = zone.width / 2;
+    const side = lat < 0 ? -1 : 1;
+    const offset = road === this.main ? 0 : -0.015;
+    const end = woodlandEndFade(road, s);
+    const crossfall = this.ruralCrossfallAt(road, s);
+    const rural = ruralTrackGroundWeight(road, s);
+    const tip = 1 - rural * (1 - this.ruralTrackTipFade(road, s));
+    const laneY = (lateral: number) => y + crossfall * lateral + road.detail(s, lateral, zone) + offset;
+    if (Math.abs(lat) <= half && end === 1) {
+      const lane = laneY(lat);
+      return tip === 1 ? lane : lerp(this.gridHeight(x + rx * lat, z + rz * lat, false), lane, tip);
+    }
+    const ground = this.terrainAt(x + rx * lat, z + rz * lat);
+    if (end === 0) return ground;
+    if (Math.abs(lat) <= half) {
+      return lerp(ground, laneY(lat), end);
+    }
+    const beyond = Math.abs(lat) - half;
+    const width = woodlandShoulderWidth(road, s, side);
+    const weight = woodlandVergeWeight(road, s);
+    const fall = woodlandCrossfall(road, s) * side * beyond * weight;
+    const edge = laneY(side * half);
+    const dip = smoothstep(0.6, 3.5, beyond) * (1 - smoothstep(3.5, width, beyond));
+    const swale = (noise2(s * 0.085, side * 5.3, 418) - 0.52) * 0.24 * dip * weight;
+    const blend = end * (1 - smoothstep(0, width, beyond));
+    const oldVerge = lerp(ground, edge + fall + swale, blend);
+    if (rural <= 0) return oldVerge;
+    const bank = this.gridHeight(x + rx * lat, z + rz * lat, false);
+    const naturalVerge = lerp(bank, edge + crossfall * side * beyond, blend * tip);
+    return lerp(oldVerge, naturalVerge, rural);
+  }
+
+  private buildHomeForestCells(): void {
+    const road = this.homeRoad, { village } = this.homeMarks;
+    // Include a margin so the fine and coarse grids share the same boundary heights.
+    for (const p of road.samples) {
+      if (p.s < 34 || p.s > village + 2) continue;
+      const ix0 = Math.floor((p.x - 20 - this.minX) / this.step), ix1 = Math.floor((p.x + 20 - this.minX) / this.step);
+      const iz0 = Math.floor((p.z - 20 - this.minZ) / this.step), iz1 = Math.floor((p.z + 20 - this.minZ) / this.step);
+      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const k = iz * this.nx + ix;
+        if (!this.homeForestCells.has(k)) this.homeForestCells.set(k, { ix, iz, relief: new Float32Array(FOREST_STRIDE ** 2) });
+      }
+    }
+    for (const { ix, iz, relief } of this.homeForestCells.values()) {
+      for (let j = 0; j < FOREST_STRIDE; j++) for (let i = 0; i < FOREST_STRIDE; i++) {
+        const x = this.minX + (ix + i / STREET_DIVISIONS) * this.step;
+        const z = this.minZ + (iz + j / STREET_DIVISIONS) * this.step;
+        const hit = this.nearestRoad(x, z, 18);
+        if (hit?.sample.road !== road || hit.s <= 37 || hit.s >= village) continue;
+        const { s, lat } = hit;
+        const zone = road.zoneAt(s), forest = road.forestProfileAt(s, zone);
+        const side = lat < 0 ? -1 : 1;
+        const half = forest ? (side < 0 ? forest.left : forest.right) : zone.width / 2;
+        const beyond = Math.max(0, Math.abs(lat) - half);
+        const rail = this.railLine;
+        const railDist = Math.abs((hit.sample.z - rail.cz) * rail.dx - (hit.sample.x - rail.cx) * rail.dz);
+        // The original coarse rail bed is deeper here. Carry the forest grade further into it.
+        const width = homeForestShoulder(s, side, 1) + 4 * (1 - smoothstep(12, 27, railDist));
+        if (beyond >= width) continue;
+        const verge = 1 - smoothstep(0, width, beyond);
+        const edge = side * Math.min(Math.abs(lat), half);
+        const crossfall = homeForestCrossfall(s, lat) - homeForestCrossfall(s, edge);
+        const roadY = this.centerY(hit.sample, hit.along) + road.detail(s, edge, zone) - 0.015
+          + crossfall * smoothstep(45, 66, s);
+        const blend = verge * smoothstep(37, 45, s) * (1 - forestJoin(s, village));
+        relief[j * FOREST_STRIDE + i] = (roadY - this.terrainAt(x, z)) * blend;
+      }
+    }
+  }
+
+  /** Height added to the coarse terrain by the rendered home-forest triangles. */
+  homeForestReliefAt(x: number, z: number): number {
+    const gx = (x - this.minX) / this.step, gz = (z - this.minZ) / this.step;
+    const ix = Math.floor(gx), iz = Math.floor(gz);
+    const cell = this.homeForestCells.get(iz * this.nx + ix);
+    if (!cell || cell.ix !== ix || cell.iz !== iz) return 0;
+    const lx = (gx - ix) * STREET_DIVISIONS, lz = (gz - iz) * STREET_DIVISIONS;
+    const i = Math.floor(lx), j = Math.floor(lz), u = lx - i, v = lz - j;
+    const k = j * FOREST_STRIDE + i, r = cell.relief;
+    if (u + v <= 1) return r[k] + (r[k + 1] - r[k]) * u + (r[k + FOREST_STRIDE] - r[k]) * v;
+    return r[k + FOREST_STRIDE + 1] + (r[k + FOREST_STRIDE] - r[k + FOREST_STRIDE + 1]) * (1 - u)
+      + (r[k + 1] - r[k + FOREST_STRIDE + 1]) * (1 - v);
   }
 
   private buildField(): void {
@@ -1092,18 +1547,22 @@ export class Ground {
 
   query(x: number, z: number, out: GroundInfo): GroundInfo {
     const tH = this.terrainAt(x, z);
+    const groundY = tH + this.homeForestReliefAt(x, z);
     out.road = null;
     out.onRoad = false;
     out.puddle = false;
     out.water = 0;
     out.tag = '';
-    out.height = tH;
+    out.height = groundY;
     out.s = 0;
     out.lat = 0;
     out.half = 0;
-    let surf: Surface = tH < this.waterAt(x, z) - 0.05 ? 'water' : 'grass';
+    let surf: Surface = groundY < this.waterAt(x, z) - 0.05 ? 'water' : 'grass';
+    let forestWet = 0, forestBypass = 0;
+    let forestRoad = false;
+    let mire = 0, woodlandWet = 0, trailEnd = 1;
     const streetCell = this.urmanlyStreet.cellAt(x, z);
-    if (streetCell && this.urmanlyStreet.sample(streetCell, x, z, out, tH) > 0.53) {
+    if (streetCell && this.urmanlyStreet.sample(streetCell, x, z, out, groundY) > 0.53) {
       surf = 'dirt';
       out.onRoad = true;
     }
@@ -1111,27 +1570,59 @@ export class Ground {
     if (hit) {
       const road = hit.sample.road;
       const zone = road.zoneAt(hit.s);
-      const half = zone.width / 2;
+      const forest = road.forestProfileAt(hit.s, zone);
+      const side = hit.lat < 0 ? -1 : 1;
+      const half = forest ? (side < 0 ? forest.left : forest.right) : zone.width / 2;
       const a = Math.abs(hit.lat);
       out.road = road; out.s = hit.s; out.lat = hit.lat; out.half = half; out.tag = zone.tag;
       if (!this.isVillageStreet(road, zone) || this.urmanlyStreet.cells.size === 0) {
         const cy = this.centerY(hit.sample, hit.along);
         const join = road === this.homeRoad ? forestJoin(hit.s, this.homeMarks.village) : 0;
+        const end = woodlandEndFade(road, hit.s);
+        const woodland = woodlandVergeWeight(road, hit.s) > 0 || end < 1 || ruralTrackGroundWeight(road, hit.s) > 0;
         if (a <= half) {
-          const roadY = cy + road.detail(hit.s, hit.lat, zone) + (road !== this.main ? -0.015 : 0);
-          out.height = lerp(roadY, out.height, join);
+          if (!forest && end > 0) {
+            const roadY = woodland ? this.woodlandRoadHeight(road, hit.s, hit.lat, zone)
+              : cy + road.detail(hit.s, hit.lat, zone) + (road !== this.main ? -0.015 : 0);
+            out.height = lerp(roadY, out.height, join);
+          }
           surf = road.surfaceAt(hit.s, zone);
-          out.onRoad = true;
+          if (forest && forest.weight > 0) {
+            forestRoad = true;
+            forestWet = homeForestWetAt(forest, hit.lat);
+            forestBypass = homeForestBypassAt(forest, hit.lat);
+            surf = forestWet > 0.48 ? 'mud' : 'dirt';
+          }
+          if (road.id === 'hunters-track') {
+            mire = hunterMire(hit.s, hit.lat);
+            if (mire > 0.45) surf = 'mud';
+          }
+          if (zone.surface === 'dirt') {
+            woodlandWet = woodlandWetness(road, hit.s, hit.lat);
+            if (woodlandWet > 0.43) surf = 'mud';
+          }
+          trailEnd = end;
+          out.onRoad = end > 0.45;
+          if (!out.onRoad) surf = 'grass';
           const cut = road.puddleCut(hit.s, hit.lat);
           out.puddle = cut < -0.01;
           out.water = Math.max(0, -cut * 0.75 - 0.03);
-        } else if (a <= half + 2.6 && zone.surface !== 'wood') {
-          const t = smoothstep(0, 1, (a - half) / 2.6);
-          const edge = cy + road.detail(hit.s, Math.sign(hit.lat) * half, zone);
-          out.height = lerp(edge, out.height, t + (1 - t) * join);
+        } else if (road === this.stub && zone.surface === 'gravel' && zone.tag === 'fields') {
+          const weight = kaiynlyVergeWeight(road, Math.min(hit.s, road.length));
+          const shoulder = this.kaiynlyShoulderHeight(hit.s, hit.lat, cy, groundY, zone, weight);
+          out.height = lerp(shoulder, groundY, smoothstep(0, 1, hit.s - road.length));
+          if (!out.onRoad && a <= half + 2.6) surf = 'grass';
+        } else if (woodland && a <= half + woodlandShoulderWidth(road, hit.s, side)) {
+          out.height = end === 0 ? groundY : this.woodlandRoadHeight(road, hit.s, hit.lat, zone);
+          if (!out.onRoad) surf = 'grass';
+        } else if (!forest && zone.surface !== 'wood' && a <= half + 2.6) {
+          const edge = cy + road.detail(hit.s, side * half, zone);
+          const shoulder = smoothstep(half, half + 2.6, a);
+          out.height = lerp(edge, out.height, lerp(shoulder, 1, join));
           if (!out.onRoad) surf = 'grass';
         }
       }
+      out.height = this.sharedJunctionHeight(x, z, out.height, hit);
     }
     if (surf === 'grass' && this.farmyardContains?.(x, z)) surf = 'gravel';
     let onPad = false;
@@ -1143,6 +1634,10 @@ export class Ground {
       if (Math.abs(lx) <= pad.hw && Math.abs(lz) <= pad.hd) {
         out.height = pad.y + pad.grade.x * lx + pad.grade.z * lz;
         surf = pad.surface;
+        forestRoad = false;
+        mire = 0;
+        woodlandWet = 0;
+        trailEnd = 1;
         onPad = true;
       }
     }
@@ -1154,7 +1649,27 @@ export class Ground {
     out.mu = p.mu;
     out.crr = p.crr;
     out.rough = p.rough;
-    if (surf === 'mud' && out.road) {
+    if (trailEnd < 1) {
+      out.crr = lerp(SURF.grass.crr, SURF.dirt.crr, trailEnd);
+      out.mu = lerp(SURF.grass.mu, SURF.dirt.mu, trailEnd);
+      out.rough = lerp(SURF.grass.rough, SURF.dirt.rough, trailEnd);
+    } else if (forestRoad) {
+      const firmDrag = lerp(SURF.dirt.crr, 0.034, forestBypass);
+      out.crr = lerp(firmDrag, SURF.mud.crr, forestWet) + 0.10 * forestWet ** 2 * (this.thaw ? 1.45 : 1);
+      out.mu = lerp(lerp(SURF.dirt.mu, 0.66, forestBypass), SURF.mud.mu - 0.03, forestWet);
+      out.rough = lerp(lerp(SURF.dirt.rough, 0.34, forestBypass), SURF.mud.rough, forestWet);
+    } else if (mire > 0) {
+      out.crr = lerp(SURF.dirt.crr, 0.29, mire) + (this.thaw ? 0.04 * mire ** 2 : 0);
+      out.mu = lerp(SURF.dirt.mu, 0.49, mire);
+      out.rough = lerp(SURF.dirt.rough, SURF.mud.rough, mire);
+      if (surf === 'dirt') out.crr = lerp(out.crr, SURF.dirt.crr, this.snow);
+    } else if (woodlandWet > 0) {
+      const clay = 0.085 + 0.07 * (out.road?.bogAt(out.s) ?? 0);
+      out.crr = lerp(SURF.dirt.crr, SURF.mud.crr, woodlandWet) + clay * woodlandWet ** 2 * (this.thaw ? 1.35 : 1);
+      out.mu = lerp(SURF.dirt.mu, 0.49, woodlandWet);
+      out.rough = lerp(SURF.dirt.rough, SURF.mud.rough, woodlandWet);
+      if (surf === 'dirt') out.crr = lerp(out.crr, SURF.dirt.crr, this.snow);
+    } else if (surf === 'mud' && out.road) {
       const zone = out.road.zoneAt(out.s);
       // the deep holes of the mud section suck harder than 1st gear in high range can
       // pull (~7 kN): rush them or engage the low range. Roadside bogs stay milder.

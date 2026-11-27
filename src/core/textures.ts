@@ -753,6 +753,40 @@ export function createTextures() {
       dots(g, w, h, r, 100, ['rgba(126,111,96,0.55)', 'rgba(210,198,174,0.65)'], 2, 1);
     }, { seed: 147 }),
 
+    forestLitter: paint(128, 128, (g, w, h, r) => {
+      noiseFill(g, w, h, 149, [91, 81, 69], 18, 11, 0.7);
+      const leaves = ['#68523e', '#876b50', '#a98359', '#624c3c', '#5e6041'];
+      for (let i = 0; i < 420; i++) {
+        const x = r() * w, y = r() * h;
+        const angle = r() * Math.PI * 2;
+        const size = 0.9 + r() * 1.8;
+        const needle = r() < 0.65;
+        g.fillStyle = leaves[Math.floor(r() * leaves.length)];
+        for (const dx of [-w, 0, w]) for (const dy of [-h, 0, h]) {
+          if (x + dx < -5 || x + dx > w + 5 || y + dy < -5 || y + dy > h + 5) continue;
+          g.save();
+          g.translate(x + dx, y + dy);
+          g.rotate(angle);
+          g.fillRect(0, 0, size * (needle ? 1.9 : 1.1), needle ? 0.55 : size * 0.55);
+          g.restore();
+        }
+      }
+    }, { seed: 149 }),
+
+    // Directionless loam. Wheel tracks and litter are shaded in the world, not baked into the tile.
+    woodlandEarth: paint(128, 128, (g, w, h, r) => {
+      noiseFill(g, w, h, 163, [124, 98, 70], 24, 15, 1.2);
+      for (let i = 0; i < 26; i++) {
+        const x = r() * w, y = r() * h, rad = 7 + r() * 18;
+        g.fillStyle = rgba(72 + r() * 30, 58 + r() * 16, 42, 0.16 + r() * 0.22);
+        g.beginPath();
+        g.ellipse(x, y, rad, rad * (0.5 + r() * 0.7), r() * 6.28, 0, Math.PI * 2);
+        g.fill();
+      }
+      dots(g, w, h, r, 740, ['rgba(168,140,102,0.5)', 'rgba(86,68,48,0.55)', 'rgba(58,48,36,0.45)', 'rgba(146,132,104,0.35)'], 1, 2);
+      dots(g, w, h, r, 90, ['rgba(96,104,64,0.32)', 'rgba(118,90,60,0.38)'], 2, 1);
+    }, { seed: 163 }),
+
     mud: paint(64, 64, (g, w, h, r) => {
       noiseFill(g, w, h, 51, [84, 66, 48], 16, 8, 0.8);
       for (const cx of [0.35, 0.65]) {
