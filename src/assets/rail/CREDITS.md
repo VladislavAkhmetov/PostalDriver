@@ -5,3 +5,7 @@
 ## Freight locomotive engine
 
 The freight locomotive uses a field recording of the engine of an ÖBB class 2043 by nibblearts. The loop uses the running engine around 4:12–4:23, downmixed to mono, filtered, level-adjusted and crossfaded. [Motor 2043.mp3 on Freesound](https://freesound.org/people/nibblearts/sounds/194470/) · [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/)
+
+## Freight wheels, diesel horn and crossing bell
+
+The source recordings and edits are documented in the [credits shipped with the railway audio](../../../public/sound-samples/rail/CREDITS.md).
