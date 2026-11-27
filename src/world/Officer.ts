@@ -222,12 +222,13 @@ export class Officer {
       h.attach('PalmR', grip);
 
       const cuff = palm.clone().addScaledVector(ends.R.dir, -0.012);
-      const loop = mesh(new THREE.TorusGeometry(0.046, 0.004, 6, 16), M.black);
+      const loopR = h.body === 'gai' ? 0.064 : 0.046;
+      const loop = mesh(new THREE.TorusGeometry(loopR, 0.004, 6, 16), M.black);
       loop.position.copy(cuff);
       loop.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), ends.R.dir);
       h.attach('LowerArmR', loop);
       const wrist = new THREE.Object3D();
-      wrist.position.copy(cuff).addScaledVector(normal, 0.046);
+      wrist.position.copy(cuff).addScaledVector(normal, loopR);
       h.attach('LowerArmR', wrist);
 
       const rod = new THREE.Group();
@@ -432,7 +433,7 @@ export class Officer {
       h.orientPalm('R', fingers, _w.crossVectors(forward, fingers));
     }
     this.updateBaton(dt, this.mode === 'idle' && !speaking ? twirl : 0,
-      this.mode === 'talk' || this.mode === 'salute' || this.mode === 'farewell' || this.mode === 'sit' || (this.mode === 'idle' && speaking));
+      this.mode === 'talk' || this.mode === 'chat' || this.mode === 'salute' || this.mode === 'farewell' || this.mode === 'sit' || (this.mode === 'idle' && speaking));
     if (saluting && this.saluteLeft !== null) {
       this.saluteLeft -= dt;
       if (this.saluteLeft <= 0) this.setMode('idle');

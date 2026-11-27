@@ -19,7 +19,7 @@ import {
 } from './Props';
 import { buildFarmyard, farmCowPlaces, farmyardFootprint } from './Farmyard';
 import { Railway, RailSound } from './Railway';
-import { barrierArm, BILLBOARDS, billboard, billboardTex, cafe, chimney, crossingBooth, gaiPost, gasStation, grainElevator, pylon, stela, vendorStall } from './Roadside';
+import { BILLBOARDS, billboard, billboardTex, cafe, chimney, crossingBooth, gaiPost, gasStation, grainElevator, pylon, stela, vendorStall } from './Roadside';
 import { Traffic, TrafficSound } from './Traffic';
 import { HorseTraffic } from './HorseTraffic';
 import { buildVehicle, setVehicleLamps } from './Vehicles';
@@ -3308,9 +3308,10 @@ export class World {
     putRoad(this.ground.homeRoad, 20, yieldSign(), 0.9, 0.9, 2.2, 1, -1);
     putRoad(this.ground.homeRoad, 8, directionSign([['Ключевск', '1']], 'right'), 2.2, 1.1, 2.3, 2, -1);
     put(m.potholesFrom - 40, warningSign('uneven'), 1.0, 1.0, 2.2);
-    // 60 zone around the GAI post, both directions
+    // 60 zone around the GAI post, both directions (plus after the Urmanly merge)
     put(m.town + 170, limitSign(60), 0.9, 0.9, 2.2);
     put(m.town + 490, limitSign(60), 0.9, 0.9, 2.2, 1, -1);
+    put(m.home - 15, limitSign(60), 0.9, 0.9, 2.2, 1, -1);
     put(m.town + 470, limitSign(60, true), 0.9, 0.9, 2.2);
     put(m.junction - 150, directionSign([['Сосновка', '1'], ['Заречье', '3']], 'right'), 2.4, 1.2, 2.3, 2);
     put(m.junction + 60, directionSign([['Сосновка', '1'], ['Заречье', '3']], 'up'), 2.0, 1.0, 2.2, 2);
@@ -3665,13 +3666,12 @@ export class World {
     stela(b, sp, sign, cols);
     this.exclusions.push({ x: sp.x, z: sp.z, r: 10 });
 
-    // GAI post with a lay-by, a raised barrier, a patrol car and an inspector
+    // GAI post with a lay-by, a patrol car and an inspector
     const sG = m.town + 330;
     const gp = this.place(sG, half(sG) + 9);
     gp.y = this.groundMin(gp, 4, 4);
     gaiPost(b, gp, sign, cols);
     this.exclusions.push({ x: gp.x, z: gp.z, r: 16 });
-    barrierArm(b, this.place(sG - 14, half(sG) + 0.8, false), half(sG) + 0.2, 1.25, sign);
     {
       // today's patrol car at the post: the saloon or the 4×4 (Police picks one per run);
       // a single moving collider, sized for whichever is on duty

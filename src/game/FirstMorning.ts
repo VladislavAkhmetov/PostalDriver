@@ -230,7 +230,7 @@ export class FirstMorning {
         skip: (c) => c.ms !== null && c.ms < g.marks.home - 8 },
       { id: 'turn', at: () => true, line: () => `Теперь ${this.turnWord} — к посёлку. Руль плавно, газ потом.`,
         done: (c) => c.ms !== null && c.ms < g.marks.home - 12, already: (c) => c.ms !== null && c.ms < g.marks.home - 12, alreadyLine: '' },
-      { id: 'gai-ask', at: (c) => c.ms !== null, line: () => `Притормози-ка у поста — к Кузьмину заедем, поздороваемся. Карман у будки — ${this.laybyWord}, за шлагбаумом. Встань там — и на ручник.`,
+      { id: 'gai-ask', at: (c) => c.ms !== null, line: () => `Притормози-ка у поста — к Кузьмину заедем, поздороваемся. Карман у будки — ${this.laybyWord}. Встань там — и на ручник.`,
         hint: ['Пост ГАИ: встать в кармане на ручник', 'S · Пробел'], enter: () => { this.assist = 25; },
         done: (c) => c.kmh < 1 && c.toPost < 45 && (c.v.handbrake || this.stillT > 2), onDone: () => { this.pulledIn = true; },
         skip: (c) => c.ms !== null && c.ms < this.world.gai.sPost - 70, skipLine: 'Проехал! Ну ладно — из Уфы ему позвоню, привет передам.' },
