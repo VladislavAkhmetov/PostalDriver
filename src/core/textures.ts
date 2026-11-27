@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp, mulberry32, RNG, tileNoise } from './math';
+import { clamp, mulberry32, RNG, smoothstep, tileNoise } from './math';
 
 export const NARROW = '"PT Sans Narrow", "Arial Narrow", Arial, sans-serif';
 export const SANS = '"PT Sans", Arial, sans-serif';
@@ -422,6 +422,197 @@ export function gasServiceSign(): THREE.CanvasTexture {
   }, { repeat: false });
 }
 
+/** Weathered timber signboard with high-contrast directional arrows for rural back-road junctions. */
+export function woodDirectionSign(lines: [string, 'left' | 'right' | 'up'][]): THREE.CanvasTexture {
+  return paint(256, 96, (g, w, h, r) => {
+    g.fillStyle = '#4a3522';
+    g.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y += 2) {
+      g.fillStyle = y % 6 === 0 ? 'rgba(20,12,6,0.28)' : 'rgba(255,225,180,0.04)';
+      g.fillRect(0, y, w, 1);
+    }
+    for (let i = 0; i < 42; i++) {
+      g.fillStyle = i % 2 ? 'rgba(24,14,8,0.22)' : 'rgba(205,165,115,0.08)';
+      g.fillRect(Math.floor(r() * w), Math.floor(r() * h), 8 + Math.floor(r() * 28), 1);
+    }
+    g.fillStyle = 'rgba(20,12,6,0.55)';
+    g.fillRect(0, Math.floor(h / 2) - 1, w, 2);
+    g.strokeStyle = '#826242';
+    g.lineWidth = 4;
+    g.strokeRect(2, 2, w - 4, h - 4);
+    g.fillStyle = '#24180e';
+    for (const [nx, ny] of [[9, 9], [w - 11, 9], [9, h - 11], [w - 11, h - 11]]) g.fillRect(nx, ny, 3, 3);
+
+    const drawArrow = (x: number, y: number, dir: 'left' | 'right' | 'up') => {
+      g.fillStyle = '#f6eed8';
+      if (dir === 'right') {
+        g.fillRect(x - 14, y - 3, 16, 6);
+        g.beginPath(); g.moveTo(x + 2, y - 9); g.lineTo(x + 14, y); g.lineTo(x + 2, y + 9); g.closePath(); g.fill();
+      } else if (dir === 'left') {
+        g.fillRect(x - 2, y - 3, 16, 6);
+        g.beginPath(); g.moveTo(x - 2, y - 9); g.lineTo(x - 14, y); g.lineTo(x - 2, y + 9); g.closePath(); g.fill();
+      } else {
+        g.fillRect(x - 3, y - 2, 6, 14);
+        g.beginPath(); g.moveTo(x - 9, y - 2); g.lineTo(x, y - 13); g.lineTo(x + 9, y - 2); g.closePath(); g.fill();
+      }
+    };
+
+    const rowH = h / Math.max(1, lines.length);
+    lines.forEach(([text, dir], i) => {
+      const cy = rowH * (i + 0.5) + 1;
+      g.font = `bold 23px ${NARROW}`;
+      g.fillStyle = '#f6eed8';
+      g.textBaseline = 'middle';
+      if (dir === 'left') {
+        drawArrow(26, cy, 'left');
+        g.textAlign = 'left';
+        g.fillText(text, 46, cy, w - 58);
+      } else if (dir === 'right') {
+        drawArrow(w - 26, cy, 'right');
+        g.textAlign = 'right';
+        g.fillText(text, w - 46, cy, w - 58);
+      } else {
+        drawArrow(26, cy, 'up');
+        g.textAlign = 'left';
+        g.fillText(text, 46, cy, w - 58);
+      }
+    });
+  }, { seed: 74, repeat: false });
+}
+
+function makeFieldDirt(summer: boolean): THREE.CanvasTexture {
+  return paint(128, 512, (g, w, h, r) => {
+    const img = g.createImageData(w, h);
+    const d = img.data;
+    const grassA: [number, number, number] = summer ? [82, 118, 48] : [112, 122, 60];
+    const grassB: [number, number, number] = summer ? [108, 138, 60] : [152, 140, 78];
+    const soilLight: [number, number, number] = [206, 187, 148];
+    const soilBright: [number, number, number] = [219, 202, 165];
+    const soilDark: [number, number, number] = [116, 95, 68];
+
+    for (let y = 0; y < h; y++) {
+      const v = y / h;
+      const swayL = (tileNoise(1.3, v * 8, 8, 8, 411) - 0.5) * 0.032;
+      const swayR = (tileNoise(4.7, v * 8, 8, 8, 412) - 0.5) * 0.032;
+      const medGap = tileNoise(2.5, v * 6, 6, 6, 417) * 0.62 + tileNoise(7.1, v * 18, 18, 18, 418) * 0.38;
+      for (let x = 0; x < w; x++) {
+        const u = x / w;
+        const nFine = tileNoise(u * 48, v * 192, 48, 192, 413);
+        const nMed = tileNoise(u * 16, v * 64, 16, 64, 414);
+        const nPatch = tileNoise(u * 6, v * 20, 6, 20, 415) * 0.65 + tileNoise(u * 14, v * 48, 14, 48, 416) * 0.35;
+
+        const dL = Math.abs(u - (0.336 + swayL));
+        const dR = Math.abs(u - (0.664 + swayR));
+        const dTrack = Math.min(dL, dR);
+
+        // Worn dry-earth tracks vs ragged grassy shoulders and broken central median
+        const trackMask = 1 - smoothstep(0.052, 0.118 + (nMed - 0.5) * 0.05, dTrack);
+        const coreMask = 1 - smoothstep(0.015, 0.058, dTrack);
+
+        const medDist = Math.abs(u - 0.5) - (nMed - 0.5) * 0.045;
+        const medGrass = (1 - smoothstep(0.02, 0.088, medDist)) * smoothstep(0.36, 0.64, medGap + (nFine - 0.5) * 0.25);
+
+        const edgeDist = Math.min(u, 1 - u) + (nMed - 0.5) * 0.075 + (nFine - 0.5) * 0.045;
+        const edgeGrass = 1 - smoothstep(0.11, 0.23, edgeDist);
+        const vergeTuft = smoothstep(0.72, 0.88, nFine) * (1 - smoothstep(0.08, 0.13, dTrack)) * 0.45;
+
+        const grassCover = clamp(Math.max(medGrass, edgeGrass, vergeTuft) * (1 - coreMask * 0.92), 0, 1);
+        const darkMask = smoothstep(0.60, 0.82, nPatch) * (1 - grassCover * 0.5);
+
+        const grain = (nFine - 0.5) * 18 + (r() - 0.5) * 10;
+        let sr = soilLight[0] + (soilBright[0] - soilLight[0]) * coreMask;
+        let sg = soilLight[1] + (soilBright[1] - soilLight[1]) * coreMask;
+        let sb = soilLight[2] + (soilBright[2] - soilLight[2]) * coreMask;
+        sr += (soilDark[0] - sr) * darkMask * 0.72 + grain;
+        sg += (soilDark[1] - sg) * darkMask * 0.72 + grain * 0.9;
+        sb += (soilDark[2] - sb) * darkMask * 0.72 + grain * 0.8;
+
+        const straw = smoothstep(0.45, 0.82, nFine * 0.6 + nMed * 0.4);
+        const gr = grassA[0] + (grassB[0] - grassA[0]) * straw + grain * 0.7;
+        const gg = grassA[1] + (grassB[1] - grassA[1]) * straw + grain * 0.7;
+        const gb = grassA[2] + (grassB[2] - grassA[2]) * straw + grain * 0.5;
+
+        const k = grassCover * (1 - trackMask * 0.45);
+        const i = (y * w + x) * 4;
+        d[i] = cb(sr + (gr - sr) * k);
+        d[i + 1] = cb(sg + (gg - sg) * k);
+        d[i + 2] = cb(sb + (gb - sb) * k);
+        d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    // Fine grass blades & dry earth grit
+    for (let i = 0; i < 900; i++) {
+      const x = Math.floor(r() * w), y = Math.floor(r() * h);
+      const u = x / w;
+      if (u < 0.23 || u > 0.77 || Math.abs(u - 0.5) < 0.08) {
+        g.fillStyle = r() < 0.45 ? 'rgba(176,162,96,0.55)' : 'rgba(66,78,38,0.5)';
+        g.fillRect(x, y, 1, 2 + Math.floor(r() * 3));
+      } else {
+        g.fillStyle = r() < 0.5 ? 'rgba(230,214,178,0.45)' : 'rgba(96,78,56,0.45)';
+        g.fillRect(x, y, 1 + Math.floor(r() * 2), 1);
+      }
+    }
+  }, { seed: 414 });
+}
+
+function makeFieldStubble(): THREE.CanvasTexture {
+  return paint(256, 256, (g, w, h, r) => {
+    const img = g.createImageData(w, h);
+    const d = img.data;
+    const smooth = (e0: number, e1: number, x: number) => {
+      const t = clamp((x - e0) / (e1 - e0), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    for (let y = 0; y < h; y++) {
+      const v = y / h;
+      const swath = tileNoise(0.5, v * 7, 7, 7, 420) * 0.65 + tileNoise(1.5, v * 15, 15, 15, 421) * 0.35;
+      for (let x = 0; x < w; x++) {
+        const u = x / w;
+        const wobble = (tileNoise(u * 6, v * 16, 6, 16, 422) - 0.5) * 0.85;
+        const furrow = 0.5 + 0.5 * Math.sin((v * 28 + wobble) * Math.PI * 2);
+        const groove = smooth(0.22, 0.0, furrow);
+        const ridge = smooth(0.52, 0.96, furrow);
+        const patch = tileNoise(u * 5, v * 5, 5, 5, 423) * 0.6 + tileNoise(u * 16, v * 16, 16, 16, 424) * 0.4;
+        const fine = tileNoise(u * 48, v * 48, 48, 48, 425);
+        const shift = (swath - 0.5) * 18 + (patch - 0.5) * 20 + (fine - 0.5) * 18 + (r() - 0.5) * 10;
+        const cr = 218 + shift + ridge * 16 - groove * 46;
+        const cg = 194 + shift * 0.9 + ridge * 15 - groove * 48;
+        const cbVal = 128 + shift * 0.65 + ridge * 12 - groove * 38;
+        const i = (y * w + x) * 4;
+        d[i] = cb(cr);
+        d[i + 1] = cb(cg);
+        d[i + 2] = cb(cbVal);
+        d[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    // Cut straw flecks along harvest rows and standing stubble tufts (wrapped seamlessly)
+    for (let i = 0; i < 1400; i++) {
+      const x = Math.floor(r() * w), y = Math.floor(r() * h);
+      const horiz = r() < 0.72;
+      const len = horiz ? 2 + Math.floor(r() * 4) : 1;
+      const ht = horiz ? 1 : 2 + Math.floor(r() * 2);
+      g.fillStyle = r() < 0.52
+        ? 'rgba(248,234,174,0.70)'
+        : r() < 0.78
+          ? 'rgba(236,214,144,0.62)'
+          : 'rgba(148,120,72,0.52)';
+      g.fillRect(x, y, len, ht);
+      if (x + len > w) g.fillRect(x - w, y, len, ht);
+      if (y + ht > h) g.fillRect(x, y - h, len, ht);
+    }
+  }, { seed: 419 });
+}
+
+function makeFieldMeadow(): THREE.CanvasTexture {
+  return paint(128, 128, (g, w, h, r) => {
+    noiseFill(g, w, h, 431, [154, 188, 108], 16, 12, 0.85);
+    dots(g, w, h, r, 480, ['rgba(128,166,84,0.55)', 'rgba(182,210,126,0.55)', 'rgba(198,220,142,0.45)'], 1, 2);
+    dots(g, w, h, r, 110, ['rgba(222,216,148,0.45)', 'rgba(116,154,74,0.40)'], 2, 1);
+  }, { seed: 431 });
+}
+
 export function createTextures() {
   const T = {
     grass: paint(64, 64, (g, w, h, r) => {
@@ -478,6 +669,11 @@ export function createTextures() {
       }
       dots(g, w, h, r, 160, ['rgba(140,150,80,0.9)', 'rgba(70,58,40,0.8)']);
     }, { seed: 41 }),
+
+    fieldDirt: makeFieldDirt(false),
+    fieldDirtSummer: makeFieldDirt(true),
+    fieldStubble: makeFieldStubble(),
+    fieldMeadow: makeFieldMeadow(),
 
     urmanlySoil: paint(128, 128, (g, w, h, r) => {
       noiseFill(g, w, h, 147, [181, 161, 136], 16, 13, 1.3);
