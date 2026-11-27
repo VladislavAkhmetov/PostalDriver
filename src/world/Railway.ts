@@ -23,6 +23,19 @@ const DECK = {
 /** Metres along the line over which the rails climb from a side road's level crossing back onto the embankment. */
 const CROSS_RAMP = 45;
 const TRAIN_V = 16;     // ~58 km/h freight
+const JOINT_SPACING = 25;
+const DIESEL_RANGE = 240;
+const WAGON_RANGE = 150;
+const JOINT_RANGE = 105;
+const SHAKE_RANGE = 45;
+// Axle centres along each game model's local Z, measured from its origin.
+const AXLES: Record<FreightModel, readonly number[]> = {
+  teplovoz: [6.09, 4.22, 2.35, -2.35, -4.22, -6.09],
+  vagon1: [4.83, 2.65, -3.17, -5.35],
+  vagon2: [4.99, 2.81, -3.18, -5.36],
+  cisterna1: [4.48, 2.52, -2.51, -4.47],
+  cisterna2: [4.49, 2.53, -2.51, -4.47],
+};
 const FIRST_TRAIN_WAIT = 45;
 const MIN_TRAIN_WAIT = 240;
 const TRAIN_WAIT_VARIATION = 120;
@@ -38,7 +51,35 @@ interface RailSegment {
   bank: boolean;
 }
 
-export interface RailSound { bell: number; train: number; clack: number; horn: number }
+export interface RailEmitter {
+  dx: number;
+  dz: number;
+  gain: number;
+  pitch: number;
+  cutoff: number;
+}
+
+export interface RailSound {
+  bell: number;
+  horn: number;
+  /** 0–1 ground vibration at the listener, zero beyond 45 m. */
+  shake: number;
+  diesel: readonly [RailEmitter, RailEmitter];
+  wagons: RailEmitter;
+  joint: RailEmitter;
+  hitCount: number;
+  /** Seconds since each axle crossed the joint during this simulation step. */
+  hitAges: Float32Array;
+  hitWeights: Float32Array;
+}
+
+function railEmitter(): RailEmitter {
+  return { dx: 0, dz: 0, gain: 0, pitch: 1, cutoff: 0 };
+}
+
+function railGain(distance: number, range: number, near: number): number {
+  return (1 - smoothstep(range * 0.65, range, distance)) * near / (near + distance);
+}
 
 /**
  * Single-track railway crossing the asphalt road: embankment, sleepers, rails,
@@ -52,6 +93,11 @@ export class Railway {
   readonly dx: number; readonly dz: number;
   private h: Float32Array;
   private cars: Car[] = [];
+  // Reused every update. Consumers read it before the next simulation step.
+  private readonly sound: RailSound = {
+    bell: 0, horn: 0, shake: 0, diesel: [railEmitter(), railEmitter()], wagons: railEmitter(), joint: railEmitter(),
+    hitCount: 0, hitAges: new Float32Array(0), hitWeights: new Float32Array(0),
+  };
   private readonly pendingTrainModels = new Map<FreightModel, FreightTemplate>();
   private trainLen = 0;
   private head = 0;
@@ -530,6 +576,9 @@ export class Railway {
     consist[1].group.userData.flip = true;
     this.cars = consist;
     this.trainLen = off;
+    const axleCount = consist.reduce((n, car) => n + AXLES[car.model].length, 0);
+    this.sound.hitAges = new Float32Array(axleCount);
+    this.sound.hitWeights = new Float32Array(axleCount);
     for (let i = 0; i < consist.length; i++) {
       const hd = consist[i].len / 2 + 0.45;
       const hw = 1.6;
@@ -575,6 +624,7 @@ export class Railway {
       this.active = true;
       this.hornDone = false;
     }
+    const previousHead = this.head;
     let tail = 0;
     if (this.active) {
       this.head += this.dir * TRAIN_V * dt;
@@ -613,8 +663,27 @@ export class Railway {
     const yaw = Math.atan2(this.dx * this.dir, this.dz * this.dir);
     const tvx = this.dx * this.dir * TRAIN_V;
     const tvz = this.dz * this.dir * TRAIN_V;
-    let near = 1e9;
-    this.cars.forEach((c, i) => {
+    const rvx = tvx - pvx, rvz = tvz - pvz;
+    const sound = this.sound;
+    sound.diesel[0].gain = sound.diesel[1].gain = sound.shake = sound.hitCount = 0;
+    const wagons = sound.wagons;
+    wagons.gain = wagons.dx = wagons.dz = 0;
+    let wagonWeight = 0;
+    let nearestWagon = WAGON_RANGE;
+    const joint = sound.joint;
+    const listenerU = ox * this.dx + oz * this.dz;
+    // Joints are fixed in world space, with one at the main crossing.
+    const jointU = clamp(Math.round(listenerU / JOINT_SPACING) * JOINT_SPACING, -U, U);
+    joint.dx = this.dx * jointU - ox;
+    joint.dz = this.dz * jointU - oz;
+    const jointDistance = Math.hypot(joint.dx, joint.dz);
+    const sounding = this.active && dt > 0;
+    joint.gain = sounding ? railGain(jointDistance, JOINT_RANGE, 19) : 0;
+    joint.cutoff = lerp(1880, 5700, 1 - smoothstep(4, JOINT_RANGE, jointDistance));
+    const previousPastJoint = this.dir * (previousHead - jointU);
+    const pastJoint = this.dir * (this.head - jointU);
+    for (let i = 0; i < this.cars.length; i++) {
+      const c = this.cars[i];
       const u = this.head - this.dir * c.off;
       const col = this.trainCols[i];
       if (!this.active || Math.abs(u) > U) {
@@ -623,17 +692,17 @@ export class Railway {
         col.z = 1e9;
         col.vx = 0;
         col.vz = 0;
-        return;
+        continue;
       }
-      const [x, z] = this.at(u);
+      const x = this.cx + this.dx * u, z = this.cz + this.dz * u;
       const y = this.heightAt(u) + RAIL_TOP;
       const pitch = -Math.atan2(this.heightAt(u + this.dir * 4) - this.heightAt(u - this.dir * 4), 8);
       c.group.visible = true;
       c.group.position.set(x, y, z);
       const flip = c.group.userData.flip === true;
       c.group.rotation.set(flip ? -pitch : pitch, yaw + (flip ? Math.PI : 0), 0, 'YXZ');
-      const d = Math.hypot(px - x, pz - z);
-      near = Math.min(near, d);
+      const dx = x - px, dz = z - pz;
+      const d = Math.hypot(dx, dz);
       if (d < 85) {
         col.x = x;
         col.z = z;
@@ -646,11 +715,46 @@ export class Railway {
         col.vx = 0;
         col.vz = 0;
       }
-    });
+      if (!sounding) continue;
+      const loco = c.model === 'teplovoz';
+      const edge = 1 - smoothstep(U - 35, U, Math.abs(u));
+      sound.shake = Math.max(sound.shake, (1 - smoothstep(5, SHAKE_RANGE, d)) * (loco ? 1 : 0.38) * edge);
+      if (loco && d < DIESEL_RANGE) {
+        const diesel = sound.diesel[i];
+        diesel.dx = dx;
+        diesel.dz = dz;
+        diesel.gain = railGain(d, DIESEL_RANGE, 38) * edge;
+        const radial = (dx * rvx + dz * rvz) / Math.max(d, 5);
+        diesel.pitch = 343 / (343 + clamp(radial, -60, 75));
+        diesel.cutoff = lerp(950, 4550, 1 - smoothstep(12, DIESEL_RANGE, d));
+      } else if (!loco && d < WAGON_RANGE) {
+        const gain = railGain(d, WAGON_RANGE, 27) * edge;
+        const weight = gain * gain;
+        wagons.dx += dx * weight;
+        wagons.dz += dz * weight;
+        wagonWeight += weight;
+        wagons.gain = Math.max(wagons.gain, gain);
+        nearestWagon = Math.min(nearestWagon, d);
+      }
+      if (joint.gain === 0 || pastJoint < c.off - c.len / 2 || previousPastJoint >= c.off + c.len / 2) continue;
+      const axles = AXLES[c.model];
+      for (let j = 0; j < axles.length; j++) {
+        const axle = c.off - axles[j];
+        if (previousPastJoint >= axle || pastJoint < axle) continue;
+        const hit = sound.hitCount++;
+        sound.hitAges[hit] = (pastJoint - axle) / TRAIN_V;
+        sound.hitWeights[hit] = (loco ? 1 : 0.82) * (j % 2 === 0 ? 1 : 0.88) * edge;
+      }
+    }
+    if (wagonWeight > 0) {
+      wagons.dx /= wagonWeight;
+      wagons.dz /= wagonWeight;
+      wagons.cutoff = lerp(155, 440, 1 - smoothstep(10, WAGON_RANGE, nearestWagon));
+    }
     this.lampMat.emissiveIntensity = 0.6 + dark * 1.2;
     let horn = 0;
     // One crossing blast per approach, within audible range of the locomotive.
-    if (this.active && !this.hornDone && headTo <= 380 && headTo >= 180) {
+    if (sounding && !this.hornDone && headTo <= 380 && headTo >= 180) {
       const [lx, lz] = this.at(this.head);
       const locoD = Math.hypot(px - lx, pz - lz);
       if (locoD < 500) {
@@ -658,12 +762,9 @@ export class Railway {
         horn = 1 - locoD / 600;
       }
     }
-    return {
-      bell: this.boomK > 0 || this.warn ? clamp(1 - Math.hypot(ox, oz) / 260, 0, 1) : 0,
-      train: this.active ? clamp(1 - near / 420, 0, 1) : 0,
-      clack: TRAIN_V / 14,
-      horn,
-    };
+    sound.bell = dt > 0 && (this.boomK > 0 || this.warn) ? clamp(1 - Math.hypot(ox, oz) / 260, 0, 1) : 0;
+    sound.horn = horn;
+    return sound;
   }
 }
 
