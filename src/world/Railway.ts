@@ -52,6 +52,7 @@ interface RailSegment {
 }
 
 export interface RailEmitter {
+  /** Offset from the listener in world metres. */
   dx: number;
   dz: number;
   gain: number;
