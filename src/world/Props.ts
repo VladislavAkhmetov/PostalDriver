@@ -98,7 +98,7 @@ export function yardEntrance(b: Bucket, start: Place, end: Place, solid: boolean
   const p = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, z: (start.z + end.z) / 2, rot: Math.atan2(-dz, dx) };
   // Follow the grade across the opening while keeping the posts and stiles plumb.
   const grade = T(p).multiply(new THREE.Matrix4().makeShear((end.y - start.y) / span, 0, 0, 0, 0, 0));
-  const at = (x: number, y: number, z: number, angle = 0) => grade.clone().multiply(mat(x, y, z, 0, 0, angle));
+  const at = (x: number, y: number, z: number) => grade.clone().multiply(mat(x, y, z));
   const tint = fenceTint(tintRoll, solid);
   const paint = new THREE.Color(tint), fadedWood = new THREE.Color('#e0d6c0');
   const postTint = paint.clone().multiplyScalar(solid ? 0.56 : 0.52);
@@ -106,6 +106,8 @@ export function yardEntrance(b: Bucket, start: Place, end: Place, solid: boolean
   const metal = '#363730';
   const height = solid ? 1.75 : 1.30;
   const foot = 0.04;
+  const front = solid ? 0.04 : 0.03, back = solid ? -0.04 : 0;
+  const stileWidth = 0.105, stileHeight = solid ? height : height * 0.875, railHeight = 0.11;
   const lower = foot + height * 0.28, upper = foot + height * 0.74;
   const left = -span / 2, right = span / 2, divider = right - 1.15;
   const seam = (left + divider) / 2;
@@ -116,33 +118,58 @@ export function yardEntrance(b: Bucket, start: Place, end: Place, solid: boolean
     b.add('flat', boxGeo(0.25, 0.06, 0.25), at(x, postHeight, 0), postTint);
   }
 
-  const ring = new THREE.TorusGeometry(0.075, 0.018, 5, 12);
-  const pull = new THREE.TorusGeometry(0.105, 0.022, 6, 12, Math.PI).rotateZ(Math.PI / 2).rotateY(Math.PI / 2);
+  const ring = new THREE.TorusGeometry(0.075, 0.018, 6, 12);
+  const pull = new THREE.TorusGeometry(0.095, 0.022, 6, 12, Math.PI).rotateZ(Math.PI / 2).rotateY(Math.PI / 2);
+  const picketPaint = paint.clone().multiply(new THREE.Color('#e8e4d8'));
+  const weatheredPicket = paint.clone().multiply(new THREE.Color('#bdb7a8'));
   const leaf = (lo: number, hi: number, hingeSide: -1 | 1, wicket = false) => {
     const width = hi - lo, x = (lo + hi) / 2;
-    const panel = solid ? boxGeo(width, height, 0.08) : planeGeo(width, height, 0, 0, width / 1.6, 1);
-    b.add(solid ? 'boards' : 'picket', panel, at(x, foot + height / 2, 0), tint);
+    const hinge = hingeSide < 0 ? lo : hi;
+    const inset = wicket ? 0.12 : 0.17;
+    let latch = hingeSide < 0 ? hi - inset : lo + inset;
+    if (solid) {
+      b.add('boards', boxGeo(width, height, front - back), at(x, foot + height / 2, 0), tint);
+    } else {
+      // Pointed boards span the original leaf. The open gaps show only the real rear joinery.
+      const count = Math.round(width / 0.20), gap = 0.07;
+      const picketWidth = (width - (count - 1) * gap) / count;
+      const half = picketWidth / 2, pitch = picketWidth + gap;
+      const outline = new THREE.Shape();
+      outline.moveTo(-half, 0);
+      outline.lineTo(half, 0);
+      outline.lineTo(half, stileHeight);
+      outline.lineTo(0, height);
+      outline.lineTo(-half, stileHeight);
+      outline.closePath();
+      const picket = new THREE.ExtrudeGeometry(outline, { depth: front - back, bevelEnabled: false });
+      for (let i = 0; i < count; i++) {
+        b.add('flat', picket, at(lo + half + i * pitch, foot, back), i % 5 === 2 ? weatheredPicket : picketPaint);
+      }
+      latch = lo + half + Math.round((latch - lo - half) / pitch) * pitch;
+    }
+
     const trim = paint.clone().lerp(fadedWood, wicket ? 0.65 : 0.36);
-    const capHeight = wicket ? 0.15 : 0.10;
-    b.add('flat', boxGeo(width, capHeight, 0.15), at(x, foot + height - (wicket ? 0 : capHeight / 2), 0.04), wicket ? trim : railTint);
     for (const side of [-1, 1]) {
       // At the meeting edges one of the stiles catches the light across the gap.
       const stileTint = wicket || (hingeSide < 0 && side > 0) ? trim : railTint;
-      b.add('flat', boxGeo(0.105, height, 0.06), at(x + side * (width - 0.105) / 2, foot + height / 2, 0.06), stileTint);
+      b.add('flat', boxGeo(stileWidth, stileHeight, 0.06), at(x + side * (width - stileWidth) / 2, foot + stileHeight / 2, back - 0.03), stileTint);
     }
-    const braceRun = width - 0.16, braceRise = upper - lower;
-    const brace = boxGeo(Math.hypot(braceRun, braceRise), 0.11, 0.05);
+
+    // The rails butt against the stiles. Flat cuts let the brace bear on both rail faces.
+    const bayWidth = width - 2 * stileWidth, braceRise = upper - lower - railHeight;
+    const braceWidth = 0.11 / Math.sin(Math.atan2(upper - lower, bayWidth));
+    const brace = boxGeo(braceWidth, braceRise, 0.05);
+    const slope = -hingeSide * (bayWidth - braceWidth) / braceRise;
+    const braceFrame = at(x, (lower + upper) / 2, back - 0.025).multiply(new THREE.Matrix4().makeShear(0, 0, slope, 0, 0, 0));
     const braceTint = paint.clone().lerp(fadedWood, hingeSide < 0 ? 0.40 : 0.30).multiplyScalar(solid ? 0.90 : 0.77);
-    b.add('flat', brace, at(x, (lower + upper) / 2, 0.065, -hingeSide * Math.atan2(braceRise, braceRun)), braceTint);
+    b.add('flat', brace, braceFrame, braceTint);
     for (const y of [lower, upper]) {
-      b.add('flat', boxGeo(width, 0.11, 0.065), at(x, y, 0.065), railTint);
-      const hinge = hingeSide < 0 ? lo : hi;
-      b.add('flat', boxGeo(0.28, 0.085, 0.055), at(hinge, y, 0.105), metal);
+      b.add('flat', boxGeo(bayWidth, railHeight, 0.065), at(x, y, back - 0.0325), railTint);
+      b.add('flat', boxGeo(0.28, 0.085, 0.03), at(hinge, y, back - 0.073), metal);
     }
-    const latch = wicket ? lo + 0.085 : hingeSide < 0 ? hi - 0.17 : lo + 0.17;
     const y = foot + height * 0.58;
-    b.add('flat', boxGeo(0.13, wicket ? 0.29 : 0.20, 0.06), at(latch, y, 0.075), metal);
-    b.add('flat', wicket ? pull : ring, at(latch, y, wicket ? 0.115 : 0.12), '#a99c7e');
+    b.add('flat', boxGeo(0.11, wicket ? 0.24 : 0.18, 0.016), at(latch, y, front + 0.008), metal);
+    b.add('flat', wicket ? pull : ring, at(latch, y, front + (wicket ? 0.012 : 0.030)), '#a99c7e');
   };
   leaf(left + 0.11, seam - 0.034, -1);
   leaf(seam + 0.034, divider - 0.11, 1);
