@@ -511,8 +511,7 @@ async function boot(): Promise<void> {
       case 'window': cabin.windWindow(); break;
       case 'vent': cabin.toggleVent(); audio.click(0.65, cabin.ventOn); ui.toast(cabin.ventOn ? 'Обдув стекла включён' : 'Обдув стекла выключен'); ui.clearHint('mist'); break;
       case 'timeOfDay':
-        if (riverPass) ui.toast('Освещение меняется по ходу участка');
-        else if (sandbox) {
+        if (riverPass || sandbox) {
           ui.toast(`Время суток: ${atmo.cycleClock()}`);
           horseClock.setSandboxHour(atmo.fixedHour);
           country.alignHerd(horseClock.phase(atmo.fixedHour));
@@ -1441,7 +1440,7 @@ async function boot(): Promise<void> {
 
     const volume = document.createElement('label');
     volume.className = 'set-row';
-    volume.textContent = 'Звуки реки';
+    volume.textContent = 'Лес и река';
     const slider = document.createElement('input');
     slider.type = 'range';
     slider.min = '0'; slider.max = '1'; slider.step = '0.01'; slider.value = String(riverVolume);
@@ -1732,7 +1731,7 @@ async function boot(): Promise<void> {
     // falling snow melts on the warm glass: the wipers have work in winter too
     const onGlass = Math.max(atmo.state.rain, atmo.state.snow * 0.5);
     cabin.update(dt, vehicle, onGlass, atmo.state.dark);
-    riverSound?.update(dt, metresFromBridge, atmo.state.rain, Math.abs(vehicle.speedKmh), clamp(cabin.windowOpening, 0, 1));
+    riverSound?.update(metresFromBridge, atmo.state.rain, Math.abs(vehicle.speedKmh), clamp(cabin.windowOpening, 0, 1));
     grandpaSeat.update(dt); aliaSeat.update(dt); rashitSeat.update(dt);
     world.honk = horn;
     world.setWeather(atmo.state.rain);

@@ -85,7 +85,7 @@ void main() {
 const SKY_FS = /* glsl */ `
 uniform vec3 zenith; uniform vec3 horizon; uniform vec3 fogC; uniform vec3 sunDir; uniform vec3 sunC;
 uniform float cloud; uniform float time; uniform float flash; uniform float haze;
-uniform float pass; uniform float rays;
+uniform float pass; uniform float rays; uniform float daylight;
 varying vec3 vDir;
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
@@ -124,7 +124,8 @@ void main() {
       float litSlope = c2 - fbm(uv2 + normalize(sunDir.xz) * 0.20);
       float sunlight = clamp(0.48 + litSlope * 5.0 - (c2 - lo) * 1.9, 0.0, 1.0);
       vec3 base = mix(vec3(0.27, 0.35, 0.46), vec3(0.14, 0.19, 0.25), cloud);
-      vec3 crest = mix(vec3(0.95, 1.02, 1.14), sunC * 1.75, pow(sd, 2.3));
+      base = mix(zenith * 0.75, base, daylight);
+      vec3 crest = mix(horizon, mix(vec3(0.95, 1.02, 1.14), sunC * 1.75, pow(sd, 2.3)), daylight);
       sky = mix(sky, mix(base, crest, sunlight), coverage * smoothstep(0.0, 0.09, d.y));
       float visibleSun = 1.0 - smoothstep(lo - 0.09, lo + 0.05, c2);
       sky += sunC * visibleSun * (0.85 * pow(sd, 58.0) + 3.2 * smoothstep(0.99968, 0.99991, sd));
@@ -168,7 +169,7 @@ export class Atmosphere {
         zenith: { value: new THREE.Color() }, horizon: { value: new THREE.Color() }, fogC: { value: new THREE.Color() },
         sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunC: { value: new THREE.Color() },
         cloud: { value: 0 }, time: { value: 0 }, flash: { value: 0 }, haze: { value: 1 },
-        pass: { value: 0 }, rays: { value: 0 },
+        pass: { value: 0 }, rays: { value: 0 }, daylight: { value: 1 },
       },
     });
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(900, 24, 12), this.skyMat);
@@ -264,7 +265,15 @@ export class Atmosphere {
     let i = 0;
     while (i < RIVER_LIGHT.length - 2 && at > RIVER_LIGHT[i + 1].at) i++;
     const a = RIVER_LIGHT[i], b = RIVER_LIGHT[i + 1];
-    return this.blendKey(a, b, smoothstep(a.at, b.at, at));
+    const weather = this.blendKey(a, b, smoothstep(a.at, b.at, at));
+    if (this.clockHour === null) return weather;
+    const light = this.atHour(weather, this.clockHour);
+    const mist = smoothstep(4, 6, this.clockHour) * (1 - smoothstep(6, 9, this.clockHour));
+    const valley = 1 - smoothstep(15, 115, Math.abs(at));
+    light.fogNear = lerp(weather.fogNear, 8, mist);
+    light.fogFar = lerp(weather.fogFar, lerp(170, 100, valley), mist);
+    light.fog = '#' + new THREE.Color(light.fog).lerp(new THREE.Color('#bdc5cb'), mist * 0.72).getHexString();
+    return light;
   }
 
   /** How wet the track should stay: damp before the shower, soaked through it and after the bridge. */
@@ -323,6 +332,8 @@ export class Atmosphere {
     (u.fogC.value as THREE.Color).set(w.fog);
     (u.sunDir.value as THREE.Vector3).copy(dir);
     (u.sunC.value as THREE.Color).set(w.sunColor);
+    u.daylight.value = this.riverPass ? smoothstep(0, 0.5, w.sunInt) : 1;
+    if (this.riverPass) (u.sunC.value as THREE.Color).multiplyScalar(u.daylight.value);
     u.cloud.value = w.cloud;
     u.time.value = this.time;
     u.flash.value = flick * 0.6;
