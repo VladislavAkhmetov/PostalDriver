@@ -68,7 +68,8 @@ export function makeHayMeadow(ground: Ground, at: THREE.Vector3, yaw: number, co
   const rng = mulberry32(30);
   const look = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
   const verge = new THREE.Vector3(look.z, 0, -look.x);
-  for (const [side, along] of [[-5.2, 0], [-8, 7], [-10, -9]]) {
+  // Group the stacks well beyond the garden-side shoulder, across the lane from the rider's stop.
+  for (const [side, along] of [[-16, 0], [-18.5, 6], [-19.5, -5]]) {
     const { x, z } = at.clone().addScaledVector(verge, side).addScaledVector(look, along);
     haystack(bucket, { x, z, y: ground.height(x, z), rot: rng() * 6 }, rng, colliders);
   }

@@ -2,6 +2,7 @@ import { build } from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
+import { Box3, Color, Vector3 } from 'three';
 
 // Fence frontage along the village streets: curve pieces, gate joints, plot seams, herd slots.
 const result = await build({
@@ -163,6 +164,10 @@ const entrances = cafeColliders.filter(c => c.box && c.hw > 2.25 && c.hw < 2.65 
 assert.equal(entrances.length, 8, 'every cafe yard needs a gate and wicket');
 ground.urmanlyStreet.bake();
 let boardEntrances = 0;
+let checkedLeaves = 0;
+const epsilon = 1e-5;
+const near = (a, b) => Math.abs(a - b) < epsilon;
+const overlap = (a, b, axis) => Math.min(a.max[axis], b.max[axis]) - Math.max(a.min[axis], b.min[axis]);
 for (const [i, gate] of entrances.entries()) {
   const station = ground.main.nearestS(gate.x, gate.z);
   const house = cafeHouses[i];
@@ -173,56 +178,135 @@ for (const [i, gate] of entrances.entries()) {
     const e = part.matrix.elements;
     const [x, z] = local(e[12], e[14]);
     return { ...part, x, z, shape: part.geometry.parameters ?? {} };
-  }).filter(p => Math.abs(p.x) <= gate.hw + 0.03 && Math.abs(p.z) < 0.16);
-
-  const panels = parts.filter(p => ['boards', 'picket'].includes(p.key) && p.shape.width > 0.85 && p.shape.width < 1.95)
-    .sort((a, b) => a.x - b.x);
-  assert.equal(panels.length, 3, 'two leaves and a separate wicket must be visible');
-  const [left, right, wicket] = panels;
-  assert(left.key === right.key && right.key === wicket.key && left.tint === right.tint && right.tint === wicket.tint);
-  const solid = left.key === 'boards';
+  }).filter(p => Math.abs(p.x) <= gate.hw + 0.03 && Math.abs(p.z) < 0.35);
+  const posts = parts.filter(p => p.shape.width === 0.20 && p.shape.depth === 0.20).sort((a, b) => a.x - b.x);
+  assert.equal(posts.length, 3, 'entrance needs two end posts and a wicket post');
+  const [firstPost, divider, lastPost] = posts;
+  const solid = firstPost.shape.height > 2;
   boardEntrances += Number(solid);
-  assert(panels.every(p => p.shape.height === (solid ? 1.75 : 1.30)), 'gate height disagrees with the fence');
-  const seam = right.x - left.x - (left.shape.width + right.shape.width) / 2;
-  assert(seam > 0.02 && seam < 0.08 && Math.abs(left.shape.width - right.shape.width) < 0.01);
-  assert(wicket.shape.width < left.shape.width && wicket.x > right.x);
-  const cap = parts.find(p => p.key === 'flat' && p.shape.width === wicket.shape.width && p.shape.height === 0.15);
-  assert(cap && Math.abs(cap.x - wicket.x) < 0.01 && cap.matrix.elements[13] > wicket.matrix.elements[13] + wicket.shape.height / 2 - 0.01,
-    'wicket needs its own raised wooden cap');
-  const handles = parts.filter(p => p.geometry.type === 'TorusGeometry');
-  assert.equal(handles.length, 3, 'missing roadside handles');
-  const pull = handles.find(p => Math.abs(p.x - wicket.x) < wicket.shape.width / 2);
-  assert(pull?.shape.arc === Math.PI && pull.z > 0 && parts.some(p => p.shape.width === 0.13 && Math.abs(p.x - pull.x) < 0.01),
-    'wicket needs a raised pull on a mounting plate');
-  const braces = parts.filter(p => p.key === 'flat' && Math.abs(p.matrix.elements[1]) > 0.25).sort((a, b) => a.x - b.x);
-  assert.equal(braces.length, 3, 'missing diagonal bracing');
-  assert.notEqual(braces[0].tint.getHex(), braces[1].tint.getHex(), 'double-gate braces must have distinct tones');
-  const lightness = c => 0.213 * c.r + 0.715 * c.g + 0.072 * c.b;
-  assert(lightness(cap.tint) > lightness(braces[2].tint), 'the faded wicket cap must stand out from its brace');
-  assert.equal(parts.filter(p => p.shape.width === 0.28 && p.z > 0).length, 6, 'missing strap hinges');
+  const height = solid ? 1.75 : 1.30, front = solid ? 0.04 : 0.03, back = solid ? -0.04 : 0;
+  const fenceKey = solid ? 'boards' : 'picket';
+  const foot = 0.04;
+  const postY = p => p.matrix.elements[13] - (p.shape.height - 0.24) / 2;
+  const grade = (postY(lastPost) - postY(firstPost)) / (lastPost.x - firstPost.x);
+  const base = postY(firstPost) - grade * firstPost.x;
+  for (const part of parts) {
+    const position = part.geometry.attributes.position;
+    part.vertices = Array.from({ length: position.count }, (_, n) => {
+      const v = new Vector3().fromBufferAttribute(position, n).applyMatrix4(part.matrix);
+      const [x, z] = local(v.x, v.z);
+      return v.set(x, v.y - base - grade * x, z);
+    });
+    part.bounds = new Box3().setFromPoints(part.vertices);
+  }
 
+  const seam = (firstPost.x + divider.x) / 2;
+  const leaves = [
+    [firstPost.x + 0.11, seam - 0.034, firstPost],
+    [seam + 0.034, divider.x - 0.11, divider],
+    [divider.x + 0.11, lastPost.x - 0.11, lastPost],
+  ];
+  const braceTints = [];
+  for (const [j, [lo, hi, post]] of leaves.entries()) {
+    const label = `entrance ${i + 1}, leaf ${j + 1}`;
+    const x = (lo + hi) / 2;
+    const worldX = gate.x + cos * x, worldZ = gate.z - sin * x;
+    const road = ground.main.frame(ground.main.nearestS(worldX, worldZ));
+    const [roadX, roadZ] = [road.x - worldX, road.z - worldZ];
+    assert(roadX * sin + roadZ * cos > 0.95 * Math.hypot(roadX, roadZ), `${label}: +Z must face the road`);
+
+    const leafParts = parts.filter(p => p.x > lo + epsilon && p.x < hi - epsilon);
+    assert(!leafParts.some(p => p.key === 'picket'), `${label}: fence texture adds painted rails to the gate`);
+    const boards = leafParts.filter(p => solid ? p.key === 'boards' : p.geometry.type === 'ExtrudeGeometry')
+      .sort((a, b) => a.x - b.x);
+    assert(solid ? boards.length === 1 : boards.length > 1, `${label}: missing vertical boards`);
+    assert(near(boards[0].bounds.min.x, lo) && near(boards.at(-1).bounds.max.x, hi), `${label}: shifted edges or seam`);
+    for (const [k, { bounds }] of boards.entries()) {
+      assert(near(bounds.min.z, back) && near(bounds.max.z, front), `${label}: wrong board thickness`);
+      assert(near(bounds.min.y, foot) && near(bounds.max.y, foot + height), `${label}: wrong height`);
+      if (k) assert(near(bounds.min.x - boards[k - 1].bounds.max.x, 0.07), `${label}: uneven picket gap`);
+    }
+
+    const frame = leafParts.filter(p => p.key === 'flat' && p.geometry.type === 'BoxGeometry' && p.shape.width !== 0.11);
+    const stiles = frame.filter(p => p.shape.width === 0.105).sort((a, b) => a.x - b.x);
+    const rails = frame.filter(p => p.shape.height === 0.11).sort((a, b) => a.bounds.min.y - b.bounds.min.y);
+    assert.equal(frame.length, 5, `${label}: unexpected or missing frame parts`);
+    assert.equal(stiles.length, 2, `${label}: missing stiles`);
+    assert.equal(rails.length, 2, `${label}: missing rails`);
+    const brace = frame.find(p => !stiles.includes(p) && !rails.includes(p));
+    const [left, right] = stiles.map(p => p.bounds);
+    const [lower, upper] = rails.map(p => p.bounds);
+    const diagonal = brace.bounds;
+    for (const { bounds } of frame) assert(near(bounds.max.z, back), `${label}: frame must touch the boards from behind`);
+    assert(near(left.min.x, lo) && near(right.max.x, hi), `${label}: stiles miss the edges`);
+    for (const rail of [lower, upper]) {
+      assert(boards.every(({ bounds }) => overlap(rail, bounds, 'x') > epsilon &&
+        rail.min.y >= bounds.min.y && rail.max.y <= bounds.max.y - (solid ? 0 : height * 0.125)),
+      `${label}: rail must support every board`);
+      for (const stile of [left, right]) {
+        assert(near(overlap(rail, stile, 'x'), 0) && overlap(rail, stile, 'z') > epsilon &&
+          overlap(rail, stile, 'y') > epsilon && !near(rail.min.z, stile.min.z), `${label}: rail/stile joint`);
+      }
+    }
+    assert(near(diagonal.min.y, lower.max.y) && near(diagonal.max.y, upper.min.y), `${label}: brace misses the rails`);
+    const endX = (y, edge) => Math[edge](...brace.vertices.filter(v => near(v.y, y)).map(v => v.x));
+    const leftHinge = post === firstPost;
+    assert(near(endX(diagonal.min.y, leftHinge ? 'min' : 'max'), leftHinge ? left.max.x : right.min.x) &&
+      near(endX(diagonal.max.y, leftHinge ? 'max' : 'min'), leftHinge ? right.min.x : left.max.x),
+      `${label}: brace must rise from the lower hinge corner towards the latch`);
+    for (const rail of [lower, upper]) {
+      assert(overlap(rail, diagonal, 'z') > epsilon && !near(rail.min.z, diagonal.min.z), `${label}: brace/rail joint`);
+      const hingeX = leftHinge ? lo : hi;
+      const straps = parts.filter(p => p.shape.width === 0.28 && near(p.x, hingeX) && overlap(p.bounds, rail, 'y') > epsilon);
+      assert.equal(straps.length, 1, `${label}: missing hinge strap`);
+      const strap = straps[0].bounds;
+      assert(strap.max.z <= back + epsilon && strap.min.z < rail.min.z &&
+        [rail, post.bounds].every(b => ['x', 'y', 'z'].every(axis => overlap(strap, b, axis) > epsilon)),
+        `${label}: hinge must link the rail and post from behind`);
+    }
+    braceTints.push(brace.tint.getHex());
+
+    const plates = leafParts.filter(p => p.shape.width === 0.11);
+    const handles = leafParts.filter(p => p.geometry.type === 'TorusGeometry');
+    assert.equal(plates.length, 1, `${label}: missing mounting plate`);
+    assert.equal(handles.length, 1, `${label}: missing roadside handle`);
+    const plate = plates[0].bounds, handle = handles[0];
+    assert(near(plate.min.z, front) && boards.some(({ bounds }) =>
+      plate.min.x >= bounds.min.x - epsilon && plate.max.x <= bounds.max.x + epsilon &&
+      plate.min.y > bounds.min.y && plate.max.y < bounds.max.y - (solid ? 0 : height * 0.125)),
+      `${label}: mounting plate must sit on a board`);
+    assert(near(plates[0].x, handle.x) && (leftHinge ? handle.x > x : handle.x < x) &&
+      handle.bounds.min.z > front && handle.shape.arc === (j === 2 ? Math.PI : 2 * Math.PI) &&
+      handle.vertices.some(v => plate.containsPoint(v)), `${label}: handle must meet the street-side plate by the latch`);
+    checkedLeaves++;
+  }
+  assert.notEqual(braceTints[0], braceTints[1], 'double-gate braces must have distinct tones');
+
+  const wicketX = (divider.x + lastPost.x) / 2;
   const wearAt = distance => {
-    const x = gate.x + wicket.x * cos + distance * sin, z = gate.z - wicket.x * sin + distance * cos;
+    const x = gate.x + wicketX * cos + distance * sin, z = gate.z - wicketX * sin + distance * cos;
     const cell = ground.urmanlyStreet.cellAt(x, z);
     return cell ? ground.urmanlyStreet.sample(cell, x, z, { height: 0 }, ground.terrainAt(x, z)) : 0;
   };
   assert(wearAt(1.5) > 0.6, 'footpath misses the wicket');
   assert(wearAt(4.6) < 0.02 && wearAt(6.6) === 0, 'footpath must fade before the road shoulder');
 
-  const posts = parts.filter(p => p.shape.width >= 0.18 && p.shape.width <= 0.24 && p.shape.height > left.shape.height);
-  assert.equal(posts.length, 3, 'entrance needs two end posts and a wicket post');
   const otherColliders = cafeColliders.filter(c => c !== gate);
   for (const side of [-1, 1]) {
     const at = dx => [gate.x + cos * dx, gate.z - sin * dx];
     assert(posts.some(p => Math.abs(p.x - side * gate.hw) < 0.03), 'end post misses the fence line');
     const adjoiningFence = cafeParts.find(p => {
-      if (p.key !== left.key) return false;
+      if (p.key !== fenceKey) return false;
       const e = p.matrix.elements;
       const offset = -side * p.geometry.parameters?.width / 2;
       const [x, z] = local(e[12] + e[0] * offset, e[14] + e[2] * offset);
       return Math.abs(x - side * gate.hw) < 0.03 && Math.abs(z) < 0.03;
     });
-    assert.equal(adjoiningFence?.tint, left.tint, 'fence must meet the post and match the gate tint');
+    assert(adjoiningFence, 'fence must meet the post');
+    const paint = new Color(adjoiningFence.tint);
+    const tints = solid ? [paint.getHex()] : ['#e8e4d8', '#bdb7a8'].map(t => paint.clone().multiply(new Color(t)).getHex());
+    const boards = parts.filter(p => solid ? p.key === 'boards' : p.geometry.type === 'ExtrudeGeometry');
+    assert(boards.every(p => tints.includes(new Color(p.tint).getHex())), 'fence must match the gate tint');
     assert(!covered(otherColliders, ...at(side * (gate.hw - 0.35))), 'another fence crosses the entrance');
   }
   assert(cafeBenches.every(p => {
@@ -230,6 +314,7 @@ for (const [i, gate] of entrances.entries()) {
     return z < 0 || z > 2 || Math.abs(x) > gate.hw + 0.9;
   }), 'bench blocks the approach to the entrance');
 }
+assert.equal(checkedLeaves, 24, 'check every gate leaf and wicket');
 assert.equal(boardEntrances, 5, 'the frontage should keep five board and three picket yards');
 // On Sosnovka's right, the entire garden between two houses used to lack a fence.
 for (const [along, fenced] of [[40, true], [48.5, false], [56, true]]) {
@@ -258,6 +343,16 @@ const kainly = world();
 kainly.buildVillage(bucket, mulberry32(11), ground.branch.kaiStart, ground.branch.end - 15, ground.branch.kaiStop, [-1, 1], ground.stub, 'folk');
 assertFrontage('kainly', kainly.recorded, ground.stub, ground.branch.kaiStart, ground.branch.end - 15, hole => gardenWicket(hole) ? 'wicket' : 'bad');
 assertPiecesFollow(kainly.recorded, road => road === ground.stub);
+const kainly2 = world();
+kainly2.buildVillage(bucket, mulberry32(11), ground.branch.kaiStart, ground.branch.end - 15, ground.branch.kaiStop, [-1, 1], ground.stub, 'folk');
+if (kainly2.recorded.length !== kainly.recorded.length || kainly.recorded.some((c, i) => {
+  const d = kainly2.recorded[i];
+  return c.x !== d.x || c.z !== d.z || c.hw !== d.hw || c.hd !== d.hd || c.rot !== d.rot;
+})) throw new Error('kainly layout is not deterministic');
+const gateKinds = new Set(kainly.recorded.filter(c => c.box && Math.abs(c.hd - 0.2) < 1e-6).map(c =>
+  Math.abs(c.hw - 2.55) < 0.005 ? 'folk' : Math.abs(c.hw - 2.42) < 0.005 ? 'metal' : c.hw >= 2.435 && c.hw <= 2.47 ? 'yard' : ''
+).filter(Boolean));
+if (gateKinds.size < 3) throw new Error(`expected all 3 kainly gate footprints, got ${[...gateKinds].join(',')}`);
 
 const home = world();
 const cols = [];
@@ -276,4 +371,4 @@ for (const side of [-1, 1]) {
 assert.equal(homeBad.length, 0, `urmanly open fence: ${homeBad.slice(0, 8).join('; ')}`);
 assertPiecesFollow(home.recorded, r0 => r0 === road);
 
-console.log(`PASS: village fence frontage, ${entrances.length} cafe yard entrances, ${built.sosGates.length} Sosnovka herd slots, Urmanly yards ${home.villageHomes.map(h => h.id).join(',')}.`);
+console.log(`PASS: village fence frontage, ${checkedLeaves} leaves in ${entrances.length} cafe yard entrances, ${built.sosGates.length} Sosnovka herd slots, Urmanly yards ${home.villageHomes.map(h => h.id).join(',')}.`);

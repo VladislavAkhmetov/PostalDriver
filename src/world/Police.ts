@@ -69,8 +69,8 @@ type Phase = 'tail' | 'overtake' | 'block';
 const SPEAKER = 'Сержант Кузьмин, ГАИ';
 const PARTNER = 'Лейтенант Белов, ГАИ';
 const LOUD = 'Мегафон · ГАИ';
-/** Radar "Барьер-2" reads from here; a little leniency over the 60 sign. */
-const RADAR = 120;
+/** Radar "Барьер-2" reads from here; close enough that the baton gesture is clearly seen from the post. */
+const RADAR = 60;
 /** The limit by the post. In the 90s there was no free margin: anything over sixty is a fine. */
 const LIMIT = 60;
 /** Walks up to the driver's window only from this close; farther away he talks from the post. */
@@ -738,7 +738,7 @@ export class Police {
       const closing = (ip.x - px) * pvx + (ip.z - pz) * pvz > 0;
       if (this.quiet) { /* nobody stops the van today */ }
       else if (dIns < RADAR && closing && kmh > LIMIT + 0.5) this.signal('speed', kmh);
-      else if (!this.rolled && dIns < 60 && closing && kmh > 5) {
+      else if (!this.rolled && dIns < RADAR && closing && kmh > 5) {
         this.rolled = true;
         if (Math.random() < this.checkOdds) this.signal('check', kmh);
       }
