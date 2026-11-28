@@ -146,20 +146,29 @@ const checkPaints = bodies => {
     'The real paint variants share the scan geometry');
   assert.equal(new Set(bodies.map(body => body.material)).size, 3, 'All three paints use distinct loaded materials');
 };
+const kitMaterials = model => [model.group, model.articulation.trailer]
+  .map(group => group.getObjectByName('Body_Scan').material);
 
 try {
   traffic.introducedSidecar = true;
-  const { junction, sosStop, forest } = ground.marks;
+  const { junction, sosStop, forest, farm } = ground.marks;
   const volgaWhite = spawn(asphalt, 350, 'volga', 'white', 0.92).model;
   const volgaGray = spawn(asphalt, 900, 'volga', 'gray', 0.92).model;
   const volgaStock = spawn(dirt, forest + 240 - junction - 307, 'volga', 'stock', 0.79).model;
   checkPaints([volgaWhite, volgaGray, volgaStock].map(model => model.group.getObjectByName('Body')));
   const stock = spawn(asphalt, 80, 'mtz80', 'stock', 0.48).model;
-  const blue = spawn(dirt, forest + 240 - junction - 300, 'mtz80', 'lightblue', 0).model;
+  const forestStock = spawn(dirt, forest - junction - 300, 'mtz80', 'stock', 0).model;
+  assert.equal(forestStock, stock, 'Highway and forest spawns share the factory-blue rig pool');
+  const farmRed = spawn(dirt, farm - junction - 300, 'mtz80', 'red', 0).model;
   const car = spawn(dirt, sosStop - junction - 300, 'mtz80', 'red', 0);
   const { col, trailerCol, model, mtz } = car;
-  checkPaints([stock, blue, model].map(m => m.group.getObjectByName('Body_Scan')));
-  checkPaints([stock, blue, model].map(m => m.articulation.trailer.getObjectByName('Body_Scan')));
+  assert.equal(model, farmRed, 'The farm and Sosnovka share the red rig pool');
+  const [stockBody, ochreBed] = kitMaterials(stock);
+  const [redBody, greenBed] = kitMaterials(model);
+  assert.notEqual(stockBody, redBody);
+  assert.notEqual(ochreBed, greenBed);
+  assert.equal(stock.articulation.trailer.userData.color, 'ochre');
+  assert.equal(model.articulation.trailer.userData.color, 'green');
   assert.ok(colliders.dynamic.includes(trailerCol) && trailerCol.box);
   assert.deepEqual([trailerCol.hw, trailerCol.hd], [mtz.rig.trailerWidth / 2, mtz.rig.trailerLength / 2]);
   connected(model, mtz);
@@ -215,6 +224,9 @@ try {
   assert.ok(mtz.group.visible);
   assert.ok(Math.hypot(reused.trailerCol.vx, reused.trailerCol.vz) < 10, 'A reused rig starts with local road velocity');
   connected(reused.model, reused.mtz);
+  clear();
+  assert.deepEqual([...traffic.pool.keys()].filter(key => key.startsWith('mtz80')).sort(), ['mtz80red', 'mtz80stock']);
+  assert.equal(traffic.model('mtz80', 'lightblue'), stock, 'A legacy key looks up the canonical stock pool');
 } finally {
   Math.random = random;
 }

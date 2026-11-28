@@ -164,7 +164,25 @@ globalThis.fetch = async (input, init) => {
 
 const stock = buildMtzModel('stock');
 const red = buildMtzModel('red');
-const blue = buildMtzModel('lightblue');
+const aliases = ['blue', 'lightblue'].map(buildMtzModel);
+const colorOf = mesh => mesh.material.color.getHexString();
+const fallback = group => group.children.find(child => child.name === 'Fallback');
+for (const [rig, key, body, rim, bed] of [
+  [stock, 'stock', '315979', 'a2a3a2', '938058'],
+  [red, 'red', 'a84338', 'a84338', '234836'],
+  ...aliases.map(alias => [alias, 'stock', '315979', 'a2a3a2', '938058']),
+]) {
+  assert.equal(rig.model.group.userData.color, key);
+  assert.equal(rig.trailer.userData.color, key === 'red' ? 'green' : 'ochre');
+  assert.ok(fallback(rig.model.group).children.map(colorOf).includes(body));
+  assert.ok(fallback(rig.trailer).children.map(colorOf).includes(bed));
+  for (const { pivot } of rig.model.axles) {
+    assert.deepEqual(fallback(pivot).children.map(colorOf), ['282624', rim]);
+  }
+  for (const { pivot } of rig.trailerAxles) {
+    assert.deepEqual(fallback(pivot).children.map(colorOf), ['282624', '3e3d38']);
+  }
+}
 assert.equal(stock.model.kind, 'mtz80');
 assert.equal(stock.trailer.parent, null);
 assert.equal(stock.turntable.parent, stock.trailer);
@@ -211,7 +229,7 @@ near(stock.trailerAxles[3].pivot.getWorldPosition(new THREE.Vector3()).distanceT
 assert.ok(stock.model.group.getObjectByName('Fallback'));
 
 const deadline = Date.now()+5000;
-while (Date.now() < deadline && !stock.model.group.getObjectByName('Body_Scan')) {
+while (Date.now() < deadline && !aliases.at(-1).model.group.getObjectByName('Body_Scan')) {
   await new Promise(resolve => setTimeout(resolve, 20));
 }
 assert.equal(requests.length, 2, 'All pooled vehicles share a single GLB load per asset');
@@ -242,22 +260,59 @@ const pinTop = new THREE.Raycaster(eyeCenter.clone().add(new THREE.Vector3(0, .2
 assert.ok(pinTop && pinTop.point.y > eyeCenter.y+.06, 'The clevis pin passes through the eye centre');
 
 
-for (const groups of [[stock.model.group, red.model.group, blue.model.group], [stock.trailer, red.trailer, blue.trailer]]) {
-  const [natural, redMesh, blueMesh] = groups.map(group => group.getObjectByName('Body_Scan'));
-  assert.equal(natural.geometry, redMesh.geometry);
-  assert.equal(natural.geometry, blueMesh.geometry);
-  assert.equal(natural.material.map, blueMesh.material.map);
-  assert.notEqual(redMesh.material, blueMesh.material);
-  const shaders = [redMesh, blueMesh].map(mesh => {
-    const shader = { uniforms: {}, fragmentShader: '#include <map_pars_fragment>\n#include <map_fragment>' };
-    mesh.material.onBeforeCompile(shader);
-    assert.ok(shader.fragmentShader.includes('mix(diffuseColor.rgb'));
-    assert.equal(shader.uniforms.mtzPaintMask.value.image.mimeType, 'image/png');
-    return shader;
-  });
-  assert.equal(shaders[0].uniforms.mtzPaintMask.value, shaders[1].uniforms.mtzPaintMask.value);
-  assert.notDeepEqual(shaders[0].uniforms.mtzPaint.value, shaders[1].uniforms.mtzPaint.value);
+const scanned = (group, name) => group.getObjectByName(`${name}_Scan`);
+const scannedWheel = ({ pivot }) => scanned(pivot, pivot.name);
+function checkPaint(mesh, original, tone) {
+  assert.notEqual(mesh.material, original);
+  for (const field of ['map', 'normalMap', 'metalnessMap', 'roughnessMap']) {
+    assert.ok(original[field]);
+    assert.equal(mesh.material[field], original[field]);
+  }
+  const shader = { ...THREE.ShaderLib.standard, uniforms: {} };
+  mesh.material.onBeforeCompile(shader);
+  assert.match(shader.fragmentShader, /mix\(diffuseColor.rgb/);
+  assert.equal(shader.uniforms.mtzPaintMask.value.image.mimeType, 'image/png');
+  assert.equal(shader.uniforms.mtzPaint.value.getHexString(), tone);
+  return shader;
 }
+const stockBody = scanned(stock.model.group, 'Body');
+const redBody = scanned(red.model.group, 'Body');
+const greenBed = scanned(red.trailer, 'Body');
+const ochreBed = scanned(stock.trailer, 'Body');
+assert.equal(redBody.geometry, stockBody.geometry);
+assert.equal(ochreBed.geometry, greenBed.geometry);
+const redBodyShader = checkPaint(redBody, stockBody.material, 'a84338');
+checkPaint(ochreBed, greenBed.material, '938058');
+for (const part of ['FrontAxle', 'RearAxle', 'Knuckle_L', 'Knuckle_R', 'HitchHardware']) {
+  assert.equal(scanned(red.model.group, part).material, scanned(stock.model.group, part).material);
+}
+for (const part of ['FrontAxle', 'RearAxle', 'Drawbar']) {
+  assert.equal(scanned(stock.trailer, part).material, greenBed.material);
+}
+for (const [rig, rimTone] of [[stock, 'a2a3a2'], [red, 'a84338']]) {
+  const [frontLeft, frontRight, rearLeft, rearRight] = rig.model.axles.map(scannedWheel);
+  assert.equal(frontLeft.material, frontRight.material);
+  assert.equal(rearLeft.material, rearRight.material);
+  for (const wheel of rig.model.axles) {
+    const mesh = scannedWheel(wheel);
+    const shader = checkPaint(mesh, stockBody.material, rimTone);
+    assert.equal(shader.uniforms.mtzRimRadius.value, wheel.r);
+    assert.match(shader.vertexShader, /vMtzPaintPosition = position/);
+    assert.match(shader.fragmentShader, /1.0 - smoothstep\(0.66, 0.74, length\(vMtzPaintPosition.yz\)/);
+    assert.equal(shader.uniforms.mtzPaintMask.value, redBodyShader.uniforms.mtzPaintMask.value);
+  }
+  for (const wheel of rig.trailerAxles) assert.equal(scannedWheel(wheel).material, greenBed.material);
+}
+for (const rig of [...aliases, buildMtzModel('stock')]) {
+  assert.equal(scanned(rig.model.group, 'Body').material, stockBody.material);
+  assert.equal(scanned(rig.trailer, 'Body').material, ochreBed.material);
+  assert.deepEqual(rig.model.axles.map(wheel => scannedWheel(wheel).material),
+    stock.model.axles.map(wheel => scannedWheel(wheel).material));
+}
+const reusedRed = buildMtzModel('red');
+assert.equal(scanned(reusedRed.model.group, 'Body').material, redBody.material);
+assert.deepEqual(reusedRed.model.axles.map(wheel => scannedWheel(wheel).material),
+  red.model.axles.map(wheel => scannedWheel(wheel).material));
 console.log(JSON.stringify({
   ok: true, tractor: tractor.metrics, trailer: trailer.metrics,
   triangles: [tractor, trailer].map(model => Object.fromEntries(model.triangles)),

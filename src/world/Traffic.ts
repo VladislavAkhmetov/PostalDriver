@@ -7,6 +7,7 @@ import { Officer } from './Officer';
 import { crewFor, isPolice } from './Cars';
 import { buildVehicle, rollWheels, setBeacons, setBrake, VehicleKind, VehicleModel } from './Vehicles';
 import { setHighBeam } from './Headlights';
+import { normalizeMtzPaint } from './MtzModel';
 import { MtzTraffic } from './MtzTraffic';
 
 /** A drivable polyline: the asphalt run (main road up to the fork, then the stub) or the dirt run beyond. */
@@ -217,10 +218,12 @@ export class Traffic {
   }
 
   private model(kind: VehicleKind, color: string): VehicleModel {
+    if (kind === 'mtz80') color = normalizeMtzPaint(color);
     const key = kind + color;
     const free = this.pool.get(key);
     if (free && free.length) return free.pop()!;
     const m = buildVehicle(kind, color, Math.floor(Math.random() * 8));
+    m.group.userData.color = color;
     if (m.kind === 'mtz80' && this.buildMtzDriver) m.group.add(this.buildMtzDriver());
     if (isPolice(kind)) {
       // a crew behind the tinted glass, posed once
@@ -350,9 +353,13 @@ export class Traffic {
       return kind === 'volga' ? d < town + 150 ? 'white' : 'gray' : defaultColor;
     }
     const s = this.junction + d;
-    const local = (s >= sosStart - 100 && s <= sosEnd + 100) || Math.abs(s - farm) < 225;
-    if (kind === 'mtz80') return local ? 'red' : 'lightblue';
-    return kind === 'volga' && local ? 'gray' : defaultColor;
+    const nearSosnovka = s >= sosStart - 100 && s <= sosEnd + 100;
+    const nearFarm = Math.abs(s - farm) < 225;
+    if (kind === 'mtz80') {
+      const inSosnovka = nearSosnovka && this.ground.main.zoneAt(s).tag === 'fields';
+      return inSosnovka || nearFarm ? 'red' : 'stock';
+    }
+    return kind === 'volga' && (nearSosnovka || nearFarm) ? 'gray' : defaultColor;
   }
 
   private spawn(c: Car, pl: { path: Path; d: number }, pdir: 1 | -1, introduceSidecar: boolean): boolean {
@@ -378,7 +385,6 @@ export class Traffic {
     if (this.cars.some((o) => o.live && o.path === pl.path && Math.abs(o.d - d) < 40)) return false;
     const color = this.fleetColor(kind, pl.path, d, defaultColor);
     c.model = this.model(kind, color);
-    c.model.group.userData.color = color;
     c.model.group.userData.flash = Math.random() < 0.4;
     c.model.group.visible = true;
     c.path = pl.path; c.d = d; c.dir = dir; c.vmax = introduceSidecar ? vmax : vmax * (0.85 + Math.random() * 0.25);

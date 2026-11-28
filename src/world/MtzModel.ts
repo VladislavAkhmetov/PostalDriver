@@ -35,16 +35,23 @@ const trailerParts = ['Body', 'FrontAxle', 'RearAxle', 'Drawbar'] as const;
 const joints = ['Knuckle_L', 'Knuckle_R'] as const;
 const wheels = ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR'] as const;
 
-const paintColors = { red: '#a84338', lightblue: '#6badc9' };
-type Paint = 'stock' | keyof typeof paintColors;
+const paintColors = {
+  red: { body: '#a84338', rim: '#a84338', trailer: '#234836' },
+  stock: { body: '#315979', rim: '#a2a3a2', trailer: '#938058' },
+} as const;
+type Paint = keyof typeof paintColors;
 type ScanMesh = THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+
+export function normalizeMtzPaint(color: string): Paint {
+  return color === 'red' ? 'red' : 'stock';
+}
 
 interface Scan {
   meshes: Map<string, ScanMesh>;
   material: THREE.MeshStandardMaterial;
   mask: THREE.Texture;
   luminance: number;
-  colors: Map<Paint, THREE.MeshStandardMaterial>;
+  paintMaterials: Map<string, THREE.MeshStandardMaterial>;
 }
 
 let scans: [Scan, Scan] | undefined;
@@ -64,7 +71,7 @@ async function loadScan(file: string, parts: readonly string[]): Promise<Scan> {
   const { paintMaskTexture, paintLuminance } = material.userData;
   if (!Number.isInteger(paintMaskTexture) || !(paintLuminance > 0)) throw new Error(`${file} misses its paint mask`);
   const mask = await parser.getDependency('texture', paintMaskTexture) as THREE.Texture;
-  return { meshes, material, mask, luminance: paintLuminance, colors: new Map() };
+  return { meshes, material, mask, luminance: paintLuminance, paintMaterials: new Map() };
 }
 
 function loadScans() {
@@ -77,30 +84,43 @@ function loadScans() {
   });
 }
 
-function scanPaint(scan: Scan, color: Paint): THREE.MeshStandardMaterial {
-  if (color === 'stock') return scan.material;
-  const cached = scan.colors.get(color);
+// The colour mask preserves dirt and bare metal. On each rotating wheel,
+// also restrict it to the rim so the sidewall keeps its original rubber.
+const paintCoverage = {
+  body: '1.0',
+  tractorRim: '1.0 - smoothstep(0.66, 0.74, length(vMtzPaintPosition.yz) / mtzRimRadius)',
+};
+
+function scanPaint(scan: Scan, color: string, part: keyof typeof paintCoverage, rimRadius = 0): THREE.MeshStandardMaterial {
+  const key = `${part}:${color}:${rimRadius}`;
+  const cached = scan.paintMaterials.get(key);
   if (cached) return cached;
   const paint = scan.material.clone();
-  const tone = new THREE.Color(paintColors[color]);
+  const tone = new THREE.Color(color);
   paint.onBeforeCompile = shader => {
     shader.uniforms.mtzPaintMask = { value: scan.mask };
     shader.uniforms.mtzPaint = { value: tone };
     shader.uniforms.mtzPaintReference = { value: scan.luminance };
+    shader.uniforms.mtzRimRadius = { value: rimRadius };
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vMtzPaintPosition;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvMtzPaintPosition = position;');
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <map_pars_fragment>', `#include <map_pars_fragment>
+        varying vec3 vMtzPaintPosition;
         uniform sampler2D mtzPaintMask;
         uniform vec3 mtzPaint;
-        uniform float mtzPaintReference;`)
+        uniform float mtzPaintReference;
+        uniform float mtzRimRadius;`)
       .replace('#include <map_fragment>', `
         #include <map_fragment>
-        float coverage = texture2D(mtzPaintMask, vMapUv).r;
+        float coverage = texture2D(mtzPaintMask, vMapUv).r * (${paintCoverage[part]});
         float shade = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722)) / mtzPaintReference;
         diffuseColor.rgb = mix(diffuseColor.rgb, mtzPaint * min(shade, 3.0), coverage);
       `);
   };
-  paint.customProgramCacheKey = () => 'mtz-masked-paint';
-  scan.colors.set(color, paint);
+  paint.customProgramCacheKey = () => `mtz-masked-paint:${part}`;
+  scan.paintMaterials.set(key, paint);
   return paint;
 }
 
@@ -113,8 +133,9 @@ function groupAt(parent: THREE.Object3D, name: string, x = 0, y = 0, z = 0): THR
 }
 
 const matte = (color: string) => new THREE.MeshLambertMaterial({ color });
-const tractorPaint = matte('#315979'), trailerPaint = matte('#234836');
-const fallbackPaint = { red: matte(paintColors.red), lightblue: matte(paintColors.lightblue) };
+const fallbackLivery = ({ body, rim, trailer }: typeof paintColors[Paint]) =>
+  ({ body: matte(body), rim: matte(rim), trailer: matte(trailer) });
+const fallbackPaint = { red: fallbackLivery(paintColors.red), stock: fallbackLivery(paintColors.stock) };
 const rubber = matte('#282624'), glass = matte('#242a29'), steel = matte('#3e3d38');
 const box = new THREE.BoxGeometry();
 const cylinder = new THREE.CylinderGeometry(1, 1, 1, 16).rotateZ(Math.PI / 2);
@@ -131,8 +152,7 @@ function shape(parent: THREE.Object3D, mat: THREE.Material, x: number, y: number
 }
 
 function drawFallback(group: THREE.Group, bed: THREE.Group, turn: THREE.Group, color: Paint) {
-  const paint = color === 'stock' ? tractorPaint : fallbackPaint[color];
-  const board = color === 'stock' ? trailerPaint : fallbackPaint[color];
+  const { body: paint, trailer: board } = fallbackPaint[color];
   shape(group, steel, 0, .63, .10, .60, .38, 3.12);
   shape(group, paint, 0, 1.22, 1.04, .68, .73, 1.68);
   shape(group, paint, 0, 1.20, -.65, 1.05, .54, 1.22);
@@ -163,16 +183,15 @@ function drawFallback(group: THREE.Group, bed: THREE.Group, turn: THREE.Group, c
   shape(turn, steel, 0, eyeY, tongueLength, 1, 1, 1, ring);
 }
 
-function fallbackTire(pivot: THREE.Object3D, radius: number, width: number) {
+function fallbackTire(pivot: THREE.Object3D, radius: number, width: number, rim: THREE.Material) {
   const fallback = groupAt(pivot, 'Fallback');
   shape(fallback, rubber, 0, 0, 0, width, radius, radius, cylinder);
-  shape(fallback, steel, 0, 0, 0, width+.016, radius*.51, radius*.51, cylinder);
+  shape(fallback, rim, 0, 0, 0, width+.016, radius*.51, radius*.51, cylinder);
 }
 
-function install(scan: Scan, paint: Paint, slots: Record<string, THREE.Object3D>) {
-  const material = scanPaint(scan, paint);
+function install(scan: Scan, slots: Record<string, THREE.Object3D>, paints: Record<string, THREE.MeshStandardMaterial>) {
   for (const [name, part] of scan.meshes) {
-    const mesh = new THREE.Mesh(part.geometry, part.material === scan.material ? material : part.material);
+    const mesh = new THREE.Mesh(part.geometry, paints[name] ?? part.material);
     mesh.name = `${name}_Scan`;
     mesh.castShadow = mesh.receiveShadow = true;
     slots[name].add(mesh);
@@ -180,13 +199,13 @@ function install(scan: Scan, paint: Paint, slots: Record<string, THREE.Object3D>
 }
 
 export function buildMtzModel(color: string): MtzModel {
-  const paint: Paint = color === 'red' ? 'red' : color === 'blue' || color === 'lightblue' ? 'lightblue' : 'stock';
+  const paint = normalizeMtzPaint(color);
   const group = new THREE.Group();
   group.name = 'veh:mtz80';
   group.userData.color = paint;
   const trailer = new THREE.Group();
   trailer.name = 'veh:mtz-trailer';
-  trailer.userData.color = paint;
+  trailer.userData.color = paint === 'red' ? 'green' : 'ochre';
   trailer.position.set(0, trailerR[0], hitchZ - tongueLength);
   const turntable = groupAt(trailer, 'Turntable');
   groupAt(group, 'MtzHitch', 0, hitchY, hitchZ);
@@ -223,16 +242,22 @@ export function buildMtzModel(color: string): MtzModel {
   });
 
   const swap = ([tractorScan, trailerScan]: [Scan, Scan]) => {
-    install(tractorScan, paint, tractorSlots);
-    install(trailerScan, paint, trailerSlots);
+    const colors = paintColors[paint];
+    const frontRim = scanPaint(tractorScan, colors.rim, 'tractorRim', tractorR[0]);
+    const rearRim = scanPaint(tractorScan, colors.rim, 'tractorRim', tractorR[1]);
+    install(tractorScan, tractorSlots, {
+      ...(paint === 'red' && { Body: scanPaint(tractorScan, colors.body, 'body') }),
+      Wheel_FL: frontRim, Wheel_FR: frontRim, Wheel_RL: rearRim, Wheel_RR: rearRim,
+    });
+    install(trailerScan, trailerSlots, paint === 'stock' ? { Body: scanPaint(trailerScan, colors.trailer, 'body') } : {});
   };
   if (scans) swap(scans);
   else {
     const fallbacks = [groupAt(group, 'Fallback'), groupAt(trailer, 'Fallback'), groupAt(turntable, 'Fallback')];
     drawFallback(fallbacks[0], fallbacks[1], fallbacks[2], paint);
     for (let i = 0; i < wheels.length; i++) {
-      fallbackTire(axles[i].pivot, axles[i].r, i < 2 ? .29 : .42);
-      fallbackTire(trailerAxles[i].pivot, trailerAxles[i].r, .22);
+      fallbackTire(axles[i].pivot, axles[i].r, i < 2 ? .29 : .42, fallbackPaint[paint].rim);
+      fallbackTire(trailerAxles[i].pivot, trailerAxles[i].r, .22, steel);
     }
     if (typeof window !== 'undefined') void loadScans().then(kit => {
       if (!kit) return;
