@@ -95,8 +95,8 @@ function materials(): Record<string, THREE.Material> {
 }
 
 /** k: 0 by day … 1 at night (head and tail lamps). Beacons are animated per car by the caller. */
-export function setVehicleLamps(k: number): void {
-  for (const m of headMats) m.emissiveIntensity = k * 1.6;
+export function setVehicleLamps(k: number, directionalFront = false): void {
+  for (const m of headMats) m.emissiveIntensity = directionalFront ? 0 : k * 1.6;
   setHeadlightGlow(k);
   for (const m of tails) m.userData.night = k;
 }

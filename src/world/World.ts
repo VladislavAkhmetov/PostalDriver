@@ -17,6 +17,7 @@ import { buildFarmyard, farmCowPlaces, farmyardFootprint } from './Farmyard';
 import { Railway, RailSound } from './Railway';
 import { barrierArm, BILLBOARDS, billboard, billboardTex, cafe, chimney, crossingBooth, gaiPost, gasStation, grainElevator, pylon, stela, vendorStall } from './Roadside';
 import { Traffic, TrafficSound } from './Traffic';
+import { TrafficHeadlightRig } from './TrafficHeadlightRig';
 import { HorseTraffic } from './HorseTraffic';
 import { buildVehicle, setVehicleLamps } from './Vehicles';
 import { buildCar, getParkedSuv } from './Cars';
@@ -127,6 +128,7 @@ export class World {
   /** Rain intensity for the villagers (set by the game loop). */
   setWeather(rain: number): void {
     this.rainNow = rain;
+    this.trafficHeadlights?.setRain(rain);
     if (this.riverPass) setRoadPuddleRain(rain);
   }
   readonly cowSpots: THREE.Vector3[] = [];
@@ -184,7 +186,8 @@ export class World {
   private puddles!: THREE.Mesh;
   /** Experimental road copies: puddle mask in the shader, props keep the plain materials. */
   private readonly roadMirror?: ReturnType<typeof createRoadReflection>;
-  private readonly roadPuddleMats = new Map<string, THREE.MeshLambertMaterial>();
+  private readonly trafficHeadlights?: TrafficHeadlightRig;
+  private readonly riverRoadMats = new Map<string, THREE.MeshLambertMaterial>();
   private spruceMat: THREE.MeshLambertMaterial | null = null;
   private pineMat: THREE.MeshLambertMaterial | null = null;
   private waterMat: THREE.MeshLambertMaterial;
@@ -239,6 +242,10 @@ export class World {
   gai!: GaiPatrol;
 
   constructor(readonly ground: Ground, private T: Textures, private readonly riverPass = false) {
+    if (riverPass) {
+      this.trafficHeadlights = new TrafficHeadlightRig();
+      this.trafficHeadlights.watch(this.group, false);
+    }
     this.cowPats = new CowPats((x, z) => this.surfaceHeightAt(x, z));
     this.group.add(this.cowPats.group);
     this.makeMaterials();
@@ -327,6 +334,7 @@ export class World {
       c.fillStyle = gr; c.fillRect(0, 0, 16, 16);
     }, { repeat: false });
     this.traffic = new Traffic(ground, this.rail, this.colliders.dynamic, spray);
+    this.trafficHeadlights?.watch(this.traffic.group, true);
     this.group.add(this.traffic.group);
     // At road junctions the topmost strip can differ from the wheel model's nearest road.
     this.horseTraffic = new HorseTraffic(ground, this.colliders.dynamic, this.traffic.actors,
@@ -541,6 +549,9 @@ export class World {
         .replace('vec3 sc = uSnowColor *', 'vec3 sc = mix(uSnowColor, uSnowColor * 0.86, bare) *');
     };
     street.customProgramCacheKey = () => 'urmanly-soil-and-snow';
+    for (const surface of ['wood', 'fieldDirt', 'shoulder', 'terrain', 'urmanlyTerrain']) {
+      this.trafficHeadlights?.bindRoad(this.mats[surface]);
+    }
   }
 
   private signMat(tex: THREE.Texture): string {
@@ -612,16 +623,20 @@ export class World {
   }
 
   /** Road-only copy of a surface material, so props that share the name stay unchanged. */
-  private experimentalRoadMaterial(surface: string): THREE.Material {
-    const cached = this.roadPuddleMats.get(surface);
-    if (cached) return cached;
+  private roadMaterial(surface: string, puddle: boolean): THREE.Material {
     const src = this.mats[surface];
-    if (!(src instanceof THREE.MeshLambertMaterial)) return src;
+    const rig = this.trafficHeadlights;
+    if (!rig || !(src instanceof THREE.MeshLambertMaterial) ||
+        (!puddle && !['asphalt', 'gravel', 'dirt', 'mud'].includes(surface))) return src;
+    const key = puddle ? `${surface}:puddle` : surface;
+    const cached = this.riverRoadMats.get(key);
+    if (cached) return cached;
     const mat = src.clone();
     snowy(mat, 'road');
-    bindRoadPuddleMaterial(mat, this.roadMirror!.uniforms);
+    if (puddle) bindRoadPuddleMaterial(mat, this.roadMirror!.uniforms);
+    rig.bindRoad(mat);
     this.wetMats.push(mat);
-    this.roadPuddleMats.set(surface, mat);
+    this.riverRoadMats.set(key, mat);
     return mat;
   }
 
@@ -777,7 +792,7 @@ export class World {
       const puddle = Boolean(v.w && v.w.length > 0);
       if (puddle) geo.setAttribute('puddleMask', new THREE.Float32BufferAttribute(v.w!, 3));
       geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, puddle ? this.experimentalRoadMaterial(surface) : this.mats[surface]);
+      const mesh = new THREE.Mesh(geo, this.roadMaterial(surface, puddle));
       if (puddle) mesh.onBeforeRender = (renderer, scene, camera) => {
         updateWaterLighting(renderer, scene);
         this.roadMirror?.update(renderer, scene, camera);
@@ -3729,7 +3744,9 @@ export class World {
     this.honkWas = this.honk;
     this.horseTraffic.update(dt, cam ?? van, van, pyaw, horseTime);
     const traffic = this.traffic.update(dt, t, px, pz, pvx, pvz, this.wetNow, pyaw);
-    setVehicleLamps(smoothstep(0.3, 0.7, dark));
+    const lamps = smoothstep(0.3, 0.7, dark);
+    setVehicleLamps(lamps, this.riverPass);
+    this.trafficHeadlights?.update(lamps, px, pz);
     for (const s of this.smoke) {
       s.age += dt;
       if (s.age > s.life) s.age -= s.life;

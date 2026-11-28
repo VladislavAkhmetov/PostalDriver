@@ -87,6 +87,31 @@ interface BeamFlash {
   pool: THREE.MeshBasicMaterial;
 }
 
+interface TrafficLamps {
+  root: THREE.Group;
+  heads: readonly THREE.Vector3[];
+  flash: number;
+  legacy?: { front: THREE.Object3D[]; flash: BeamFlash };
+}
+
+const vehicleLamps = new WeakMap<THREE.Object3D, TrafficLamps>();
+const lampGroups = new WeakMap<THREE.Group, TrafficLamps>();
+
+/** Replace the front effects on a lab vehicle, keeping the lamp switch and rear lights. */
+export function useTrafficLamps(vehicle: THREE.Object3D): TrafficLamps | undefined {
+  const lamps = vehicleLamps.get(vehicle);
+  if (!lamps || lamps.root.parent !== vehicle || lamps.heads.length === 0) return;
+  if (lamps.legacy) {
+    const { front, flash } = lamps.legacy;
+    lamps.root.remove(...front, flash.root);
+    flash.flare.dispose();
+    flash.core.dispose();
+    flash.pool.dispose();
+    lamps.legacy = undefined;
+  }
+  return lamps;
+}
+
 /** Per-car high beam (the dipped lamps share one material, so a warning flash can't). Off until setHighBeam. */
 function highBeam(heads: THREE.Vector3[]): BeamFlash {
   const root = new THREE.Group();
@@ -147,6 +172,7 @@ export function headlights(parent: THREE.Object3D, heads: THREE.Vector3[], tails
     pool.position.set(0, 0.07, front + 6.8);
     g.add(pool);
   }
+  const frontEffects = g.children.slice();
   for (const p of tails) {
     const t = new THREE.Mesh(tailGeo, M.tail);
     t.position.set(p.x, p.y, p.z - 0.04);
@@ -155,7 +181,9 @@ export function headlights(parent: THREE.Object3D, heads: THREE.Vector3[], tails
   }
   const flash = highBeam(heads);
   g.add(flash.root);
-  g.userData.high = flash;
+  const lamps = { root: g, heads, flash: 0, legacy: { front: frontEffects, flash } };
+  vehicleLamps.set(parent, lamps);
+  lampGroups.set(g, lamps);
   // the transparent quads would be culled by the car's bounding box otherwise
   g.traverse((o) => { o.frustumCulled = false; o.renderOrder = 2; });
   parent.add(g);
@@ -182,7 +210,10 @@ export function setHeadlightGlow(lamps: number): void {
  * the lamp cores and their soft glare carry it.
  */
 export function setHighBeam(lights: THREE.Group | undefined, k: number, night = 0): void {
-  const h = lights?.userData.high as BeamFlash | undefined;
+  const lamps = lights && lampGroups.get(lights);
+  if (!lamps) return;
+  lamps.flash = k > 0.04 ? k : 0;
+  const h = lamps.legacy?.flash;
   if (!h) return;
   const on = k > 0.04;
   h.root.visible = on;
