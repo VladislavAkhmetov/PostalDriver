@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 
 const bundle = await build({
@@ -67,17 +68,79 @@ function prop(width, height, length) {
   return { scene, animations: [] };
 }
 
+async function residentAsset(kind) {
+  const bytes = await readFile(new URL(`../../public/models/residents/${kind}.glb`, import.meta.url));
+  // Decode the real geometry and material in Node, where the JPEG has no browser image decoder.
+  const loader = new GLTFLoader().register(() => ({ name: 'test-texture', loadTexture: async () => new T.Texture() }));
+  return loader.parseAsync(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), '');
+}
+
+const findSkinned = model => {
+  let mesh;
+  model.group.traverse(child => { if (child.isSkinnedMesh) mesh = child; });
+  assert(mesh);
+  return mesh;
+};
+
+async function verifyScarf(kind, height, face, hair) {
+  const asset = await residentAsset(kind);
+  const residents = [0, 1, 2, 3, 1].map(tint => new ResidentModel(kind, tint));
+  residents.forEach(model => model.update(0));
+  waits.get(`${kind}.glb`).resolve(asset);
+  await flushLoads();
+  residents.forEach(model => model.update(0));
+  const [plain, ...variants] = residents.map(findSkinned);
+  const { position } = plain.geometry.attributes;
+  const mask = variants[0].geometry.getAttribute('scarfWeight');
+  assert.equal(plain.geometry.getAttribute('scarfWeight'), undefined);
+  assert.equal(variants[0].material, variants[3].material);
+  assert.equal(variants[0].geometry, variants[3].geometry);
+  assert.equal(mask.count, position.count);
+  const dyes = variants.slice(0, 3).map(mesh => {
+    assert.equal(mesh.material.map, plain.material.map);
+    assert.equal(mesh.geometry.getAttribute('scarfWeight'), mask);
+    assert.equal(mesh.material.vertexColors, true);
+    const shader = { vertexShader: T.ShaderLib.standard.vertexShader, fragmentShader: T.ShaderLib.standard.fragmentShader, uniforms: {} };
+    mesh.material.onBeforeCompile(shader);
+    assert.match(shader.vertexShader, /vScarfWeight = scarfWeight/);
+    assert.match(shader.fragmentShader, /sampledDiffuseColor\.rgb = mix\(scanned, .*cloth \* vScarfWeight\)/);
+    return shader.uniforms.scarfDye.value.toArray().join(',');
+  });
+  assert.equal(new Set(dyes).size, 3);
+
+  function checkRegion(label, includes, check) {
+    let count = 0;
+    for (let i = 0; i < position.count; i++) {
+      if (!includes(Math.abs(position.getX(i)), position.getY(i), position.getZ(i))) continue;
+      assert(check(mask.getX(i), i), `${kind}: unexpected dye weight at ${label} vertex ${i}`);
+      count++;
+    }
+    assert(count > 5, `${kind}: too few ${label} vertices in the real mesh`);
+    return count;
+  }
+  const unchanged = (weight, i) => weight === 0 && variants.every(mesh =>
+    [0, 1, 2].every(channel => mesh.geometry.getAttribute('color').getComponent(i, channel) === 1));
+  checkRegion('face', (x, y, z) => x < .045 && y > face[0] && y < face[1] && z > .072, unchanged);
+  checkRegion('hair', (x, y, z) => x < .045 && y > hair[0] && y < hair[1] && z > .073, unchanged);
+  checkRegion('hands', (x, y) => x > .43 && y > .82, unchanged);
+  const crown = checkRegion('crown', (x, y) => x < .09 && y > height - .018, weight => weight > .9);
+  const back = checkRegion('back of scarf', (x, y, z) => x < .08 && y > height - .24 && z < -.085, weight => weight > .9);
+  const sides = checkRegion('sides of scarf', (x, y, z) =>
+    x > .08 && x < .11 && y > height - .18 && y < height - .07 && z < .022, weight => weight > .9);
+  console.log(`${kind}: scarf vertices in fully dyed samples — crown ${crown}, back ${back}, sides ${sides}.`);
+}
+
 try {
-  const first = new ResidentModel('woman', 2);
-  const second = new ResidentModel('woman', 2);
-  const baseline = new ResidentModel('woman');
+  const first = new ResidentModel('guy', 2);
+  const second = new ResidentModel('guy', 2);
+  const baseline = new ResidentModel('guy');
   first.play('Walk');
   assert.deepEqual(loads, []);
   first.update(0);
   second.update(0);
-  assert.deepEqual(loads, ['woman.glb']);
+  assert.deepEqual(loads, ['guy.glb']);
   assert.equal(first.clipDuration, 0);
-  waits.get('woman.glb').resolve(person());
+  waits.get('guy.glb').resolve(person());
   await flushLoads();
   first.update(.3);
   second.update(.1);
@@ -98,6 +161,7 @@ try {
   assert.equal(tinted.material, skinnedMesh(second).material);
   assert.equal(tinted.material.map, untinted.material.map);
   assert.equal(untinted.geometry.getAttribute('color'), undefined);
+  assert.equal(tinted.geometry.getAttribute('scarfWeight'), undefined);
   assert(tinted.geometry.getAttribute('color').getY(0) < 1);
   assert.deepEqual([0, 1, 2].map(i => tinted.geometry.getAttribute('color').getComponent(13, i)), [1, 1, 1]);
 
@@ -113,11 +177,11 @@ try {
   assert.equal(first.clipDuration, 2);
 
   const retry = new ResidentModel('boy');
-  const missing = new ResidentModel('granny');
+  const missing = new ResidentModel('footballer');
   retry.update(0);
   missing.update(0);
   waits.get('boy.glb').reject(Object.assign(new Error('service unavailable'), { response: { status: 503 } }));
-  waits.get('granny.glb').reject(Object.assign(new Error('missing'), { response: { status: 404 } }));
+  waits.get('footballer.glb').reject(Object.assign(new Error('missing'), { response: { status: 404 } }));
   await flushLoads();
   retry.update(0);
   assert.equal(loads.filter(name => name === 'boy.glb').length, 1);
@@ -131,8 +195,11 @@ try {
   retry.update(0);
   missing.update(0);
   assert.equal(loads.filter(name => name === 'boy.glb').length, 2);
-  assert.equal(loads.filter(name => name === 'granny.glb').length, 1);
+  assert.equal(loads.filter(name => name === 'footballer.glb').length, 1);
   assert.equal(warnings.length, 2);
+
+  await verifyScarf('woman', 1.63, [1.397, 1.557], [1.558, 1.598]);
+  await verifyScarf('granny', 1.55, [1.320, 1.474], [1.476, 1.520]);
 
   const at = { x: 10, y: .5, z: 20, rot: 0 };
   const fallbackCalls = [];
@@ -199,4 +266,4 @@ try {
   Date.now = originalNow;
   console.warn = originalWarn;
 }
-console.log('PASS: resident loading, skin/animation isolation, bounded retry, and static prop LOD/placement.');
+console.log('PASS: resident loading, skin/animation isolation, real scarf masks, bounded retry, and static prop LOD/placement.');

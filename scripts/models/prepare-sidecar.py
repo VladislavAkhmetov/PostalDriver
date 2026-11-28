@@ -201,8 +201,36 @@ def remove_defect(vertices, faces):
     link_triangles = np.flatnonzero(link)
     steel_uv = vertices[faces[link_triangles[len(link_triangles) // 2]], 6:].mean(0)
     caps = [close_link_end(vertices, loop, steel_uv) for loop in loops]
-    return (compact(vertices, faces[~defect & ~fender]), compact(vertices, faces[fender]),
-            caps, steel_uv, int(defect.sum()))
+    body = merge(compact(vertices, faces[~defect & ~fender]), *caps)
+    return trim_link_ends(body, steel_uv), compact(vertices, faces[fender]), steel_uv, int(defect.sum())
+
+
+def trim_link_ends(body, steel_uv):
+    """Square off the two ends where tread and spokes merged into the link."""
+    vertices, faces = body
+    corners = vertices[faces, :3]
+    _, y, z = corners.mean(1).T
+    cuts = [
+        (-.368, (z > .180) & (z < .260) & (y < .181), 24),  # Front frame tube
+        (-.345, (z > -.135) & (z < -.064) & (y < .181), 28),  # Former rear axle
+    ]
+    removed = np.zeros(len(faces), dtype=bool)
+    sections = []
+    for plane, region, edge_count in cuts:
+        cut = region & (corners[:, :, 0].min(1) < plane)
+        removed |= cut
+        crossing = faces[cut & (corners[:, :, 0].max(1) > plane)]
+        reversed_x = vertices.copy()
+        reversed_x[:, 0] *= -1
+        section, cut_faces = clipped(reversed_x, crossing, 0, -plane)
+        section[:, 0] *= -1
+        edges = boundary_edges(section, cut_faces)
+        plane_edges = edges[np.isclose(section[edges, 0], plane).all(1)]
+        loop, = edge_loops(section, plane_edges)
+        if len(loop) != edge_count:
+            raise ValueError("Unexpected cross-section on the original suspension link")
+        sections.extend(((section, cut_faces), close_link_end(section, loop, steel_uv)))
+    return merge(compact(vertices, faces[~removed]), *sections)
 
 
 def hub_caps(vertices, faces, corners):
@@ -223,19 +251,21 @@ def hub_caps(vertices, faces, corners):
     cap[:, 1:3] = DONOR_CENTER[1:3] + (cap[:, 1:3] - cap_center) * 1.27
     cap[:, 4:6] /= 1.27
     inner, inner_faces = reflected(cap, cap_faces, 0, DONOR_CENTER[0])
-    sides, side_uv = [], []
-    for a, b in loop:
-        quad = np.array([cap[b, :3], cap[a, :3], inner[a, :3], inner[b, :3]])
-        uv_a, uv_b = cap[[a, b], 6:]
-        tangent = uv_b - uv_a
-        length = np.linalg.norm(tangent)
-        offset = (np.array([-tangent[1], tangent[0]]) * (.0015 / length)
-                  if length > 1e-8 else np.array([0, .0015]))
-        uv = np.array([uv_b, uv_a, uv_a + offset, uv_b + offset])
-        for indices in ([0, 1, 2], [0, 2, 3]):
-            sides.append(quad[indices])
-            side_uv.append(uv[indices])
-    return merge((cap, cap_faces), (inner, inner_faces), flat_faces(sides, np.array(side_uv)))
+    span = np.linalg.norm(cap[loop[:, 0], 1:3] - cap[loop[:, 1], 1:3], axis=1)
+    # This rectangle lies in the bare metal of the original round hub plate.
+    u = .2115 + .004 * np.r_[0, np.cumsum(span)] / span.sum()
+    sleeve = []
+    for index, (a, b) in enumerate(loop):
+        quad = np.array([cap[b], cap[a], inner[a], inner[b]])
+        quad[:, 3] = 0
+        quad[:, 4:6] = quad[:, 1:3] - DONOR_CENTER[1:3]
+        quad[:, 6:] = [[u[index + 1], .132], [u[index], .132],
+                       [u[index], .135], [u[index + 1], .135]]
+        sleeve.append(quad)
+    quads = np.arange(len(loop) * 4).reshape(-1, 4)
+    sleeve_faces = quads[:, ((0, 1, 2), (0, 2, 3))].reshape(-1, 3)
+    return merge((cap, cap_faces), (inner, inner_faces),
+                 (np.concatenate(sleeve), sleeve_faces))
 
 
 def copy_front_wheel(vertices, faces):
@@ -318,12 +348,8 @@ def simplify_in_blender(source, result, target):
     spare = (x < -.03) & (z < -.281) & (y > .360)
     link = (x < -.310) & (y > .110) & (y < .181) & (z > -.117) & (z < .230)
     detail = front | rear | spare | link | (y < .004)
-    engine = (abs(x - .216) > .035) & (x > .050) & (y > .075) & (y < .300) & (z > -.130) & (z < .255)
-    seats = (x > .115) & (y > .318) & (y < .435) & (z > -.434) & (z < .130)
     group = obj.vertex_groups.new(name="Simplify outer surfaces")
-    group.add(np.flatnonzero(~detail & ~engine & ~seats).tolist(), 1.0, "REPLACE")
-    group.add(np.flatnonzero(~detail & engine).tolist(), .24, "REPLACE")
-    group.add(np.flatnonzero(~detail & seats).tolist(), .50, "REPLACE")
+    group.add(np.flatnonzero(~detail).tolist(), 1.0, "REPLACE")
     decimate = obj.modifiers.new("Body triangle budget", "DECIMATE")
     decimate.ratio = min(int(target) / len(faces), 1)
     decimate.use_collapse_triangulate = True
@@ -478,15 +504,15 @@ def cpu_render(model, directory):
     scene.render.image_settings.file_format = "PNG"
     scene.render.resolution_percentage = 100
     views = [
-        ("outside", (-.05, .275, .58), (-1, .35, .38), 2.96),
-        ("motorcycle", (-.05, .275, .58), (1, .34, .38), 2.96),
-        ("hub", (-.85, .025, .38), (-1, .13, .08), 1.32),
-        ("under", (-.85, .025, .36), (.62, -.25, -1), 1.33),
+        ("outside", (-.05, .58, .275), (-1, .38, .35), 2.96),
+        ("motorcycle", (-.05, .58, .275), (1, .38, .34), 2.96),
+        ("hub", (-.85, .38, .025), (-1, .08, .13), 1.32),
+        ("under", (-.85, .36, .025), (.62, -1, -.25), 1.33),
     ]
     for filename, gltf_center, direction, ortho in views:
-        x, z, y = gltf_center
+        x, y, z = gltf_center
         center = Vector((x, -z, y))
-        dx, dz, dy = direction
+        dx, dy, dz = direction
         camera.location = center + Vector((dx, -dz, dy)).normalized() * 4
         orient(camera, center)
         cam.ortho_scale = ortho
@@ -521,14 +547,13 @@ def main():
     cli.add_argument("--review", action="store_true", help="render PNG views on CPU and create review.jpg")
     args = cli.parse_args()
     vertices, faces, source, images = read_source()
-    body, fender, link_caps, steel_uv, removed = remove_defect(vertices, faces)
-    body = merge(body, *link_caps)
+    body, fender, steel_uv, removed = remove_defect(vertices, faces)
     wheel = merge(copy_front_wheel(vertices, faces), axle_stub(steel_uv))
     total_other = len(fender[1]) + len(wheel[1])
     output = ROOT / "public/models/residents/sidecar.glb"
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory(prefix="build-", dir=None) as scratch:
+    with tempfile.TemporaryDirectory(prefix="build-") as scratch:
         scratch = Path(scratch)
         raw_body, reduced = scratch / "body.npz", scratch / "reduced.npz"
         np.savez(raw_body, vertices=body[0], faces=body[1])
