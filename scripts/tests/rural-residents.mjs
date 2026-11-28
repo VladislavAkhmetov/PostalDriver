@@ -20,7 +20,7 @@ const { outputFiles: [bundle] } = await build({
       export { loadCars } from './src/world/Cars';
       export { loadSoviet } from './src/world/Soviet';
       export { loadUaz } from './src/world/Uaz';
-      export { Vector3 } from 'three';`,
+      export { PerspectiveCamera, Vector3 } from 'three';`,
     resolveDir: root,
   },
   bundle: true, write: false, platform: 'node', format: 'esm',
@@ -79,7 +79,7 @@ globalThis.fetch = async (input, ...args) => input.url?.startsWith('file:')
 
 const {
   World, Ground, Countryside, Effects, HORSE_DAY, HORSE_EVENING, createTextures,
-  loadPeople, loadAnimals, loadCars, loadSoviet, loadUaz, Vector3,
+  loadPeople, loadAnimals, loadCars, loadSoviet, loadUaz, PerspectiveCamera, Vector3,
 } = await import(`data:text/javascript;base64,${Buffer.from(bundle.text).toString('base64')}`);
 await Promise.all([loadPeople(), loadAnimals(), loadCars(), loadSoviet(), loadUaz()]);
 
@@ -87,8 +87,8 @@ const ground = new Ground();
 const world = new World(ground, createTextures());
 const rural = world.ruralResidents;
 const country = new Countryside(world, ground, new Effects(ground));
-const { carrier, boy, farm, benches } = rural;
-assert.ok(carrier && boy && farm, 'The built village has all three rural routines');
+const { carrier, boy, farm, benches, nyura } = rural;
+assert.ok(carrier && boy && farm && nyura, 'The built village has all four rural routines');
 
 const dt = 0.05;
 const update = (time, phase, at, delta = dt) => rural.update(delta, time, phase, at.x, at.z);
@@ -252,4 +252,104 @@ assert.ok(handHeights.every(samples => Math.max(...samples) - Math.min(...sample
 update(2161, 'night', farm.cowAt);
 assert.ok(rural.group.children.every(child => !child.visible), 'Rural residents and the lantern are hidden at night');
 
-console.log('PASS: rural routes, conversation, bench reservations, boy and geese, cart and milking contact, lantern.');
+const { actor: neighbour, path: yardPath } = nyura;
+const gate = yardPath.points[0], shelter = yardPath.points.at(-1);
+const mityai = world.villageHomes.find(({ id }) => id === 'mityai');
+const vanAt = shift => road.frame(mityai.s - shift);
+assert.ok(distance(gate, vanAt(0)) < 7 && neighbour.model.kind === 'granny' && neighbour.model.tint > 0,
+  'Nyura uses the dyed granny at Mityai’s gate');
+assert.ok(localBenches.flatMap(group => group.actors).every(({ actor }) =>
+  actor.model.kind !== 'granny' || actor.model.tint !== neighbour.model.tint), 'Nyura has her own scarf colour in Urmanly');
+assert.equal(rural.group.children.filter(child => child.name === neighbour.group.name).length, 1);
+for (let i = 1; i < yardPath.points.length; i++) {
+  assert.ok(rural.clear(yardPath.points[i - 1], yardPath.points[i], 0.34), 'Nyura clears the gate, sidecar and buildings');
+}
+const carrierPoints = carrier.route.legs.flatMap(leg => leg.at ? [leg.at] : leg.track.points);
+assert.ok(yardPath.points.every(a => carrierPoints.every(b => distance(a, b) > 0.8)), 'Nyura leaves the carrier’s approach free');
+
+const camera = new PerspectiveCamera(68, 16 / 9, 0.05, 200);
+const lookFrom = (at, subject) => {
+  camera.position.set(at.x, ground.height(at.x, at.z) + 1.75, at.z);
+  camera.lookAt(subject.x, ground.height(subject.x, subject.z) + 0.85, subject.z);
+};
+let nyuraTime = HORSE_DAY + 60;
+const scene = { camera, departure: 'lesson', horn: false, badWeather: true };
+const nyuraTick = (van, phase = 'day', delta = dt) => {
+  nyuraTime += delta;
+  rural.update(delta, nyuraTime, phase, van.x, van.z, scene);
+};
+let van = vanAt(-32);
+lookFrom(van, gate);
+for (let attempt = 0; attempt < 100 && clip(neighbour) !== 'Idle'; attempt++) {
+  nyuraTick(van, 'day', 0);
+  await wait(10);
+}
+assert.ok(neighbour.group.visible && clip(neighbour) === 'Idle' && distance(neighbour.group.position, gate) < 0.001,
+  'The first departure waits for a late player through a change of phase and weather');
+van = vanAt(-20);
+lookFrom(van, gate);
+const handHeight = () => point(neighbour.model.bone('RightHand')).y - neighbour.group.position.y;
+function checkGreeting(label) {
+  const idle = handHeight();
+  let raised = idle;
+  for (let i = 0; i < 54; i++) {
+    nyuraTick(van);
+    raised = Math.max(raised, handHeight());
+  }
+  assert.ok(raised - idle > 0.22 && Math.abs(handHeight() - idle) < 0.15, label);
+}
+checkGreeting('Nyura waves as Timur approaches and lowers her hand');
+scene.horn = true;
+checkGreeting('She waves again in response to the horn');
+assert.equal(nyura.wave, 0, 'Holding the horn does not restart the wave');
+
+scene.horn = scene.badWeather = false;
+van = vanAt(12);
+lookFrom(van, gate);
+nyuraTick(van);
+assert.equal(nyura.metres, 0, 'The first morning keeps Nyura at the gate through the horn lesson');
+van = vanAt(47);
+lookFrom(van, gate);
+let previousNyura = neighbour.group.position.clone();
+let walked = false;
+for (let i = 0; i < 440; i++) {
+  nyuraTick(van);
+  assert.ok(neighbour.group.visible && distance(neighbour.group.position, previousNyura) < 0.05, 'Nyura walks continuously into the yard');
+  walked ||= clip(neighbour) === 'Walk';
+  previousNyura.copy(neighbour.group.position);
+}
+assert.ok(walked && nyura.metres === nyura.yard && clip(neighbour) === 'Idle', 'Clear afternoons keep Nyura in her yard');
+
+scene.departure = null;
+const behindHouse = {};
+yardPath.at(yardPath.length - 2.5, behindHouse);
+lookFrom(behindHouse, shelter);
+nyuraTick(van, 'night');
+assert.ok(neighbour.group.visible && clip(neighbour) === 'Walk', 'When night falls Nyura walks to shelter');
+for (let i = 0; i < 400; i++) nyuraTick(van, 'night');
+assert.ok(neighbour.group.visible && nyura.metres === yardPath.length, 'Nyura stays on screen until the shelter is out of view');
+lookFrom(vanAt(0), shelter);
+nyuraTick(van, 'night');
+assert.ok(nyura.inside && !neighbour.group.visible, 'The house hides the shelter from the street');
+scene.badWeather = true;
+nyuraTick(van);
+assert.ok(nyura.inside && !neighbour.group.visible, 'Nyura stays indoors in bad weather');
+scene.badWeather = false;
+nyuraTick(van);
+assert.ok(!nyura.inside && clip(neighbour) === 'Walk', 'Nyura walks back out when the weather clears');
+
+scene.departure = 'morning';
+nyuraTime = 0;
+van = vanAt(-30);
+lookFrom(van, gate);
+nyuraTick(van, 'morning');
+van = vanAt(-18);
+lookFrom(van, gate);
+nyuraTick(van, 'morning');
+assert.ok(neighbour.group.visible && nyura.metres === 0 && nyura.wave > 0, 'Later mornings have a short send-off');
+van = vanAt(12);
+lookFrom(van, gate);
+for (let i = 0; i < 60; i++) nyuraTick(van, 'morning');
+assert.ok(clip(neighbour) === 'Walk' && nyura.metres > 0, 'On later mornings she returns to the yard after the van passes');
+
+console.log('PASS: rural routes, conversation, benches, boy and geese, cart and milking contact, lantern, Nyura’s greeting and shelter.');

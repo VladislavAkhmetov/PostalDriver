@@ -1580,7 +1580,12 @@ async function boot(): Promise<void> {
     const residentDt = villageRunning ? dt : 0;
     residentTime = sandbox && atmo.fixedHour !== null && horseTime === previousHorseTime
       ? residentTime + residentDt : horseTime;
-    world.ruralResidents.update(residentDt, residentTime, villagePhase, vehicle.x, vehicle.z);
+    world.ruralResidents.update(residentDt, residentTime, villagePhase, vehicle.x, vehicle.z, {
+      camera,
+      departure: sandbox ? 'sandbox' : started && morning ? (first ? 'lesson' : 'morning') : null,
+      horn: started && horn,
+      badWeather: Math.max(atmo.state.rain, atmo.state.snow) > 0.3,
+    });
     world.townResidents.update(residentDt, residentTime, villagePhase, vehicle.x, vehicle.z);
     const observer = started ? { x: vehicle.x, z: vehicle.z, yaw: vehicle.yaw, speed: Math.abs(vehicle.vx) } : { x: camWorld.x, z: camWorld.z, speed: 0 };
     world.laundry.update(t, observer, { phase: villagePhase, wind: atmo.state.wind, rain: Math.max(atmo.state.rain, snowNow), dark: atmo.state.dark });

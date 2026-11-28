@@ -1959,7 +1959,7 @@ export class World {
     // Urmanly: a Bashkir aul of a dozen yards along the last stretch of the road (buildUrmanly), the
     // signs at either end of the street
     {
-      const hm = g.homeMarks, L = road.length;
+      const hm = g.homeMarks;
       this.buildUrmanly(b, r, cols);
       const half = road.zoneAt(hm.village).width / 2;
       const sign = (s: number, side: number, exit: boolean) => {
@@ -1971,15 +1971,6 @@ export class World {
       };
       sign(hm.village - 6, 1, false);
       sign(hm.village - 2, -1, true);
-      // the neighbour at her gate, who sees the post van off every morning (the first morning's horn lesson)
-      const np = this.placeOn(road, this.villageHomes.find(h => h.id === 'mityai')?.s ?? L - 120, half + 3.4);
-      const apai = makePerson('#4a5a3a', '#d8c8a0', false, 'dress');
-      apai.group.position.set(np.x, np.y, np.z);
-      apai.group.rotation.y = np.rot;
-      this.group.add(apai.group);
-      this.people.push(apai);
-      this.greeters.push(apai);
-      cols.push({ x: np.x, z: np.z, r: 0.35, hw: 0, hd: 0, rot: 0, box: false });
     }
     // өләсәй by the porch, and the grandfather by her, leaning on his stick
     const pp = at(-3.4, -0.6);
@@ -2101,7 +2092,9 @@ export class World {
         folkHouse(b, hp, r, m, cols, { yard, lit: r() < 0.6, abandoned, w, d, variant, approach: { wicket, terrainAt } });
         if (mityaiHome) {
           this.villageHomes.push({ id: 'mityai', s: gs, side });
-          neighbourMotorcycle(b, on(gs, side * (FL + 2.8)), cols);
+          // Park across the packed yard, on the side of the entrance opposite the porch.
+          const awayFromHouse = Math.sign(gs - hs);
+          neighbourMotorcycle(b, on(gs + awayFromHouse * 1.6, side * (FL + 5.4)), cols);
         }
         if (rinatHome) {
           this.villageHomes.push({ id: 'rinat', s: gs, side });

@@ -162,6 +162,14 @@ for(const seed of [1,42,1998,9001]) {
   assert.equal(birds.length,8);
   assert(birds.every(b=>b.kind==='goose' && Number.isFinite(b.x) && Number.isFinite(b.z)));
   assert.deepEqual(world.villageHomes.map(h=>h.id).sort(),['alia','mityai','rafail','rinat']);
+  const bike = colliders.find(c => c.box && c.hw === 1.3 && c.hd === .95);
+  assert(bike, 'Mityai’s motorcycle is missing');
+  for (const other of colliders.filter(c => c !== bike && c.box && Math.hypot(c.x-bike.x,c.z-bike.z) < 12)) {
+    const radius = (box, axis) => Math.abs(Math.cos(box.rot-axis))*box.hw + Math.abs(Math.sin(box.rot-axis))*box.hd;
+    const gaps = [bike.rot, other.rot].flatMap(rot => [rot, rot + Math.PI/2]).map(axis =>
+      Math.abs((bike.x-other.x)*Math.cos(axis) - (bike.z-other.z)*Math.sin(axis)) - radius(bike, axis) - radius(other, axis));
+    assert(Math.max(...gaps) >= .25, `motorcycle overlaps a yard fixture at seed ${seed}`);
+  }
   for(const speed of [15,20,25]) {
     let distance=0;const heard=[],hints=[];const cab={lights:false,wipers:false,map:false,horn:false,lookYaw:0,lookBack:false};
     const van={speedKmh:speed,engine:'running',handbrake:false,x:world.homePose.x,z:world.homePose.z,fourWD:false,low:false,throttle:0};

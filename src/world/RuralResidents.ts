@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp, mulberry32 } from '../core/math';
+import { clamp, mulberry32, smoothstep } from '../core/math';
 import { Animal } from './Animals';
 import { makeMilkingLantern } from './MilkingLantern';
 import type { Road } from './Ground';
@@ -181,6 +181,28 @@ interface Standing {
 
 interface BenchGroup { seat: Place; actors: (Standing & { lift: number })[]; phase: number }
 interface Pair { people: Standing[]; phase: number }
+interface NyuraFrame {
+  camera: THREE.PerspectiveCamera;
+  departure: 'lesson' | 'morning' | 'sandbox' | null;
+  horn: boolean;
+  badWeather: boolean;
+}
+interface Nyura {
+  actor: Actor;
+  path: Track;
+  yard: number;
+  roadYaw: number;
+  towardTown: Point;
+  cover: THREE.Mesh[];
+  metres: number;
+  inside: boolean;
+  greeted: boolean;
+  leaveGateAt: number;
+  passed: boolean;
+  departure: NyuraFrame['departure'];
+  hornWas: boolean;
+  wave: number;
+}
 interface Farm {
   woman: Actor;
   cart: Actor;
@@ -274,6 +296,10 @@ const cartAxis = new THREE.Vector3(1, 0, 0);
 const wheelWorld = new THREE.Vector3(), axleOffset = new THREE.Vector3(), target = new THREE.Vector3();
 const gripMiddle = new THREE.Vector3(), leftWrist = new THREE.Vector3(), rightWrist = new THREE.Vector3();
 const udderPoint = new THREE.Vector3();
+const NYURA_WAVE = 2.4;
+const nyuraAt = { x: 0, z: 0 }, nyuraAhead = { x: 0, z: 0 }, nyuraBehind = { x: 0, z: 0 };
+const nyuraEye = new THREE.Vector3(), nyuraSight = new THREE.Vector3(), nyuraPalm = new THREE.Vector3();
+const nyuraRay = new THREE.Raycaster();
 
 function milkingTools(): THREE.Group {
   const group = new THREE.Group();
@@ -328,6 +354,7 @@ function cartRig(g: THREE.Group): CartRig | undefined {
 export class RuralResidents {
   private readonly group = new THREE.Group();
   private readonly carrier?: { actor: Actor; route: Routine };
+  private readonly nyura?: Nyura;
   private readonly boy?: { actor: Actor; route: Routine; delay: number };
   private readonly farm?: Farm;
   private readonly benches: BenchGroup[] = [];
@@ -345,6 +372,7 @@ export class RuralResidents {
     // Ground uses a fixed cartographic seed. This passive layout uses its own stream, with no draws from World.
     const r = mulberry32((Math.round(g.main.length * 100) ^ 370069) >>> 0);
     this.carrier = this.buildCarrier();
+    this.nyura = this.buildNyura();
     this.farm = this.buildFarm();
     this.boy = this.buildBoy(r);
     this.buildGatherings(r);
@@ -434,6 +462,42 @@ export class RuralResidents {
       rest(door, doorYaw, 24), move(familyTrack, 1.04),
     ]);
     return { actor: new Actor(this.group, 'water-carrier', 'urmanly-water-carrier'), route };
+  }
+
+  private buildNyura(): Nyura | undefined {
+    const road = this.world.ground.homeRoad;
+    const home = this.world.villageHomes.find(h => h.id === 'mityai');
+    if (!home) return;
+    const f = road.frame(home.s), fence = road.zoneAt(home.s).width / 2 + 4.6;
+    const at = (along: number, depth: number) => ({
+      x: f.x + f.tx * along + f.rx * home.side * (fence + depth),
+      z: f.z + f.tz * along + f.rz * home.side * (fence + depth),
+    });
+    const gate = at(-1.35, -0.75), insideGate = at(-1.35, 0.9), yard = at(0.7, 7);
+    const shelter = at(-5.3, 10.63);
+    const rear = [yard, at(0.48, 9.9), at(-0.52, 10.55), shelter];
+    const clear = (a: Point, b: Point) => this.clear(a, b, 0.34, true);
+    const clearPath = (points: Point[]) => points.every((b, i) => !i || clear(points[i - 1], b));
+    // Leave the carrier's stopping point and the driveway centre clear.
+    const front = [
+      [gate, insideGate, at(0.7, 2.6), yard],
+      [gate, insideGate, at(1.75, 0.9), at(1.75, 3.9), yard],
+      [gate, insideGate, at(1.57, 2.65), at(3.7, 2.9), at(3.7, 6.75), yard],
+    ].find(clearPath);
+    if (!front || !clearPath(rear)) return;
+    const toYard = track(front, clear, 0.45);
+    const toShelter = track(rear, clear, 0.45);
+    const cover = (this.world.group.getObjectByName('static')?.children ?? []).filter((object): object is THREE.Mesh => {
+      if (!(object instanceof THREE.Mesh) || !/^static:(logs|boards|concrete|metalRoof|slate)@/.test(object.name)) return false;
+      const bounds = object.geometry.boundingSphere;
+      return !!bounds && distance(bounds.center, shelter) < bounds.radius + 18;
+    });
+    return {
+      actor: new Actor(this.group, 'granny', 'urmanly-nyura', 0, 2),
+      path: new Track([...toYard.points, ...toShelter.points.slice(1)]), yard: toYard.length,
+      roadYaw: facing(gate, roadside(road, home.s + 10, 0)), towardTown: { x: -f.tx, z: -f.tz },
+      cover, metres: NaN, inside: false, greeted: false, leaveGateAt: 0, passed: false, departure: null, hornWas: false, wave: 0,
+    };
   }
 
   private buildBoy(r: () => number): RuralResidents['boy'] {
@@ -572,13 +636,15 @@ export class RuralResidents {
     for (let i = w.benches.length - 1; i >= 0; i--) if (reserved.has(w.benches[i])) w.benches.splice(i, 1);
   }
 
-  update(dt: number, time: number, phase: Phase, px: number, pz: number): void {
+  update(dt: number, time: number, phase: Phase, px: number, pz: number, nyuraFrame?: NyuraFrame): void {
     const seek = !Number.isFinite(this.lastTime) || Math.abs(time - this.lastTime) > Math.max(0.5, dt * 2);
     const phaseStart = phase !== this.lastPhase;
+    const newMorning = time < this.lastTime || (phaseStart && phase === 'morning');
     this.lastTime = time;
     this.lastPhase = phase;
     this.observer.x = px;
     this.observer.z = pz;
+    if (nyuraFrame) this.updateNyura(dt, time, phase, newMorning, nyuraFrame);
     this.updateCarrier(dt, time, phase, seek);
     this.updateFarm(dt, time, phase, seek, phaseStart);
     const boy = this.boy;
@@ -596,6 +662,85 @@ export class RuralResidents {
     const range = distance(routine.at, this.observer);
     if (range > WARM_VIEW) { actor.hide(); return false; }
     return actor.draw(routine.at, this.world.ground.height(routine.at.x, routine.at.z), routine.yaw, routine.clip, dt, range, seek);
+  }
+
+  private updateNyura(dt: number, time: number, phase: Phase, newMorning: boolean, frame: NyuraFrame): void {
+    const n = this.nyura;
+    if (!n) return;
+    const { actor, path } = n;
+    const gate = path.points[0], van = this.observer;
+    const gateRange = distance(gate, van);
+    const beyondGate = (van.x - gate.x) * n.towardTown.x + (van.z - gate.z) * n.towardTown.z;
+    const lesson = frame.departure === 'lesson';
+    const morningDrive = frame.departure === 'morning';
+    const free = frame.departure === 'sandbox';
+    const startsAtHome = (lesson || morningDrive || (free && phase === 'morning')) && (newMorning || frame.departure !== n.departure);
+    if (newMorning || startsAtHome) { n.greeted = n.passed = n.hornWas = false; n.wave = 0; }
+    n.departure = frame.departure;
+    const honked = frame.horn && !n.hornWas;
+    n.hornWas = frame.horn;
+    if (free ? n.greeted && (gateRange > 27 || time >= n.leaveGateAt) : frame.departure && beyondGate > (lesson ? 45 : 9)) n.passed = true;
+    const lessonWaiting = lesson && !n.passed;
+    const middayBreak = phase === 'day' && time >= HORSE_DAY + 240 && time < HORSE_DAY + 420;
+    const indoors = !lessonWaiting && (phase === 'night' || frame.badWeather || middayBreak);
+    const waiting = lessonWaiting || (phase === 'morning' && !n.passed && (free || morningDrive && time < 90));
+    n.wave = Math.max(0, n.wave - dt);
+    if (dt > 0 && !indoors && n.metres === 0 && !n.wave &&
+      ((waiting && !n.greeted && gateRange < 26) || (lessonWaiting && honked && gateRange < 40))) {
+      n.greeted = true;
+      n.leaveGateAt = time + 12;
+      n.wave = NYURA_WAVE;
+    }
+    const destination = indoors ? path.length : waiting || n.wave > 0 ? 0 : n.yard;
+    frame.camera.getWorldPosition(nyuraEye);
+    // The morning drive opens in the family's yard, with Nyura already at her morning post.
+    if (startsAtHome || !Number.isFinite(n.metres) || distance(nyuraEye, gate) > WARM_VIEW + path.length) {
+      n.metres = destination;
+      n.inside = indoors;
+    }
+    if (n.inside && (indoors || this.nyuraShelterInView(n, frame.camera))) { actor.hide(); return; }
+    n.inside = false;
+    const remaining = destination - n.metres, maxStep = 0.85 * dt;
+    const step = clamp(remaining, -maxStep, maxStep);
+    n.metres = Math.abs(remaining) <= maxStep ? destination : n.metres + step;
+    if (indoors && n.metres === path.length && !this.nyuraShelterInView(n, frame.camera)) {
+      n.inside = true;
+      actor.hide();
+      return;
+    }
+    path.at(n.metres, nyuraAt);
+    const y = this.world.ground.height(nyuraAt.x, nyuraAt.z);
+    let yaw = actor.group.rotation.y;
+    if (step) {
+      path.at(n.metres - Math.sign(step) * 0.18, nyuraBehind);
+      path.at(n.metres + Math.sign(step) * 0.18, nyuraAhead);
+      yaw = facing(nyuraBehind, nyuraAhead);
+    } else if (n.metres === 0) yaw = gateRange < 40 ? facing(gate, van) : n.roadYaw;
+    const animated = actor.draw(nyuraAt, y, yaw, step ? 'Walk' : 'Idle', dt, distance(nyuraAt, nyuraEye));
+    const hand = n.wave && animated && actor.model.bone('RightHand');
+    if (hand) {
+      // The scan has Idle and Walk but no wave. Blend a short wrist gesture over the idle pose.
+      const elapsed = NYURA_WAVE - n.wave;
+      const weight = smoothstep(0, 0.32, elapsed) * smoothstep(0, 0.4, n.wave);
+      const palm = actor.group.localToWorld(nyuraPalm.set(-0.31 + 0.075 * Math.sin(elapsed * 13), 1.33, 0.14));
+      reach(actor, 'Right', hand.getWorldPosition(target).lerp(palm, weight));
+    }
+  }
+
+  private nyuraShelterInView(n: Nyura, camera: THREE.PerspectiveCamera): boolean {
+    const shelter = n.path.points[n.path.points.length - 1];
+    if (distance(shelter, nyuraEye) > VIEW) return false;
+    const y = this.world.ground.height(shelter.x, shelter.z);
+    // Enter and leave behind the house, or while the camera is looking elsewhere.
+    for (const lift of [0.18, 0.85, 1.55]) {
+      nyuraSight.set(shelter.x, y + lift, shelter.z).project(camera);
+      if (Math.abs(nyuraSight.x) > 1.08 || Math.abs(nyuraSight.y) > 1.08 || Math.abs(nyuraSight.z) > 1) continue;
+      nyuraSight.set(shelter.x, y + lift, shelter.z).sub(nyuraEye);
+      nyuraRay.far = nyuraSight.length() - 0.3;
+      nyuraRay.set(nyuraEye, nyuraSight.normalize());
+      if (!nyuraRay.intersectObjects(n.cover, false).length) return true;
+    }
+    return false;
   }
 
   private updateCarrier(dt: number, time: number, phase: Phase, seek: boolean): void {
