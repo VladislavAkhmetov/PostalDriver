@@ -11,6 +11,16 @@
   </head>
   <body>
     <div id="app"></div>
+    <script>
+      if (new URLSearchParams(location.search).get('serebryanka') === '1') {
+        const loading = document.createElement('p');
+        loading.id = 'river-loading';
+        loading.setAttribute('role', 'status');
+        loading.style.cssText = 'position:fixed;inset:0;z-index:100;margin:0;display:grid;place-content:center;background:#152321;color:#e8dcc6;font:italic 22px Georgia,serif';
+        loading.textContent = 'Готовим дорогу к Серебрянке…';
+        document.body.appendChild(loading);
+      }
+    </script>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

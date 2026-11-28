@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { installRiverReflection } from './RiverReflection';
 import { Bucket, boxGeo, cellKey, crossQuads, planeGeo } from '../core/geom';
 import { carvedWindowGlow, carvedWindowTexture } from '../core/carvedWindows';
 import { clamp, fbm, lerp, mulberry32, noise2, rand, RNG, smoothstep } from '../core/math';
@@ -174,6 +175,8 @@ export class World {
   private litMats: { m: THREE.MeshLambertMaterial; k: number }[] = [];
   private puddleMat: THREE.MeshBasicMaterial;
   private puddles!: THREE.Mesh;
+  private spruceMat: THREE.MeshLambertMaterial | null = null;
+  private pineMat: THREE.MeshLambertMaterial | null = null;
   private waterMat: THREE.MeshLambertMaterial;
   private waterTex: THREE.Texture;
   /** Tree instances by kind and ground cell (one instanced mesh each, so far cells are culled). */
@@ -225,7 +228,7 @@ export class World {
   /** Patrol car and inspector at the GAI post, driven by Police. */
   gai!: GaiPatrol;
 
-  constructor(readonly ground: Ground, private T: Textures) {
+  constructor(readonly ground: Ground, private T: Textures, private readonly riverPass = false) {
     this.cowPats = new CowPats((x, z) => this.surfaceHeightAt(x, z));
     this.group.add(this.cowPats.group);
     this.makeMaterials();
@@ -260,7 +263,7 @@ export class World {
     this.planStation();
     this.planHome();
     this.planTown();
-    this.buildRiver(b);
+    const river = this.buildRiver(b);
     this.buildTown(b, mulberry32(1997));
     buildTownRoadWear(b, ground);
     // Original world generator state after building Klyuchevsk. Village addresses in saved games
@@ -271,6 +274,7 @@ export class World {
     this.buildHome(b, r);
     ground.urmanlyStreet.bake();
     this.buildRoads();
+    if (riverPass) installRiverReflection(river, this.puddles, ground);
     this.buildTerrain();
     const railCols: Collider[] = [];
     this.buildRailStatic(b, railCols);
@@ -1005,7 +1009,7 @@ export class World {
     }
   }
 
-  private buildRiver(b: Bucket): void {
+  private buildRiver(b: Bucket): THREE.Mesh {
     const g = this.ground;
     const pts = g.riverPts;
     const pos: number[] = [], uv: number[] = [];
@@ -1024,7 +1028,8 @@ export class World {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     geo.computeVertexNormals();
-    this.group.add(new THREE.Mesh(geo, this.waterMat));
+    const water = new THREE.Mesh(geo, this.waterMat);
+    this.group.add(water);
 
     // bridge
     const f = g.main.frame(g.marks.bridge);
@@ -1040,6 +1045,7 @@ export class World {
     for (let z = -14; z <= 14; z += 7) for (const s of [-1, 1]) {
       b.add('flat', new THREE.CylinderGeometry(0.18, 0.2, 4.4, 6), T(p, s * 1.8, -2.4, z), '#4a3c2c');
     }
+    return water;
   }
 
   // ------------------------------------------------------------ settlements
@@ -3145,6 +3151,8 @@ export class World {
         mats.set(t.kind, mtl);
         if (t.kind === 'birch') this.birchMat = mtl;
         if (t.kind === 'bush') this.bushMat = mtl;
+        if (t.kind === 'spruce') this.spruceMat = mtl;
+        if (t.kind === 'pine') this.pineMat = mtl;
         if (t.kind === 'birch' || t.kind === 'bush') this.leafy.push(mtl);
       }
       const mesh = new THREE.InstancedMesh(geo, mtl, t.m.length);
@@ -3608,9 +3616,35 @@ export class World {
     this.puddleMat.color.copy(sky).lerp(fog, 0.25).lerp(MUD_WATER, 0.5).multiplyScalar(0.24 + wet * 0.06);
     this.puddleMat.opacity = 0.62 + clamp(wet, 0, 1) * 0.2;
     this.puddles.position.y = (clamp(wet, 0, 1) - 0.62) * 0.12;
-    this.waterMat.color.copy(sky).lerp(new THREE.Color(0x56686a), 0.55);
-    (this.farRing.material as THREE.MeshBasicMaterial).color.copy(new THREE.Color(0x3c4a34)).lerp(fog, 0.52);
-    (this.farRidge.material as THREE.MeshBasicMaterial).color.copy(new THREE.Color(0x4a5a52)).lerp(fog, 0.7);
+    if (this.riverPass) this.applyRiverLook(wet, sky, fog);
+    else {
+      this.waterMat.color.copy(sky).lerp(new THREE.Color(0x56686a), 0.55);
+      this.waterMat.emissive.setHex(0x1a2428);
+      (this.farRing.material as THREE.MeshBasicMaterial).color.copy(new THREE.Color(0x3c4a34)).lerp(fog, 0.52);
+      (this.farRidge.material as THREE.MeshBasicMaterial).color.copy(new THREE.Color(0x4a5a52)).lerp(fog, 0.7);
+      this.spruceMat?.color.setScalar(1);
+      this.pineMat?.color.setScalar(1);
+    }
+  }
+
+  /** Cabin test: warm clear grass, dark needles, blue distance, saturated river, sky in the ruts. */
+  private applyRiverLook(wet: number, sky: THREE.Color, fog: THREE.Color): void {
+    const clear = 1 - clamp(wet, 0, 1) * 0.1;
+    for (const key of ['terrain', 'shoulder', 'urmanlyTerrain']) {
+      const m = this.mats[key] as THREE.MeshLambertMaterial | undefined;
+      m?.color.setRGB(1.02 * clear, 0.96 * clear, 0.68 * clear);
+    }
+    const needle = 0.42 * (1 - clamp(wet, 0, 1) * 0.08);
+    this.spruceMat?.color.setRGB(needle * 0.85, needle, needle * 0.78);
+    this.pineMat?.color.setRGB(needle * 0.9, needle, needle * 0.8);
+    const hsl = { h: 0, s: 0, l: 0 };
+    this.waterMat.color.set(0x0b7c96).lerp(sky, 0.16);
+    this.waterMat.color.getHSL(hsl);
+    this.waterMat.color.setHSL(0.54, Math.max(0.64, hsl.s), clamp(hsl.l, 0.26, 0.4));
+    this.waterMat.emissive.setHex(0x0a4458);
+    (this.farRing.material as THREE.MeshBasicMaterial).color.set(0x6a94bc).lerp(fog, 0.32);
+    (this.farRidge.material as THREE.MeshBasicMaterial).color.set(0x4d7598).lerp(fog, 0.4);
+
   }
 
   /** How much snow lies, 0 (none) … 1 (deep winter): ground, roofs and roads white, water frozen, puddles iced over. */

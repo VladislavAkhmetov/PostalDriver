@@ -882,3 +882,16 @@ body:has(.overlay:not(.out)) .hud,
   .ui.story-cinema .dialogue p { font-size: clamp(0.85rem, 2.6vw, 1.1rem); line-height: 1.25; }
   .ui.story-cinema .answer { font-size: 0.75rem; padding: 0.35em 0.7em; }
 }
+
+.river-departure {
+  position: absolute; inset: 0; z-index: 60; display: flex; flex-flow: column;
+  justify-content: flex-end; align-items: flex-start; gap: .75rem; padding: clamp(1.4rem, 6vw, 6rem);
+  pointer-events: auto; background: linear-gradient(0deg, rgba(13,24,24,.83), transparent 57%);
+}
+.river-departure h1 {
+  font: italic 400 clamp(2.7rem, 7vw, 6rem)/1 var(--f-serif);
+  color: #fff3d5; text-shadow: 0 2px 18px #172820;
+}
+.ui .river-departure .btn-primary {
+  width: auto; background: #f3e8c9; color: #233026; border-color: #f3e8c9; margin-top: .5rem;
+}

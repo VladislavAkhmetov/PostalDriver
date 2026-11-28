@@ -4,6 +4,7 @@ import { createTextures } from './core/textures';
 import { clamp, damp } from './core/math';
 import { Input, Action } from './core/Input';
 import { Ground } from './world/Ground';
+import { RiverScenery } from './world/RiverScenery';
 import { World } from './world/World';
 import { TOWN } from './world/TownLayout';
 import { Atmosphere, WINTER } from './world/Atmosphere';
@@ -11,6 +12,7 @@ import { H0, Vehicle } from './vehicle/Vehicle';
 import { Cabin, EYE, EYE_PITCH, HotspotId } from './vehicle/Cabin';
 import { loadDashboardAssets } from './vehicle/Dashboard';
 import { AudioEngine } from './audio/AudioEngine';
+import { RiverSound } from './audio/RiverSound';
 import { Voice } from './audio/Voice';
 import { Mission } from './game/Mission';
 import { morningAway } from './game/MorningLines';
@@ -58,9 +60,12 @@ import { initAnalytics, trackEvent } from './core/analytics';
 import { FuelStop } from './game/Fuel';
 
 const MIN_START_FUEL = 0.4;
+const RIVER_START = -145;
+const RIVER_FINISH = 105;
 
 async function boot(): Promise<void> {
-  initAnalytics();
+  const riverPass = new URLSearchParams(location.search).get('serebryanka') === '1';
+  if (!riverPass) initAnalytics();
   const app = document.getElementById('app')!;
   // the character and car models load alongside the fonts
   const people = Promise.all([loadPeople(), loadCars(), loadUaz(), loadSoviet(), loadAnimals(), loadDashboardAssets()]);
@@ -74,12 +79,31 @@ async function boot(): Promise<void> {
 
   await people;
   const T = createTextures();
-  const renderer = new RetroRenderer(app);
+  const renderer = new RetroRenderer(app, riverPass);
   const scene = new THREE.Scene();
   const ground = new Ground();
-  const world = new World(ground, T);
+  const world = new World(ground, T, riverPass);
   scene.add(world.group);
   const atmo = new Atmosphere(scene);
+  if (riverPass) {
+    atmo.riverPass = true;
+    renderer.renderer.shadowMap.enabled = true;
+    renderer.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    atmo.sun.castShadow = true;
+    const shadow = atmo.sun.shadow;
+    Object.assign(shadow.camera, { left: -58, right: 58, top: 58, bottom: -58, near: 80, far: 325 });
+    shadow.camera.updateProjectionMatrix();
+    shadow.mapSize.set(1024, 1024);
+    shadow.bias = -0.0006;
+    shadow.intensity = 0.8;
+    shadow.autoUpdate = false;
+    scene.traverse(node => {
+      if (!(node instanceof THREE.Mesh)) return;
+      node.castShadow = /^(trees:|Serebryanka pine)/.test(node.name);
+      node.receiveShadow = node.castShadow || /^(terrain|road:|Serebryanka )/.test(node.name);
+    });
+  }
+  const riverScenery = riverPass ? new RiverScenery(scene, ground) : null;
   const rain = new Rain();
   scene.add(rain.group);
   const fx = new Effects(ground);
@@ -121,7 +145,7 @@ async function boot(): Promise<void> {
   cabin.group.rotation.order = 'YXZ';
 
   // title sequence: the camera leaves the cab to film a post van on the route
-  let title: TitleShots | null = new TitleShots(ground, scene);
+  let title: TitleShots | null = riverPass ? null : new TitleShots(ground, scene);
   scene.add(camera);
   cabin.group.visible = false;
 
@@ -133,12 +157,14 @@ async function boot(): Promise<void> {
     blackouts++;
     ui.blackout(title, text, seconds, mid, () => { blackouts--; done(); }, stamp, skip);
   };
-  const profile = loadProfile();
+  const profile = riverPass ? freshProfile() : loadProfile();
   // a day saved part-way (Autosave.ts) offers «Продолжить» from where the van stood
   const saved = () => loadDay(profile.day, profile.runs);
   const titleResume = () => { const s = saved(); ui.setResume(s ? dayLabel(s, (d) => destName(d)) : null); };
-  titleResume();
-  ui.setGarage(profile);
+  if (!riverPass) {
+    titleResume();
+    ui.setGarage(profile);
+  }
   /** The van as the profile has it: its damage, the steering's pull, the radiator's leak; fresh coolant, a cold engine. */
   const applyWear = (fresh = false) => {
     vehicle.damage = fresh ? 0 : profile.damage;
@@ -173,6 +199,16 @@ async function boot(): Promise<void> {
     else ui.toast(`Колька, мастерская МТС: «Сделано. В ведомости расписался — Зинаиде передашь».${part}`, 3.4);
   };
   const audio = new AudioEngine();
+  let riverSound: RiverSound | null = null;
+  let riverVolume = 1;
+  const syncRiverLevel = () => riverSound?.setLevel(audio.muted || ui.paused || document.hidden ? 0 : riverVolume);
+  if (riverPass) {
+    document.addEventListener('visibilitychange', () => {
+      if (!started) return;
+      syncRiverLevel();
+      audio.setPaused(ui.paused || document.hidden);
+    });
+  }
   // recorded voices, when there are files for them (docs/voice/README.md): every line on screen asks for its own
   const voice = new Voice(() => audio.ctx, () => audio.voiceBus);
   voice.onDuck = (on) => audio.tape?.duck(on);
@@ -248,7 +284,7 @@ async function boot(): Promise<void> {
     record: (r) => {
       // (the sandbox's fines go on no run: there is none)
       if (sandbox) { /* nothing to record */ } else if (r.kind === 'bribe') mission.extra('ГАИ · «без квитанции»', -r.fine, 0); else mission.record(r.kind, r.fine);
-      trackEvent('police_stop');
+      if (!riverPass) trackEvent('police_stop');
       // a fine settled: a few seconds by the patrol car, Kuzmin writing it out (or the money slipped over)
       if (r.kind === 'fine' || r.kind === 'bribe') film('fine', r.kind === 'bribe' ? 'ГАИ · без квитанции' : 'ГАИ · штраф', `${r.note}`, 4.6, () => {}, () => {}, { car: police.carPose(), bribe: r.kind === 'bribe' });
     },
@@ -269,7 +305,10 @@ async function boot(): Promise<void> {
   const QUALITY = { low: { side: 270, rain: 0.45 }, mid: { side: 360, rain: 0.75 }, high: { side: 480, rain: 1 } };
   const applySettings = (st: Settings, changed: keyof Settings | null) => {
     const q = QUALITY[st.quality] ?? QUALITY.mid;
-    if (renderer.shortSide !== q.side) { renderer.shortSide = q.side; resize(); }
+    let side = q.side;
+    if (riverPass && st.quality === 'high') side = 720;
+    else if (riverPass && st.quality === 'mid' && window.matchMedia('(pointer: fine)').matches) side = 640;
+    if (renderer.shortSide !== side) { renderer.shortSide = side; resize(); }
     rain.density = q.rain;
     input.lookScale = st.look;
     if (changed === null && st.tilt) void input.setTilt(true);
@@ -294,8 +333,8 @@ async function boot(): Promise<void> {
   // the working day: this morning's board at the post office
   let today = boardFor(profile.day, profile.trust);
   // the title scene is filmed in the day's own weather, with the season's snow lying
-  atmo.setDayWeather(today.weather); dayWorld();
-  snowNow = today.snow;
+  atmo.setDayWeather(riverPass ? null : today.weather); dayWorld();
+  snowNow = riverPass ? 0 : today.snow;
   /** Everything from the start: a fresh profile (the story's state too), no day saved. */
   const wipeCareer = () => {
     // (cleared first: the story's own records — Muha, the letters, the GAI's memory — are not in a fresh profile)
@@ -431,6 +470,15 @@ async function boot(): Promise<void> {
   let baseFov = 68;
   let sandbox = false;
   let sandboxS = 0;
+  let riverFinished = false;
+  let roofView = false;
+  if (riverPass) window.addEventListener('keydown', e => {
+    if (e.code !== 'Digit2' || e.repeat || !started || ui.paused || ui.mapOpen) return;
+    roofView = !roofView;
+    camera.position.set(0, roofView ? 1.18 : 0, roofView ? -1.5 : -0.2);
+    camera.rotation.x = roofView ? 0.19 : 0.055;
+    ui.toast(roofView ? 'Вид с крыши · 2 — в кабину' : 'Вид из кабины', 2);
+  });
   let lastKeyboard = 0;
   let hornTap = 0;
   /** How long I has been held toward the starter this press. */
@@ -463,7 +511,8 @@ async function boot(): Promise<void> {
       case 'window': cabin.windWindow(); break;
       case 'vent': cabin.toggleVent(); audio.click(0.65, cabin.ventOn); ui.toast(cabin.ventOn ? 'Обдув стекла включён' : 'Обдув стекла выключен'); ui.clearHint('mist'); break;
       case 'timeOfDay':
-        if (sandbox) {
+        if (riverPass) ui.toast('Освещение меняется по ходу участка');
+        else if (sandbox) {
           ui.toast(`Время суток: ${atmo.cycleClock()}`);
           horseClock.setSandboxHour(atmo.fixedHour);
           country.alignHerd(horseClock.phase(atmo.fixedHour));
@@ -476,18 +525,20 @@ async function boot(): Promise<void> {
       case 'tape': if (audio.tape) { const on = audio.tape.toggle(); audio.click(0.6, on); if (on) ui.toast(audio.tape.title, 3); } break;
       case 'volUp': case 'volDown': if (audio.tape) { const v = audio.tape.setVolume(audio.tape.volume + (a === 'volUp' ? 0.1 : -0.1)); ui.toast(`Громкость радио · ${Math.round(v * 100)} %`, 1.2); } break;
       case 'tapeNext': if (audio.tape) { audio.click(0.5); ui.toast(audio.tape.next(), 3); } break;
-      case 'weather': ui.toast(`Погода: ${atmo.cyclePreset()}`); break;
-      case 'mute': audio.setMuted(!audio.muted); ui.setMuted(audio.muted); break;
+      case 'weather': ui.toast(riverPass ? 'Погода меняется по ходу участка' : `Погода: ${atmo.cyclePreset()}`); break;
+      case 'mute': audio.setMuted(!audio.muted); ui.setMuted(audio.muted); syncRiverLevel(); break;
       case 'pause':
         if (ui.helpOpen) { ui.toggleHelp(false); break; }
         if (!started) break;
         if (ui.mapOpen) { ui.setMap(false); break; }
         ui.setPaused(!ui.paused);
         input.enabled = !ui.paused && !mission.finished && !narrative.active;
-        audio.setPaused(ui.paused);
+        syncRiverLevel();
+        audio.setPaused(ui.paused || (riverPass && document.hidden));
         audio.score?.hold(ui.paused);
         break;
       case 'reset': {
+        if (riverPass) { restartRiverPass(); break; }
         // onto the nearest road, whichever it is (out of the mud on the forest road, not back to the highway)
         const hit = ground.nearestRoad(vehicle.x, vehicle.z, 600);
         const road = hit?.sample.road ?? ground.main;
@@ -507,8 +558,10 @@ async function boot(): Promise<void> {
   // the audio graph is built at boot; the radio comes on with the drive (browsers need a first tap or key)
   audio.unlock().catch((e) => console.warn('audio unavailable', e));
   // the title's own theme (it starts on the first tap or key if the browser holds it back)
-  audio.music('theme', 3);
-  for (const ev of ['pointerdown', 'keydown', 'touchend'] as const) window.addEventListener(ev, () => audio.gesture(), { capture: true });
+  if (!riverPass) audio.music('theme', 3);
+  for (const ev of ['pointerdown', 'keydown', 'touchend'] as const) {
+    window.addEventListener(ev, () => { if (!riverPass || started) audio.gesture(); }, { capture: true });
+  }
   // a dropped file must not navigate away from the game
   addEventListener('dragover', (e) => e.preventDefault());
   addEventListener('drop', (e) => e.preventDefault());
@@ -516,7 +569,7 @@ async function boot(): Promise<void> {
   const crank = (hand = true) => {
     if (vehicle.engine !== 'off') return;
     if (hand) cabin.reach('start');
-    trackEvent('engine_start');
+    if (!riverPass) trackEvent('engine_start');
     const dur = audio.starter();
     vehicle.startEngine(dur);
     // the sound runs on the audio clock: catch on its last chuff even if frames lag
@@ -533,6 +586,37 @@ async function boot(): Promise<void> {
   const ignition = () => {
     if (vehicle.engine === 'running') killEngine();
     else crank();
+  };
+
+  const restartRiverPass = () => {
+    riverFinished = false;
+    roofView = false;
+    camera.position.set(0, 0, -0.2);
+    camera.rotation.x = 0.055;
+    sandboxS = ground.marks.bridge + RIVER_START;
+    const f = ground.main.frame(sandboxS);
+    vehicle.place(f.x, f.z, Math.atan2(-f.tx, -f.tz), ground);
+    applyWear(true);
+    cabin.repair();
+    vehicle.flat = false;
+    vehicle.fuel = 1;
+    vehicle.gearMode = 'auto';
+    vehicle.gear = 1;
+    vehicle.shiftTimer = vehicle.speedKmh = 0;
+    vehicle.odometer = vehicle.stuckTime = 0;
+    vehicle.fourWD = vehicle.low = true;
+    vehicle.handbrake = false;
+    input.steer = input.gas = input.brake = 0;
+    input.lookYaw = input.lookPitch = head.rotation.y = 0;
+    shake = 0;
+    atmo.setDayWeather(null);
+    atmo.setClock(null);
+    if (vehicle.engine === 'off') {
+      cabin.reach('start');
+      vehicle.startEngine(audio.starter());
+    }
+    vehicle.catchStart();
+    ui.toast('W — газ · A/D — руль · S — тормоз · R — дворники · O — окно · 2 — вид · Backspace — повтор', 6);
   };
 
   // the day's roadside encounters: riders, favours, a nail in a tyre
@@ -1135,7 +1219,12 @@ async function boot(): Promise<void> {
     }
     fuelHinted = false;
     if (vehicle.damage > 0.3) cabin.crack(clamp(vehicle.damage, 0.2, 0.9));
-    if (sandbox) {
+    if (riverPass) {
+      ui.setSandbox(true, [['river', 'Повторить участок']]);
+      ui.onTeleport = restartRiverPass;
+      audio.gesture();
+      restartRiverPass();
+    } else if (sandbox) {
       const places: [string, string][] = [['start', 'Ключевск'], ['junction', 'Развилка'], ['sosnovka', 'Сосновка'], ['bridge', 'Мост через Серебрянку'], ['zarechye', 'Заречье']];
       for (const d of ground.detours) places.push([`d:${d.road.id}`, d.name[0].toUpperCase() + d.name.slice(1)]);
       ui.setSandbox(true, places);
@@ -1166,16 +1255,25 @@ async function boot(): Promise<void> {
     if (prologueVan) { scene.remove(prologueVan.group); prologueVan = null; }
     audio.stopVillage(1.0);
     head.add(camera);
-    camera.position.set(0, 0, 0);
-    camera.rotation.set(0, 0, 0);
+    camera.position.set(0, 0, riverPass ? -0.2 : 0);
+    camera.rotation.set(riverPass ? 0.055 : 0, 0, 0);
     cabin.group.visible = true;
     resize();
     input.enabled = true;
     audio.setRadioOnly(false);
     // the title theme gives way to the van's radio
     audio.music(null, 1.8);
-    cabRadioPending = true;
+    cabRadioPending = !riverPass;
     try { await audio.unlock(); } catch (e) { console.warn('audio unavailable', e); }
+    if (riverPass) {
+      const bus = audio.voiceBus;
+      const ctx = audio.ctx ?? bus?.context;
+      if (!riverSound && ctx && ctx instanceof AudioContext) {
+        riverSound = new RiverSound(ctx, bus ?? undefined);
+        syncRiverLevel();
+      }
+      return;
+    }
     setupCabRadio();
     // the first morning the grandfather teaches the ignition: the engine waits for I
     if (!(at.home && profile.runs === 0)) setTimeout(crank, 700);
@@ -1312,6 +1410,45 @@ async function boot(): Promise<void> {
     toMorning();
   };
   ui.onStartSandbox = () => void begin(true);
+  if (riverPass) {
+    ui.root.querySelector<HTMLElement>('.title')!.hidden = true;
+    const gameUi = Array.from(ui.root.children) as HTMLElement[];
+    for (const element of gameUi) element.inert = true;
+    const gate = document.createElement('div');
+    gate.className = 'river-departure';
+    const heading = document.createElement('h1');
+    heading.textContent = 'Серебрянка';
+    gate.appendChild(heading);
+    const bridge = ground.main.frame(ground.marks.bridge);
+    const bank = ground.main.frame(ground.marks.bridge - 18);
+    const bankX = bank.x + bank.rx * 9;
+    const bankZ = bank.z + bank.rz * 9;
+    camera.position.set(bankX, ground.height(bankX, bankZ) + 2.15, bankZ);
+    camera.lookAt(bridge.x - bridge.rx * 3, bridge.y + 2.3, bridge.z - bridge.rz * 3);
+    const drive = document.createElement('button');
+    drive.type = 'button';
+    drive.className = 'btn-primary';
+    drive.textContent = 'Выехать к Серебрянке';
+    drive.addEventListener('click', () => {
+      gate.remove();
+      for (const element of gameUi) element.inert = false;
+      ui.onStartSandbox?.();
+    }, { once: true });
+    gate.appendChild(drive);
+    ui.root.appendChild(gate);
+    document.getElementById('river-loading')?.remove();
+    drive.focus();
+
+    const volume = document.createElement('label');
+    volume.className = 'set-row';
+    volume.textContent = 'Звуки реки';
+    const slider = document.createElement('input');
+    slider.type = 'range';
+    slider.min = '0'; slider.max = '1'; slider.step = '0.01'; slider.value = String(riverVolume);
+    slider.addEventListener('input', () => { riverVolume = slider.valueAsNumber; syncRiverLevel(); });
+    volume.appendChild(slider);
+    ui.root.querySelector('.settings')!.appendChild(volume);
+  }
   /**
    * A fresh day (or the same day again from the pause menu): back at the post office with these
    * orders; or the orders taken at the door after the morning drive, the van where it stopped
@@ -1460,7 +1597,7 @@ async function boot(): Promise<void> {
       }
     }
     if (held) vehicle.handbrake = true;
-    const controls = held || cut.active || narrative.active ? { steer: 0, gas: 0, brake: 0 }
+    const controls = held || cut.active || narrative.active || riverFinished ? { steer: 0, gas: 0, brake: 0 }
       : started && input.enabled && !ui.mapOpen ? { steer: input.steer, gas: input.gas, brake: input.brake } : { steer: 0, gas: 0, brake: 0 };
     // bees loose in the cab twitch the wheel
     if (cases?.steerNudge) controls.steer = clamp(controls.steer + cases.steerNudge, -1, 1);
@@ -1545,8 +1682,21 @@ async function boot(): Promise<void> {
     cut.update(dt);
     narrative.update(dt);
     camera.getWorldPosition(camWorld);
-    if (sandbox && frame % 15 === 0) sandboxS = ground.main.nearestS(vehicle.x, vehicle.z);
-    atmo.update(dt, started ? (sandbox ? sandboxS : mission.routeS) : titleS, camWorld);
+    if (riverPass && started) {
+      const s = ground.main.nearestS(vehicle.x, vehicle.z);
+      const f = ground.main.frame(s);
+      sandboxS = s + (vehicle.x - f.x) * f.tx + (vehicle.z - f.z) * f.tz;
+    } else if (sandbox && frame % 15 === 0) sandboxS = ground.main.nearestS(vehicle.x, vehicle.z);
+    const metresFromBridge = riverPass && started ? sandboxS - ground.marks.bridge : RIVER_START;
+    if (riverPass && started && !riverFinished && metresFromBridge >= RIVER_FINISH) {
+      riverFinished = true;
+      vehicle.vx = vehicle.vy = vehicle.r = vehicle.speedKmh = 0;
+      vehicle.handbrake = true;
+      ui.toast('Участок пройден. Backspace — повторить', 7);
+    }
+    atmo.update(dt, riverPass ? metresFromBridge : started ? (sandbox ? sandboxS : mission.routeS) : titleS, camWorld);
+    if (riverPass && (frame === 1 || frame % 16 === 0)) atmo.sun.shadow.needsUpdate = true;
+    riverScenery?.update(t, atmo.state.rain);
     // world-space velocity of the van for rain, traffic, the train timer and Doppler
     const sy = Math.sin(vehicle.yaw), cy = Math.cos(vehicle.yaw);
     const pvx = -sy * vehicle.vx + cy * vehicle.vy, pvz = -cy * vehicle.vx - sy * vehicle.vy;
@@ -1569,7 +1719,7 @@ async function boot(): Promise<void> {
     // nothing past the fog is visible; keep the horizon rings (r = 560, 605) inside
     const far = Math.max(620, atmo.fog.far + 80);
     if (Math.abs(camera.far - far) > 20) { camera.far = far; camera.updateProjectionMatrix(); }
-    renderer.setGrade(atmo.grade);
+    renderer.setGrade(riverPass ? { ...atmo.grade, saturation: atmo.grade.saturation + 0.1 } : atmo.grade);
     ground.wet = atmo.state.wet;
     world.setAtmosphere(atmo.state.dark, atmo.state.wet, atmo.state.skyColor, atmo.state.fogColor);
     world.setSnow(snowNow);
@@ -1582,6 +1732,7 @@ async function boot(): Promise<void> {
     // falling snow melts on the warm glass: the wipers have work in winter too
     const onGlass = Math.max(atmo.state.rain, atmo.state.snow * 0.5);
     cabin.update(dt, vehicle, onGlass, atmo.state.dark);
+    riverSound?.update(dt, metresFromBridge, atmo.state.rain, Math.abs(vehicle.speedKmh), clamp(cabin.windowOpening, 0, 1));
     grandpaSeat.update(dt); aliaSeat.update(dt); rashitSeat.update(dt);
     world.honk = horn;
     world.setWeather(atmo.state.rain);
@@ -1624,7 +1775,7 @@ async function boot(): Promise<void> {
         windowOpening: cabin.windowOpening,
         wind: atmo.state.wind, dusk: atmo.state.dark, wet: atmo.state.wet,
         village: hs >= 0 ? Math.max(homeVillage, clamp(1 - hs / 80, 0, 1)) : Math.max(near(0, m.town), ...world.hamlets.map(([a, b]) => near(a, b)), nearB(ground.branch.kaiStart, ground.branch.end)),
-        forest: forestAmb = damp(forestAmb, tag === 'forest' || tag === 'bor' ? 1 : 0, 0.6, dt), river: clamp(1 - ground.waterDist(vehicle.x, vehicle.z) / 140, 0, 1),
+        forest: forestAmb = damp(forestAmb, tag === 'forest' || tag === 'bor' ? 1 : 0, 0.6, dt), river: riverSound ? 0 : clamp(1 - ground.waterDist(vehicle.x, vehicle.z) / 140, 0, 1),
         // FM fades with distance from the town masts, worst in the river lowland; the farm's tower helps
         reception: Math.max(clamp(1 - s / 2600, 0.32, 1) - forestAmb * 0.1 - near(m.mud, m.bridge, 60) * 0.15, 1 - Math.abs(s - m.tower) / 260, near(m.zarStart, m.zarEnd, 200) * 0.62),
       });
@@ -1744,6 +1895,7 @@ async function boot(): Promise<void> {
 }
 
 boot().catch((e) => {
+  document.getElementById('river-loading')?.remove();
   console.error(e);
   const p = document.createElement('pre');
   p.className = 'boot-error';

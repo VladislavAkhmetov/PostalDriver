@@ -22,7 +22,7 @@ export class RetroRenderer {
   shortSide = 360;
   readonly internal = new THREE.Vector2(640, 360);
 
-  constructor(container: HTMLElement) {
+  constructor(container: HTMLElement, private readonly riverLight = false) {
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance', stencil: false });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.NoToneMapping;
@@ -37,6 +37,7 @@ export class RetroRenderer {
     });
 
     this.post = new THREE.ShaderMaterial({
+      defines: riverLight ? { RIVER_LIGHT: 1 } : {},
       uniforms: {
         tDiffuse: { value: this.rt.texture },
         res: { value: this.internal },
@@ -62,7 +63,17 @@ export class RetroRenderer {
         float bayer2(vec2 a) { a = floor(a); return fract(dot(a, vec2(0.5, a.y * 0.75))); }
         float bayer4(vec2 a) { return bayer2(0.5 * a) * 0.25 + bayer2(a); }
         void main() {
-          vec3 c = texture2D(tDiffuse, vUv).rgb * exposure + flash;
+          vec3 c = texture2D(tDiffuse, vUv).rgb;
+          #ifdef RIVER_LIGHT
+            // Let the brightest breaks in the canopy illuminate their immediate edges.
+            vec2 stepUv = 3.0 / res;
+            vec3 nearby = texture2D(tDiffuse, vUv + vec2(stepUv.x, 0.0)).rgb
+                        + texture2D(tDiffuse, vUv - vec2(stepUv.x, 0.0)).rgb
+                        + texture2D(tDiffuse, vUv + vec2(0.0, stepUv.y)).rgb
+                        + texture2D(tDiffuse, vUv - vec2(0.0, stepUv.y)).rgb;
+            c += 0.12 * max(nearby * 0.25 - vec3(0.9), vec3(0.0));
+          #endif
+          c = c * exposure + flash;
           c = c / (1.0 + c * 0.28) * 1.2;
           c *= tint;
           float l = dot(c, vec3(0.299, 0.587, 0.114));
@@ -106,7 +117,7 @@ export class RetroRenderer {
     this.rt.setSize(iw, ih);
     const u = this.post.uniforms;
     u.dither.value = this.pixelMode ? 1 : 0;
-    u.levels.value = this.pixelMode ? 31 : 255;
+    u.levels.value = this.pixelMode ? (this.riverLight ? 127 : 31) : 255;
   }
 
   setGrade(g: Grade): void {
