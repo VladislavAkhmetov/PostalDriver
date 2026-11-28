@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { clamp, smoothstep } from '../core/math';
 import type { RainFrame } from './Rain';
 
-const DROPS = 1800;
+const DROPS = 2400;
 
 const vertexShader = /* glsl */ `
   uniform float elapsed;
@@ -19,6 +19,7 @@ const vertexShader = /* glsl */ `
   attribute vec3 variation;
   varying vec2 vProfile;
   varying float vOpacity;
+  varying float vHalfWidth;
   #include <fog_pars_vertex>
 
   void main() {
@@ -65,7 +66,10 @@ const vertexShader = /* glsl */ `
     float tip = fraction * headClip.w / mix(tailClip.w, headClip.w, fraction);
     vec4 mvPosition = mix(headView, tailView, tip);
     gl_Position = projectionMatrix * mvPosition;
-    float halfWidth = mix(0.78, 1.25, variation.y) + nearDrop * 0.25;
+    float pixelScale = clamp(viewport.y / 640.0, 0.62, 1.35);
+    vHalfWidth = (mix(0.16, 0.33, variation.y) + nearDrop * 0.06) * pixelScale;
+    // Rasterise a margin so even a subpixel drop shares light between neighbouring pixels.
+    float halfWidth = vHalfWidth + 0.5;
     gl_Position.xy += normal * (uv.x * 2.0 - 1.0) * halfWidth / halfViewport * gl_Position.w;
     vProfile = uv;
     #include <fog_vertex>
@@ -76,10 +80,12 @@ const fragmentShader = /* glsl */ `
   uniform vec3 tint;
   varying vec2 vProfile;
   varying float vOpacity;
+  varying float vHalfWidth;
   #include <fog_pars_fragment>
 
   void main() {
-    float width = 1.0 - smoothstep(0.07, 1.0, abs(vProfile.x * 2.0 - 1.0));
+    float distancePx = abs(vProfile.x * 2.0 - 1.0) * (vHalfWidth + 0.5);
+    float width = clamp(vHalfWidth + 0.5 - distancePx, 0.0, min(1.0, 2.0 * vHalfWidth));
     float lengthFade = smoothstep(0.0, 0.19, vProfile.y) * (1.0 - smoothstep(0.36, 1.0, vProfile.y));
     gl_FragColor = vec4(tint, vOpacity * width * lengthFade);
     #include <tonemapping_fragment>

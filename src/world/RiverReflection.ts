@@ -54,6 +54,55 @@ const waterFunctions = /* glsl */ `
     return vec2(0.037, 0.098) * a + vec2(-0.071, 0.039) * b + vec2(0.039, -0.027) * c;
   }
 
+  // Rain hits in world metres: one expanding ring per cell. xy tilts the mirror, z catches light.
+  // Sub-pixel rings lose that crest and collapse into a filtered ripple, not a bright edge.
+  vec3 rainImpact(vec2 world, float rain) {
+    if (rain <= 0.005) return vec3(0.0);
+    float cell = 0.72;
+    vec2 g = world / cell;
+    vec2 id = floor(g);
+    vec2 f = fract(g);
+    float pix = length(fwidth(world));
+    if (pix >= 0.80) return vec3(0.0);
+    float crestKeep = 1.0 - smoothstep(0.07, 0.22, pix);
+    float slopeKeep = 1.0 - smoothstep(0.16, 0.55, pix);
+    vec2 slope = vec2(0.0);
+    float crest = 0.0;
+    for (int y = -1; y <= 1; y++) {
+      for (int x = -1; x <= 1; x++) {
+        vec2 cellId = id + vec2(float(x), float(y));
+        float n0 = waterHash(cellId + vec2(0.17, 0.53));
+        float n1 = waterHash(cellId.yx + vec2(4.2, 1.7));
+        float period = mix(0.72, 1.28, n0);
+        float life = fract(time / period + n1);
+        float cycle = floor(time / period + n1);
+        float n2 = waterHash(cellId + vec2(cycle * 1.13 + 0.2, 9.2));
+        float spawn = smoothstep(0.0, 0.72, rain * 1.25 - n2 * 0.62);
+        vec2 center = mix(vec2(0.18), vec2(0.82), vec2(fract(n0 + cycle * 0.618), fract(n2 * 7.1 + n0)));
+        vec2 delta = f - vec2(float(x), float(y)) - center;
+        float distGrid = length(delta);
+        float dist = distGrid * cell;
+        float radius = life * cell * mix(0.60, 0.89, n1);
+        float width = mix(0.025, 0.065, life);
+        float fade = pow(1.0 - life, 1.05);
+        // Pixel size of the continuous world position — not fwidth(fract), which draws the grid.
+        float w = max(width, pix * 1.45);
+        float u = (dist - radius) / w;
+        float gaus = exp(-u * u);
+        float deriv = gaus * (-2.0 * u) / w;
+        float atten = fade * spawn;
+        vec2 dir = distGrid > 0.0008 ? delta / distGrid : vec2(0.0);
+        slope += dir * deriv * atten;
+        crest += gaus * (width / w) * atten;
+      }
+    }
+    slope *= 0.012 * slopeKeep;
+    float micro = smoothstep(0.10, 0.24, pix) * (1.0 - smoothstep(0.34, 0.80, pix));
+    slope += rippleSlope(world * 1.7) * (rain * micro * 0.42);
+    slope *= min(1.0, 0.40 / max(length(slope), 0.0001));
+    return vec3(slope, (1.0 - exp(-crest * 1.15)) * crestKeep);
+  }
+
   vec3 waterSky(vec3 direction) {
     float up = max(direction.y, 0.0);
     float facingSun = max(dot(direction, sunDirection), 0.0);
@@ -77,7 +126,7 @@ const waterLighting = /* glsl */ `
 
 const riverFragment = /* glsl */ `
   uniform sampler2D tDiffuse;
-  uniform float captureWeight;
+  uniform float captureWeight, uRain;
   uniform vec3 color, shallows;
   varying vec4 vReflection;
   ${waterLighting}
@@ -86,6 +135,8 @@ const riverFragment = /* glsl */ `
     vec3 toEye = cameraPosition - vWorld;
     vec3 eye = normalize(toEye);
     vec2 slope = rippleSlope(vWorld.xz);
+    vec3 impact = rainImpact(vWorld.xz, clamp(uRain, 0.0, 1.0));
+    slope += impact.xy;
     vec3 normal = normalize(vec3(slope.x, 1.0, slope.y));
     vec3 direction = reflect(-eye, normal);
     float fresnel = pow(1.0 - clamp(dot(eye, normal), 0.0, 1.0), 3.0);
@@ -108,6 +159,9 @@ const riverFragment = /* glsl */ `
     float lit = smoothstep(0.13, 0.5, dot(reflected, vec3(0.2126, 0.7152, 0.0722)));
     float detail = 1.0 - smoothstep(0.12, 0.55, length(fwidth(vWorld.xz)));
     water += sunColor * (sunGlint * fragments * sunStrength * lit * detail * 0.85);
+    float lip = impact.z;
+    float catchDir = pow(max(dot(direction, sunDirection), 0.0), 28.0);
+    water += (reflected * 0.24 + sunColor * catchDir * sunStrength * 0.62) * lip;
     gl_FragColor = vec4(water, 1.0);
     #include <fog_fragment>
     #include <tonemapping_fragment>
@@ -132,7 +186,7 @@ let sun: THREE.DirectionalLight | undefined;
 let sky: THREE.ShaderMaterial | undefined;
 let lightingFrame = -1;
 
-/** Rain intensity for road puddles. Already fed by World.setWeather. */
+/** Rain intensity for the river and road puddles. Already fed by World.setWeather. */
 export function setRoadPuddleRain(rain: number): void {
   roadRain.value = rain;
 }
@@ -227,7 +281,8 @@ export function bindRoadPuddleMaterial(mat: THREE.MeshLambertMaterial, mirror: R
           float ice = clamp(uSnow, 0.0, 1.0);
           float rain = clamp(uRain, 0.0, 1.0) * (1.0 - ice);
           vec3 eye = normalize(cameraPosition - vPuddleWorld);
-          vec2 slope = rippleSlope(vPuddleWorld.xz * 1.35) * rain;
+          vec3 impact = rainImpact(vPuddleWorld.xz, rain);
+          vec2 slope = rippleSlope(vPuddleWorld.xz * 1.35) * rain + impact.xy;
           vec3 normal = normalize(vec3(slope.x, 1.0, slope.y));
           vec3 direction = reflect(-eye, normal);
           float fresnel = pow(1.0 - clamp(dot(eye, normal), 0.0, 1.0), 4.0);
@@ -249,11 +304,14 @@ export function bindRoadPuddleMaterial(mat: THREE.MeshLambertMaterial, mirror: R
           outgoingLight = mix(outgoingLight, mirror, mirrorMix);
           float glint = pow(max(dot(direction, sunDirection), 0.0), mix(120.0, 48.0, rain));
           outgoingLight += sunColor * glint * sunStrength * mirrorMix * (1.0 - ice) * 0.18;
+          float lip = impact.z * cover;
+          float catchDir = pow(max(dot(direction, sunDirection), 0.0), 28.0);
+          outgoingLight += (mirror * 0.30 + sunColor * catchDir * sunStrength * 0.55) * lip;
         }
         #include <opaque_fragment>`);
   };
   const prevKey = mat.customProgramCacheKey.bind(mat);
-  mat.customProgramCacheKey = () => `${prevKey()}|puddle-basin`;
+  mat.customProgramCacheKey = () => `${prevKey()}|puddle-basin|rain-rings`;
 }
 
 export function installRiverReflection(water: THREE.Mesh, puddles: THREE.Mesh, ground: Ground): void {
@@ -291,6 +349,7 @@ export function installRiverReflection(water: THREE.Mesh, puddles: THREE.Mesh, g
         tDiffuse: { value: null },
         textureMatrix: { value: null },
         captureWeight: { value: 0 },
+        uRain: roadRain,
       },
     },
     color: '#125465',
@@ -303,6 +362,8 @@ export function installRiverReflection(water: THREE.Mesh, puddles: THREE.Mesh, g
   const riverMaterial = river.material as THREE.ShaderMaterial;
   riverMaterial.fog = true;
   Object.assign(riverMaterial.uniforms, lighting);
+  // Reflector clones uniform objects, so the weather value has to be the shared one.
+  riverMaterial.uniforms.uRain = roadRain;
   water.material = new THREE.MeshBasicMaterial({ visible: false });
   water.add(river);
 

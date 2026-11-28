@@ -39,6 +39,10 @@ const GEAR_GATE: Readonly<Record<number, readonly [number, number]>> = {
 const D2R = Math.PI / 180;
 /** Windscreen overlay resolution (per pane) and wiper sweep radius in those pixels. */
 const PW = 192, PH = 144, ARM = 156, ARM_IN = 34;
+const DROP_LIMIT = 380;
+const LAB_RAIN_LIMIT = 1080, LAB_RUNOFF_RESERVE = 24, LAB_PANE_LIMIT = LAB_RAIN_LIMIT + 32;
+// An 8-texel cell is larger than the reach of any pair, including 4.2-texel mud drops.
+const DROP_CELL = 8, DROP_COLS = PW / DROP_CELL + 2, DROP_ROWS = PH / DROP_CELL + 2;
 const GW = 0.835, GX = GW / 2;
 /** One-piece windscreen: panes meet at the centre, the glass bows forward in the middle. */
 const BOW = WINDSCREEN.bow;
@@ -127,6 +131,7 @@ export class Cabin {
   private panes: Pane[] = [];
   /** Laboratory rain: optical beads instead of the painted ovals. Absent for the shipping cab. */
   private rainGlass: RainGlass | null = null;
+  private readonly labDropGrid: { heads: Int16Array; next: Int16Array } | null;
   private paneDirty = true;
   private fogLevel = 0;
   private fogTimer = 40;
@@ -167,6 +172,10 @@ export class Cabin {
   onWiperEnd?: (dir: number) => void;
 
   constructor(private T: Textures, private readonly labRain = false) {
+    this.labDropGrid = labRain ? {
+      heads: new Int16Array(DROP_COLS * DROP_ROWS),
+      next: new Int16Array(LAB_PANE_LIMIT),
+    } : null;
     const b = new Bucket();
     this.buildShell(b);
     const cabinVinyl=makeCabinVinyl();
@@ -1140,12 +1149,14 @@ export class Cabin {
     return true;
   }
 
-  private spawnDrop(p: Pane, speed: number, rain: number): void {
+  private spawnDrop(p: Pane, speed: number, rain: number, runoffOnly: boolean): void {
     const k = Math.random();
     // fast driving atomises the rain into a fine spray; a downpour adds big beads
     const fine = clamp(speed / 22, 0, 0.6);
     if (this.labRain) {
-      const r = k < 0.63 + fine * 0.18 ? 0.52 + Math.random() * 0.55 : k < 0.92 ? 1.05 + Math.random() * 0.68 : 1.82 + Math.random() * 0.72;
+      const large = k >= 0.92;
+      if (runoffOnly && !large) return;
+      const r = k < 0.63 + fine * 0.18 ? 0.52 + Math.random() * 0.55 : large ? 1.82 + Math.random() * 0.72 : 1.05 + Math.random() * 0.68;
       p.drops.push({ x: Math.random() * PW, y: Math.random() * PH, r, vx: 0, vy: 0, life: 0.82 + Math.random() * 0.18 });
       return;
     }
@@ -1155,12 +1166,16 @@ export class Cabin {
 
   private updateRain(dt: number, v: Vehicle, rain: number): void {
     const speed = Math.abs(v.vx);
+    const spawn = rain * (34 + speed * 2.2) * dt * (this.labRain ? 2.55 : 1);
+    const limit = this.labRain ? Math.min(LAB_RAIN_LIMIT, 520 + Math.floor(rain * 800)) : DROP_LIMIT;
+    // Keep admitting large running drops once the stationary micro-beads crowd the pane.
+    const stillLimit = this.labRain ? limit - LAB_RUNOFF_RESERVE : limit;
     for (const p of this.panes) {
-      const spawn = rain * (34 + speed * 2.2) * dt;
       let n = Math.floor(spawn) + (Math.random() < spawn % 1 ? 1 : 0);
-      while (n-- > 0 && p.drops.length < 380) this.spawnDrop(p, speed, rain);
+      while (n-- > 0 && p.drops.length < limit) this.spawnDrop(p, speed, rain, p.drops.length >= stillLimit);
       if (p.drops.length) this.paneDirty = true;
       const wind = speed > 10 ? (speed - 10) * 2.4 : 0;
+      let movingLabDrops = false;
       for (const d of p.drops) {
         // a bead holds by surface tension until it is heavy enough, then runs
         const mass = d.r * d.r;
@@ -1185,13 +1200,16 @@ export class Cabin {
               p.fog[k] *= 0.15;
             }
           }
-          for (const o of p.drops) {
-            if (o === d || o.life <= 0 || o.r > d.r) continue;
-            const dx = o.x - d.x, dy = o.y - d.y, rr = d.r + o.r * 0.8;
-            if (dx * dx + dy * dy < rr * rr) {
-              d.r = Math.sqrt(d.r * d.r + o.r * o.r);
-              if (this.labRain && d.r > 2.65) d.r = 2.65;
-              o.life = 0;
+          if (this.labRain) {
+            movingLabDrops = true;
+          } else {
+            for (const o of p.drops) {
+              if (o === d || o.life <= 0 || o.r > d.r) continue;
+              const dx = o.x - d.x, dy = o.y - d.y, rr = d.r + o.r * 0.8;
+              if (dx * dx + dy * dy < rr * rr) {
+                d.r = Math.sqrt(d.r * d.r + o.r * o.r);
+                o.life = 0;
+              }
             }
           }
         }
@@ -1203,6 +1221,7 @@ export class Cabin {
           if (rain >= 0.05 && d.vy > 1.5) d.life -= dt * 0.32;
         }
       }
+      if (movingLabDrops) this.mergeLabDrops(p.drops);
       p.drops = p.drops.filter((d) => d.y > -4 && d.y < PH + 4 && d.x > -4 && d.x < PW + 4 && d.life > 0);
     }
     this.updateMist(dt, rain, speed);
@@ -1210,6 +1229,41 @@ export class Cabin {
     this.paneDirty = false;
     for (const p of this.panes) this.paint(p);
     this.rainGlass?.sync(this.panes.map((p) => p.drops));
+  }
+
+  private mergeLabDrops(drops: Drop[]): void {
+    if (!this.labDropGrid) return;
+    const { heads, next } = this.labDropGrid;
+    heads.fill(-1);
+    // Index the new positions after movement, with a border cell for off-pane beads.
+    for (let i = drops.length - 1; i >= 0; i--) {
+      const d = drops[i];
+      if (d.life <= 0) continue;
+      const col = clamp(Math.floor(d.x / DROP_CELL) + 1, 0, DROP_COLS - 1);
+      const row = clamp(Math.floor(d.y / DROP_CELL) + 1, 0, DROP_ROWS - 1);
+      const cell = row * DROP_COLS + col;
+      next[i] = heads[cell];
+      heads[cell] = i;
+    }
+    for (const d of drops) {
+      if (d.life <= 0 || Math.abs(d.vy) <= 1.5) continue;
+      const col = clamp(Math.floor(d.x / DROP_CELL) + 1, 0, DROP_COLS - 1);
+      const row = clamp(Math.floor(d.y / DROP_CELL) + 1, 0, DROP_ROWS - 1);
+      const lastCol = Math.min(DROP_COLS - 1, col + 1), lastRow = Math.min(DROP_ROWS - 1, row + 1);
+      for (let y = Math.max(0, row - 1); y <= lastRow; y++) {
+        for (let x = Math.max(0, col - 1); x <= lastCol; x++) {
+          for (let i = heads[y * DROP_COLS + x]; i >= 0; i = next[i]) {
+            const o = drops[i];
+            if (o === d || o.life <= 0 || o.r > d.r) continue;
+            const dx = o.x - d.x, dy = o.y - d.y, rr = d.r + o.r * 0.8;
+            if (dx * dx + dy * dy < rr * rr) {
+              d.r = Math.min(2.65, Math.sqrt(d.r * d.r + o.r * o.r));
+              o.life = 0;
+            }
+          }
+        }
+      }
+    }
   }
 
   /** Damp air in the cab: now and then, in rain, the glass fogs from the edges inward. */
@@ -1380,8 +1434,12 @@ export class Cabin {
   /** Mud or water thrown up onto the windscreen; `dirty` for mud, which is brown and wipes into smears. */
   splatter(amount: number, dirty: boolean): void {
     for (const p of this.panes) {
+      // A splash has an explicit dirt flag. Keep its own budget when rain fills the pane.
+      const limit = this.labRain
+        ? Math.min(LAB_PANE_LIMIT, p.drops.reduce((n, d) => n + Number(d.dirty === undefined), DROP_LIMIT))
+        : DROP_LIMIT;
       const n = Math.floor(amount * (3 + Math.random() * 4));
-      for (let i = 0; i < n && p.drops.length < 380; i++) {
+      for (let i = 0; i < n && p.drops.length < limit; i++) {
         p.drops.push({ x: Math.random() * PW, y: PH * (0.45 + Math.random() * 0.55), r: 1.2 + Math.random() * (dirty ? 3 : 1.6), vx: 0, vy: 0, life: 1, dirty });
       }
     }

@@ -178,7 +178,7 @@ export class World {
   private mats: Record<string, THREE.Material> = {};
   /** Urmanly's paint schemes as material keys: gates, carved windows (lit at night), sun gables. */
   private folk: FolkMats[] = [];
-  private wetMats: THREE.MeshLambertMaterial[] = [];
+  private wetMats: (THREE.MeshLambertMaterial | THREE.MeshPhongMaterial)[] = [];
   private litMats: { m: THREE.MeshLambertMaterial; k: number }[] = [];
   private puddleMat: THREE.MeshBasicMaterial;
   private puddles!: THREE.Mesh;
@@ -343,7 +343,7 @@ export class World {
       this.litMats.push({ m, k });
       return m;
     };
-    const wet = (m: THREE.MeshLambertMaterial) => { this.wetMats.push(m); return m; };
+    const wet = (m: THREE.MeshLambertMaterial | THREE.MeshPhongMaterial) => { this.wetMats.push(m); return m; };
     const DS = THREE.DoubleSide;
     this.mats = {
       lapSiding: L(T.lapSiding), honeyLogs: L(T.honeyLogs),
@@ -357,10 +357,25 @@ export class World {
       facadeLit: lit(T.facade, T.facadeGlow, 1.1), pochta: lit(T.pochtaSign, T.pochtaSign, 0.5), shop: L(T.shopSign), door: L(T.door),
       mosaic: L(T.mosaic), garage: L(T.garageDoor), bigWin: L(T.bigWindow), bigWinLit: lit(T.bigWindow, T.bigWindow, 0.6),
       lamp: lit(T.plaster, null, 2.2),
-      asphalt: wet(L(T.asphalt)), gravel: wet(L(T.gravel)), dirt: wet(L(T.dirt)), fieldDirt: wet(L(T.fieldDirt)), mud: wet(L(T.mud)), wood: wet(L(T.planks)),
+      asphalt: wet(L(T.asphalt)), gravel: wet(L(T.gravel)), dirt: wet(L(T.dirt)), fieldDirt: wet(L(T.fieldDirt)), mud: wet(L(T.mud)),
+      wood: wet(this.riverPass ? new THREE.MeshPhongMaterial({
+        map: T.planks, bumpMap: T.planks, bumpScale: 0.012, specularMap: T.planks, vertexColors: true,
+      }) : L(T.planks)),
       shoulder: wet(L(T.grass)), terrain: wet(L(T.grass)),
       urmanlyTerrain: wet(L(T.grass)),
     };
+    const timber = this.mats.wood;
+    if (timber instanceof THREE.MeshPhongMaterial) {
+      // A wet plank also reflects the broad sky between direct sun glints.
+      timber.onBeforeCompile = shader => {
+        shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+          float grazing = 1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0);
+          float polished = smoothstep(0.035, 0.32, specularStrength);
+          outgoingLight += specular * polished * (0.045 + 0.8 * pow(grazing, 3.0));
+          #include <opaque_fragment>`);
+      };
+      timber.customProgramCacheKey = () => 'wet-bridge-timber';
+    }
     const glow = folkWindowGlow();
     this.folk = FOLK_SCHEMES.map((sc, i) => {
       const k = `folk${i}`, win = folkWindowTex(sc, 310 + i);
@@ -3753,6 +3768,12 @@ export class World {
 
   /** Cabin test: warm clear grass, dark needles, blue distance, saturated river, sky in the ruts. */
   private applyRiverLook(wet: number, sky: THREE.Color, fog: THREE.Color): void {
+    const timber = this.mats.wood;
+    if (timber instanceof THREE.MeshPhongMaterial) {
+      const film = smoothstep(0.4, 0.9, wet) * (1 - this.snowNow);
+      timber.specular.copy(sky).lerp(fog, 0.35).multiplyScalar(0.42 * film);
+      timber.shininess = lerp(10, 34, film);
+    }
     const clear = 1 - clamp(wet, 0, 1) * 0.1;
     for (const key of ['terrain', 'shoulder', 'urmanlyTerrain']) {
       const m = this.mats[key] as THREE.MeshLambertMaterial | undefined;

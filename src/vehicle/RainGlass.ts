@@ -210,11 +210,11 @@ export class RainGlass {
     const cx = bead.x * MAP_SCALE, cy = bead.y * MAP_SCALE;
     const tail = bead.r > 1.6 && bead.vy > 1.2 ? r * Math.min(2.4, 0.9 + bead.vy * 0.16) : 0;
     const fade = Math.min(1, bead.life * 1.2);
-    const pad = r + 1.15;
-    const x0 = Math.max(0, Math.floor(cx - pad));
-    const x1 = Math.min(this.width - 1, Math.ceil(cx + pad));
-    const y0 = Math.max(0, Math.floor(cy - pad - tail));
-    const y1 = Math.min(this.height - 1, Math.ceil(cy + pad));
+    // Bound the sampled pixel centres. The tail can extend above the bead but stays within its width.
+    const x0 = Math.max(0, Math.ceil(cx - r - 0.5));
+    const x1 = Math.min(this.width - 1, Math.floor(cx + r - 0.5));
+    const y0 = Math.max(0, Math.ceil(cy - Math.max(r, tail) - 0.5));
+    const y1 = Math.min(this.height - 1, Math.floor(cy + r - 0.5));
     let wrote = false;
     for (let y = y0; y <= y1; y++) {
       const py = y + 0.5 - cy;
