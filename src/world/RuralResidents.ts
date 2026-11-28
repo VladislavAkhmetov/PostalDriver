@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp, mulberry32 } from '../core/math';
 import { Animal } from './Animals';
+import { BarrowGrip, barrowHandles } from './BarrowGrip';
 import { makeMilkingLantern } from './MilkingLantern';
 import type { Road } from './Ground';
 import { HORSE_DAY, HORSE_EVENING } from './HorseErrands';
@@ -187,6 +188,7 @@ interface BarrowTeam {
   woman: Actor;
   cart: Actor;
   cartRig?: CartRig;
+  handGrip?: BarrowGrip;
 }
 
 interface Farm extends BarrowTeam {
@@ -249,7 +251,9 @@ function reach(actor: Actor, side: typeof hands[number], target: THREE.Vector3):
   placeLimb(upper, lower, hand, target);
 }
 
-function placeLimb(upper: THREE.Object3D, lower: THREE.Object3D, hand: THREE.Object3D, target: THREE.Vector3): void {
+function placeLimb(
+  upper: THREE.Object3D, lower: THREE.Object3D, hand: THREE.Object3D, target: THREE.Vector3, elbowDirection?: THREE.Vector3,
+): void {
   upper.getWorldPosition(wShoulder);
   lower.getWorldPosition(wElbow);
   hand.getWorldPosition(wWrist);
@@ -258,7 +262,10 @@ function placeLimb(upper: THREE.Object3D, lower: THREE.Object3D, hand: THREE.Obj
   if (a < 0.01 || b < 0.01 || axis.lengthSq() < 1e-6) return;
   const d = clamp(axis.length(), Math.abs(a - b) + 0.001, a + b - 0.001);
   axis.normalize();
-  pole.subVectors(wElbow, wShoulder).addScaledVector(axis, -pole.dot(axis));
+  // The grip supplies its own bend hint to align the forearm with the palm.
+  if (elbowDirection) pole.copy(elbowDirection);
+  else pole.subVectors(wElbow, wShoulder);
+  pole.addScaledVector(axis, -pole.dot(axis));
   if (pole.lengthSq() < 1e-6) pole.copy(UP).negate().addScaledVector(axis, axis.y);
   pole.normalize();
   const along = (a * a + d * d - b * b) / (2 * d);
@@ -291,7 +298,6 @@ interface CartRig {
   wheel: THREE.Object3D;
   axle: THREE.Vector3;
   radius: number;
-  grips: [THREE.Vector3, THREE.Vector3];
   base: THREE.Quaternion;
   previousAxle: THREE.Vector3;
   previousMetres: number;
@@ -300,7 +306,7 @@ interface CartRig {
 }
 const cartRotation = new THREE.Quaternion(), roll = new THREE.Quaternion();
 const cartAxis = new THREE.Vector3(1, 0, 0);
-const wheelWorld = new THREE.Vector3(), axleOffset = new THREE.Vector3(), target = new THREE.Vector3();
+const wheelWorld = new THREE.Vector3(), axleOffset = new THREE.Vector3();
 const gripMiddle = new THREE.Vector3(), leftWrist = new THREE.Vector3(), rightWrist = new THREE.Vector3();
 const udderPoint = new THREE.Vector3();
 
@@ -333,23 +339,9 @@ function cartRig(g: THREE.Group): CartRig | undefined {
   if (!wheel) return;
   g.updateWorldMatrix(true, true);
   const axle = g.worldToLocal(wheel.getWorldPosition(new THREE.Vector3()));
-  const gBounds = new THREE.Box3().setFromObject(g);
-  const left = g.getObjectByName('GripLeft'), right = g.getObjectByName('GripRight');
-  const handles = g.getObjectByName('Handles');
-  const width = gBounds.max.x - gBounds.min.x;
-  const middle = handles ? g.worldToLocal(handles.getWorldPosition(new THREE.Vector3()))
-    : new THREE.Vector3(0, 0.61, -0.43);
-  const grips: CartRig['grips'] = [middle.clone(), middle.clone()];
-  grips[0].x -= Math.min(0.23, width * 0.32);
-  grips[1].x += Math.min(0.23, width * 0.32);
-  if (left && right) {
-    g.worldToLocal(left.getWorldPosition(grips[0]));
-    g.worldToLocal(right.getWorldPosition(grips[1]));
-    if (grips[0].x > grips[1].x) grips.reverse();
-  }
   // The standing GLB is level, with the wheel already touching the ground.
   return {
-    wheel, axle, radius: Math.max(0.07, axle.y), grips, base: wheel.quaternion.clone(),
+    wheel, axle, radius: Math.max(0.07, axle.y), base: wheel.quaternion.clone(),
     previousAxle: new THREE.Vector3(), previousMetres: NaN, travelled: 0, pitch: 0,
   };
 }
@@ -760,6 +752,7 @@ export class RuralResidents {
   private updateStreetBarrow(dt: number, time: number, phase: Phase, seek: boolean): void {
     const team = this.streetBarrow;
     if (!team) return;
+    team.handGrip?.release();
     const cycle = Math.floor((time - HORSE_DAY) / STREET_PERIOD);
     if (phase === 'day' && cycle >= 0 && cycle !== team.cycle) {
       team.cycle = cycle;
@@ -772,10 +765,10 @@ export class RuralResidents {
       const p = offset(route.at, route.yaw, 0, -STREET_AXLE_LEAD);
       const ground = this.world.ground;
       const range = distance(p, this.observer);
-      const animated = team.woman.draw(p, ground.height(p.x, p.z), route.yaw, route.clip, dt, range, true);
+      team.woman.draw(p, ground.height(p.x, p.z), route.yaw, route.clip, dt, range, true);
       team.cart.draw(route.at, ground.height(route.at.x, route.at.z), route.yaw, 'Idle', 0, range, true);
       if (range <= VIEW && team.woman.group.children.length && team.cart.group.children.length) {
-        this.updateCart(team, route.metres, animated, seek, dt, { mode: 'push', axle: route.at });
+        this.updateCart(team, route.metres, seek, dt, { mode: 'push', axle: route.at });
         return;
       }
     }
@@ -787,6 +780,7 @@ export class RuralResidents {
   private updateFarm(dt: number, time: number, phase: Phase, seek: boolean, phaseStart: boolean): void {
     const f = this.farm;
     if (!f) return;
+    f.handGrip?.release();
     const range = distance(f.rest, this.observer);
     if (phase === 'night' || range > WARM_VIEW + 12) {
       f.woman.hide();
@@ -833,13 +827,13 @@ export class RuralResidents {
     const pushing = clip === 'Push';
     const cartAt = pushing ? p : f.rest;
     f.cart.draw(cartAt, ground.height(cartAt.x, cartAt.z), pushing ? yaw : f.parkYaw, 'Idle', 0, range, true);
-    if (range <= VIEW) this.updateCart(f, wheelTravel, animated, seek, dt,
+    if (range <= VIEW) this.updateCart(f, wheelTravel, seek, dt,
       pushing ? { mode: 'push' } : { mode: 'parked', at: f.rest, yaw: f.parkYaw });
     else if (f.cartRig) f.cartRig.previousMetres = NaN;
     if (animated && clip === 'Milk') this.milk(f, time);
   }
 
-  private updateCart(f: BarrowTeam, metres: number, animated: boolean, seek: boolean, dt: number, pose: CartPose): void {
+  private updateCart(f: BarrowTeam, metres: number, seek: boolean, dt: number, pose: CartPose): void {
     const g = f.cart.group;
     // Recover calibrated contact coordinates before applying the cart's first pose.
     if (!f.cartRig) {
@@ -860,14 +854,12 @@ export class RuralResidents {
     let forward = 0;
     const reset = seek || !Number.isFinite(rig.previousMetres) || Math.abs(rig.previousMetres - metres) > 0.3;
     let pitch = pinnedAxle ? STREET_CART_PITCH : 0;
-    if (pushing && left && right) {
-      left.getWorldPosition(leftWrist);
-      right.getWorldPosition(rightWrist);
-    }
     if (!pinnedAxle) {
-      gripMiddle.copy(rig.grips[0]).lerp(rig.grips[1], 0.5).sub(rig.axle);
+      gripMiddle.copy(barrowHandles[0].center).lerp(barrowHandles[1].center, 0.5).sub(rig.axle);
       forward = clamp(0.05 - gripMiddle.z, 0.65, 1.45);
       if (pushing && left && right) {
+        left.getWorldPosition(leftWrist);
+        right.getWorldPosition(rightWrist);
         handWorld.copy(leftWrist).lerp(rightWrist, 0.5);
         const handZ = clamp((handWorld.x - from.x) * sn + (handWorld.z - from.z) * co, -0.16, 0.24);
         const axleY = ground.height(from.x + sn * forward, from.z + co * forward) + rig.radius;
@@ -893,13 +885,9 @@ export class RuralResidents {
     rig.previousMetres = metres;
     rig.wheel.quaternion.copy(rig.base).multiply(roll.setFromAxisAngle(cartAxis, rig.travelled / rig.radius));
     g.updateWorldMatrix(true, true);
-    if (!pushing || !animated || !left || !right) return;
-    const localLeft = person.worldToLocal(handWorld.copy(leftWrist)).x;
-    const localRight = person.worldToLocal(handWorld.copy(rightWrist)).x;
-    for (const [i, side] of hands.entries()) {
-      target.copy(rig.grips[localLeft < localRight ? i : 1 - i]);
-      g.localToWorld(target);
-      reach(f.woman, side, target);
+    if (pushing) {
+      f.handGrip ??= BarrowGrip.from(f.woman.model);
+      f.handGrip?.hold(g, placeLimb);
     }
   }
 

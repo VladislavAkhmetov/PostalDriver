@@ -4,6 +4,7 @@ import { pick, rand, RNG } from '../core/math';
 import { boxCollider, Collider, fence, Place, T } from './Props';
 import { carvedShell, entranceCanopy, houseBuilder, verandaWalls, verandaWindow, type CarvedStyle } from './CarvedHouse';
 import { ResidentProp } from './ResidentModel';
+import { rinatPalisade } from './RinatPalisade';
 
 /**
  * Urmanly («лесная»), the family's village: a Bashkir aul at the end of a forest road, in a valley
@@ -383,12 +384,8 @@ export function folkGate(b: Bucket, p: Place, m: FolkMats, cols: Collider[], ope
     for (const side of [-1, 1]) {
       const x = side * 2.3;
       if (open === 'rinat') {
-        // The low slatted leaves clear the sightline to the milking stool from the road.
-        for (const y of [.15, .39]) b.add('boards', boxGeo(.06, .07, 2.3), T(p, x, y, -1.15), '#5d7852');
-        for (let i = 0; i < 10; i++) {
-          const end = i === 0 || i === 9;
-          b.add('boards', boxGeo(.06, .52, end ? .12 : .095), T(p, x + side * .035, .30, -.06 - i * (2.18 / 9)), '#718b61');
-        }
+        const center = new THREE.Vector3().setFromMatrixPosition(T(p, x, 0, -1.15));
+        rinatPalisade(b, { x: center.x, y: center.y, z: center.z, rot: p.rot + side * Math.PI / 2 }, 2.3, 0, false);
       } else {
         b.add(m.gate, planeGeo(2.3, 2.1), T(p, x, 1.15, -1.15, 0, side * Math.PI / 2));
         b.add('boards', boxGeo(.08, 2.1, 2.3, 1), T(p, x, 1.15, -1.15), '#8a7a62');

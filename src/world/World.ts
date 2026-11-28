@@ -354,7 +354,7 @@ export class World {
     const DS = THREE.DoubleSide;
     this.mats = {
       lapSiding: L(T.lapSiding), honeyLogs: L(T.honeyLogs),
-      flat: L(), logs: L(T.logs), boards: L(T.boards), brickRed: L(T.brickRed), brickWhite: L(T.brickWhite),
+      flat: L(), logs: L(T.logs), boards: L(T.boards), paintedBoards: L(T.paintedBoards), brickRed: L(T.brickRed), brickWhite: L(T.brickWhite),
       slate: L(T.slate, { side: DS }), metalRoof: L(T.metalRoof, { side: DS }), plaster: L(T.plaster), concrete: L(T.concrete),
       rust: L(T.rust, { side: DS }), hay: L(T.hay), planks: L(T.planks), woodEnds: L(T.woodEnds),
       picket: L(T.picket, { alphaTest: 0.5, side: DS }),

@@ -376,7 +376,7 @@ assertPiecesFollow(home.recorded, r0 => r0 === road);
 const rinat = home.villageHomes.find(h => h.id === 'rinat');
 const lat = rinat.side * (road.zoneAt(v + 20).width / 2 + 4.6);
 const material = new MeshBasicMaterial({ side: DoubleSide });
-const frontage = homeBucket.build({ boards: material, flat: material, picket: material }).children;
+const frontage = homeBucket.build({ boards: material, paintedBoards: material, flat: material, picket: material }).children;
 const beam = new Raycaster();
 function hitsFrontage(from, to) {
   beam.far = from.distanceTo(to);
@@ -384,21 +384,25 @@ function hitsFrontage(from, to) {
   return beam.intersectObjects(frontage, false).length;
 }
 for (const direction of [-1, 1]) {
-  let lowHits = 0;
-  for (let ds = 3.25; ds <= 6; ds += 0.25) {
+  let blocked = 0, samples = 0;
+  for (let i = 0; i <= 70; i++) {
+    const ds = 3.25 + i * .039;
     const f = road.frame(rinat.s + direction * ds);
     const x = f.x + f.rx * lat, z = f.z + f.rz * lat, y = ground.terrainAt(x, z);
     const across = h => hitsFrontage(new Vector3(x - .33 * f.rx, y + h, z - .33 * f.rz),
       new Vector3(x + .33 * f.rx, y + h, z + .33 * f.rz));
-    assert.equal(across(1.05), 0, `Rinat's street fence obscures the view at ${direction * ds} m`);
-    lowHits += across(.36) + across(.5);
+    assert.equal(across(1.18), 0, `Rinat's street fence obscures the view at ${direction * ds} m`);
+    if (across(.83)) blocked++;
+    samples++;
   }
-  assert(lowHits > 0, `Rinat's low street fence is missing on side ${direction}`);
+  assert(blocked / samples >= .50 && blocked / samples <= .85,
+    `Expected substantial boards and open gaps at 83 cm on side ${direction}, saw ${blocked}/${samples} boards`);
 }
 const gate = home.placeOn(road, rinat.s, lat);
 const gatePoint = (x, y, z) => new Vector3(gate.x + x * Math.cos(gate.rot) + z * Math.sin(gate.rot),
   gate.y + y, gate.z - x * Math.sin(gate.rot) + z * Math.cos(gate.rot));
-assert.equal(hitsFrontage(gatePoint(-2.7, .9, -1.2), gatePoint(2.7, .9, -1.2)), 0, 'Rinat’s open gate leaves obscure the view');
-assert(hitsFrontage(gatePoint(-2.7, .39, -1.2), gatePoint(2.7, .39, -1.2)) >= 4, 'Rinat’s open gate leaves are missing');
+assert.equal(hitsFrontage(gatePoint(-2.7, 1.18, -1.2), gatePoint(2.7, 1.18, -1.2)), 0, 'Rinat’s open gate leaves obscure the view');
+assert([-.84, -.9, -.96, -1.02, -1.08, -1.14, -1.20].some(z =>
+  hitsFrontage(gatePoint(-2.7, .83, z), gatePoint(2.7, .83, z)) >= 4), 'Both open gate leaves need full-height pickets');
 
 console.log(`PASS: village fence frontage, ${checkedLeaves} leaves in ${entrances.length} cafe yard entrances, ${built.sosGates.length} Sosnovka herd slots, Urmanly yards ${home.villageHomes.map(h => h.id).join(',')}.`);

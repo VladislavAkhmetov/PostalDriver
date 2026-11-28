@@ -683,6 +683,19 @@ function makeFieldMeadow(): THREE.CanvasTexture {
   }, { seed: 431 });
 }
 
+function boardsTexture(painted: boolean): THREE.CanvasTexture {
+  return paint(64, 64, (g, w, h, r) => {
+    for (let x = 0; x < w; x += 6) {
+      const c = painted ? 210 + r() * 23 : 120 + r() * 40;
+      g.fillStyle = painted ? rgba(c, c, c * .99) : rgba(c, c * .93, c * .84);
+      g.fillRect(x, 0, 6, h);
+      g.fillStyle = 'rgba(38,32,26,0.9)'; g.fillRect(x, 0, 1, h);
+    }
+    g.fillStyle = painted ? 'rgba(98,87,66,0.22)' : 'rgba(60,52,44,0.35)';
+    for (let i = 0; i < 120; i++) g.fillRect(Math.floor(r() * w), Math.floor(r() * h), 1, 3 + Math.floor(r() * 7));
+  }, { seed: 81 });
+}
+
 export function createTextures() {
   const T = {
     grass: paint(64, 64, (g, w, h, r) => {
@@ -836,14 +849,8 @@ export function createTextures() {
       for (let i = 0; i < 160; i++) { g.fillStyle = rgba(48, 40, 30, 0.4); g.fillRect(Math.floor(r() * w), Math.floor(r() * h), 2 + Math.floor(r() * 6), 1); }
     }, { seed: 71 }),
 
-    boards: paint(64, 64, (g, w, h, r) => {
-      for (let x = 0; x < w; x += 6) {
-        const c = 120 + r() * 40;
-        g.fillStyle = rgba(c, c * 0.93, c * 0.84); g.fillRect(x, 0, 6, h);
-        g.fillStyle = 'rgba(38,32,26,0.9)'; g.fillRect(x, 0, 1, h);
-      }
-      for (let i = 0; i < 120; i++) { g.fillStyle = rgba(60, 52, 44, 0.35); g.fillRect(Math.floor(r() * w), Math.floor(r() * h), 1, 3 + Math.floor(r() * 7)); }
-    }, { seed: 81 }),
+    boards: boardsTexture(false),
+    paintedBoards: boardsTexture(true),
 
     brickRed: brick([150, 72, 52], '#8c7a6a', 91),
     brickWhite: brick([214, 208, 192], '#a8a49a', 92),

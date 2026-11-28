@@ -3,9 +3,9 @@ import { Bucket } from '../core/geom';
 import { clamp, mulberry32, pick, rand } from '../core/math';
 import { Place, T } from './Props';
 
-const SLAT_COLORS = ['#718b61', '#769066', '#6b855c', '#7a936a', '#688159', '#738b65'] as const;
-const RAIL_COLORS = ['#5d7852', '#58724e'] as const;
-const POST_COLORS = ['#546b4b', '#5a7250'] as const;
+const SLAT_COLORS = ['#fff46c', '#fae966', '#fff77c', '#f3e164', '#fced74', '#efe06c'] as const;
+const RAIL_COLORS = ['#e4d15c', '#dac656'] as const;
+const POST_COLORS = ['#d6c252', '#cbb74c'] as const;
 
 const placedPosts = new WeakMap<Bucket, { x: number; z: number }[]>();
 
@@ -80,25 +80,25 @@ function railGeo(len: number, h: number, d: number, u0: number, u1: number): THR
 }
 
 /**
- * Low weathered green picket palisade segment for Rinat's yard: individually pointed boards
- * with wide gaps, two low thin cross rails on the yard side, and stout square posts.
+ * Yellow painted-wood village picket palisade segment for Rinat's yard: taller, denser
+ * individually pointed boards with ~0.048–0.06 m gaps, two cross rails behind, and taller square posts.
  */
-export function rinatPalisade(b: Bucket, p: Place, length: number, rise: number): void {
+export function rinatPalisade(b: Bucket, p: Place, length: number, rise: number, standingPosts = true): void {
   if (length < 0.08) return;
   const seed = (Math.round(p.x * 100) * 73856093) ^ (Math.round(p.z * 100) * 19349663) ^ (Math.round(length * 100) * 83492791);
   const rng = mulberry32(seed);
   const slope = Math.atan2(rise, length);
   const groundAt = (lx: number) => (lx / length) * rise;
 
-  // Two thin cross rails low on the yard side (-Z behind the slats) following the grade.
+  // Two cross rails on the yard side (-Z behind the slats) following the grade.
   const railSpan = Math.hypot(length, rise);
   const railTint = pick(rng, RAIL_COLORS);
-  for (const [ry, stripe] of [[0.16, 2], [0.43, 6]] as const) {
+  for (const [ry, stripe] of [[0.24, 2], [0.74, 6]] as const) {
     const [u0, u1] = plankStripe(stripe);
-    b.add('boards', railGeo(railSpan, 0.055, 0.026, u0, u1), T(p, 0, ry, 0, 0, 0, slope), railTint);
+    b.add('paintedBoards', railGeo(railSpan, 0.072, 0.032, u0, u1), T(p, 0, ry, -0.002, 0, 0, slope), railTint);
   }
 
-  // Stout square posts on the yard side, deduplicated across adjacent segment boundaries.
+  // Square posts on the yard side, deduplicated across adjacent segment boundaries.
   let posts = placedPosts.get(b);
   if (!posts) {
     posts = [];
@@ -106,43 +106,43 @@ export function rinatPalisade(b: Bucket, p: Place, length: number, rise: number)
   }
   const c = Math.cos(p.rot);
   const s = Math.sin(p.rot);
-  const postW = 0.105;
-  const postZ = -0.065;
-  const bury = 0.10;
+  const postW = 0.11;
+  const postZ = -0.068;
+  const bury = 0.12;
   const bays = Math.max(1, Math.round(length / 1.9));
-  for (let i = 0; i <= bays; i++) {
+  for (let i = 0; standingPosts && i <= bays; i++) {
     const lx = -length / 2 + (i / bays) * length;
     const wx = p.x + lx * c + postZ * s;
     const wz = p.z - lx * s + postZ * c;
     if (posts.some(q => (q.x - wx) ** 2 + (q.z - wz) ** 2 < 0.55 * 0.55)) continue;
     posts.push({ x: wx, z: wz });
-    const postH = rand(rng, 0.72, 0.76);
+    const postH = rand(rng, 1.07, 1.11);
     const [u0, u1] = plankStripe(i * 3 + 1);
-    b.add('boards', postGeo(postW, postH + bury, postW, u0, u1), T(p, lx, groundAt(lx) + (postH - bury) / 2, postZ), pick(rng, POST_COLORS));
+    b.add('paintedBoards', postGeo(postW, postH + bury, postW, u0, u1), T(p, lx, groundAt(lx) + (postH - bury) / 2, postZ), pick(rng, POST_COLORS));
   }
 
-  // Individually pointed boards along the street face (+Z) with 0.11–0.14 m gaps.
-  const count = Math.max(1, Math.round(length / 0.195));
+  // Individually pointed 0.96–1.015 m boards (top 0.97–1.033 m) along the street face (+Z) with 0.048–0.06 m gaps.
+  const count = Math.max(1, Math.round(length / 0.162));
   const step = length / count;
-  const gap = clamp(step - 0.07, 0.11, 0.14);
-  const baseW = clamp(step - gap, 0.064, 0.078);
-  const slatZ = 0.025;
+  const gap = count > 1 ? clamp(step * 0.34, 0.048, 0.06) : Math.max(0, length - 0.108);
+  const minW = Math.min(0.10, Math.max(0.055, step - gap));
+  const baseW = count > 1 ? clamp(step - gap, minW, 0.115) : clamp(length - 0.03, 0.06, 0.108);
+  const slatZ = 0.026;
   for (let i = 0; i < count; i++) {
-    const w = baseW + rand(rng, -0.004, 0.004);
-    const minX = -length / 2 + w / 2 + 0.02;
-    const maxX = length / 2 - w / 2 - 0.02;
-    const rawX = -length / 2 + (i + 0.5) * step + rand(rng, -0.005, 0.005);
+    const w = baseW + rand(rng, -0.003, 0.003);
+    const minX = -length / 2 + w / 2 + 0.015;
+    const maxX = length / 2 - w / 2 - 0.015;
+    const rawX = -length / 2 + (i + 0.5) * step + rand(rng, -0.003, 0.003);
     const lx = minX <= maxX ? clamp(rawX, minX, maxX) : 0;
-    const clearance = rand(rng, 0.01, 0.025);
-    const topH = rand(rng, 0.60, 0.68);
-    const h = topH - clearance;
-    const tipDrop = rand(rng, 0.065, 0.095);
-    const tipSkew = rand(rng, -0.005, 0.005);
-    const tilt = rand(rng, -0.022, 0.022);
+    const clearance = rand(rng, 0.01, 0.018);
+    const h = rand(rng, 0.96, 1.015);
+    const tipDrop = rand(rng, 0.095, 0.125);
+    const tipSkew = rand(rng, -0.006, 0.006);
+    const tilt = rand(rng, -0.018, 0.018);
     const [u0, u1] = plankStripe(Math.floor(rng() * 10));
     b.add(
-      'boards',
-      pointedSlatGeo(w, h, 0.02, tipDrop, tipSkew, u0, u1),
+      'paintedBoards',
+      pointedSlatGeo(w, h, 0.022, tipDrop, tipSkew, u0, u1),
       T(p, lx, groundAt(lx) + clearance, slatZ, 0, 0, tilt),
       pick(rng, SLAT_COLORS),
     );
