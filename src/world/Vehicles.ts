@@ -8,13 +8,14 @@ import { buildUaz } from './Uaz';
 import { buildSoviet, isSovietKind, SovietKind } from './Soviet';
 import { buildKosmich } from './Kosmich';
 import { buildPaz, PAZ_HEAD } from './Paz';
+import { buildSidecar } from './Sidecar';
 
 /**
  * Procedural Soviet traffic: "Zilok" (130), "Gazon" (53, milk tanker), KamAZ,
  * patrol "Shestyorka" in GAI livery, "Pazik" and tractor, plus the modelled traffic.
  * Local forward is +Z; wheels sit on y = 0.
  */
-export type VehicleKind = 'zil' | 'gaz53' | 'milk' | 'kamaz' | 'kosmich404' | 'gai' | 'paz' | 'tractor' | 'uaz' | CarKind | SovietKind;
+export type VehicleKind = 'zil' | 'gaz53' | 'milk' | 'kamaz' | 'kosmich404' | 'gai' | 'paz' | 'tractor' | 'uaz' | 'sidecar' | CarKind | SovietKind;
 
 export interface VehicleModel {
   group: THREE.Group;
@@ -158,6 +159,11 @@ function axleGroup(r: number, w: number, track: number, hub: string, dual = fals
 type Add = (key: string, g: THREE.BufferGeometry, x: number, y: number, z: number, c: string, rx?: number, ry?: number, rz?: number) => void;
 
 export function buildVehicle(kind: VehicleKind, color: string, seed = 0): VehicleModel {
+  if (kind === 'sidecar') {
+    const m = buildSidecar(color);
+    tails.add(m.tail);
+    return m;
+  }
   if (kind === 'paz') {
     const m = buildPaz(seed);
     tails.add(m.tail);

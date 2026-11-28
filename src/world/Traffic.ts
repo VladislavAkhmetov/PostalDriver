@@ -63,7 +63,10 @@ interface Car {
   warnN: 1 | 2;
 }
 
-const KINDS_ASPHALT: [VehicleKind, string, number][] = [
+type TrafficVehicle = readonly [kind: VehicleKind, color: string, speed: number];
+const SIDECAR_ASPHALT: TrafficVehicle = ['sidecar', '#495a43', 16];
+const SIDECAR_DIRT: TrafficVehicle = ['sidecar', '#495a43', 8];
+const KINDS_ASPHALT: TrafficVehicle[] = [
   ['zil', '#5a7aa0', 14], ['zil', '#6a8a5a', 14], ['gaz53', '#4a6a4a', 13], ['milk', '#3e6a9a', 13], ['kamaz', '#d8822a', 16],
   // passenger cars: modelled foreign bodies in 90s paint and liveries
   ['sedan', '#7a1e24', 20], ['sedan', '#2e4a6a', 20], ['compact', '#3e5a3a', 18],
@@ -72,18 +75,19 @@ const KINDS_ASPHALT: [VehicleKind, string, number][] = [
   // pixel-art Zhiguli, Bobik, LiAZ bus and an ambulance (Soviet.ts; the colour names the paint variant)
   ['vaz2101', 'yellow', 18], ['vaz2101', 'grey', 18], ['vaz2105', 'green', 19], ['vaz2105', 'baklaj', 19], ['vaz2106', 'blue', 20], ['vaz2106', 'red', 20],
   ['bobik', 'khaki', 17], ['liaz', 'yellow', 13], ['liaz', 'red', 13], ['ambulance', 'skoraya', 22],
-  ['uaz', '#4e5e3e', 15], ['zil', '#c8a040', 14],
+  ['uaz', '#4e5e3e', 15], ['zil', '#c8a040', 14], SIDECAR_ASPHALT,
 ];
-const KINDS_DIRT: [VehicleKind, string, number][] = [
+const KINDS_DIRT: TrafficVehicle[] = [
   ['tractor', '#3a6aa8', 6], ['gaz53', '#4a6a4a', 8], ['bobik', 'khaki', 10], ['bobik', 'yellow', 9], ['vaz2101', 'grey', 8], ['vaz2106', 'blue', 8], ['milk', '#3e6a9a', 7], ['zil', '#6a8a5a', 8], ['uaz', '#4e5e3e', 9],
   // the GAI's 4×4 patrols the forest track too; its saloons stay on the asphalt
-  ['militiaSuv', '#ecece6', 9],
+  ['militiaSuv', '#ecece6', 9], SIDECAR_DIRT,
 ];
 
 export interface TrafficSound { gain: number; pitch: number; heavy: number; honk: number }
 
 /** The player's van footprint (half width, half length) for traffic to keep clear of. */
 const VAN_HW = 1.0, VAN_HL = 2.25;
+const TRAFFIC_MASS = 1300, SIDECAR_MASS = 420; // kg, including the rider
 /** Comfortable braking (m/s²) traffic plans with, and what it can do in an emergency. */
 const DECEL = 3.2, DECEL_MAX = 8;
 /** Speed that still lets a car stop within `gap` metres (plus whatever the leader is doing). */
@@ -127,6 +131,7 @@ export class Traffic {
   private cars: Car[] = [];
   private pool = new Map<string, VehicleModel[]>();
   private spawnT = 3;
+  private introducedSidecar = false;
   private readonly f = { x: 0, z: 0, tx: 0, tz: 0 };
   private readonly junction: number;
   private honkQ = 0;
@@ -162,15 +167,14 @@ export class Traffic {
     for (let s = this.junction; s <= main.length; s += 2) { const f = main.frame(s); b.push(f.x, f.z); }
     this.paths = [a, b];
     for (let i = 0; i < 6; i++) {
-      const col: Collider = { x: 1e9, z: 1e9, r: 4, hw: 1, hd: 3, rot: 0, box: true };
+      const col: Collider = { x: 1e9, z: 1e9, r: 4, hw: 1, hd: 3, rot: 0, box: true, mass: TRAFFIC_MASS };
       dynamic.push(col);
       const spray = [0, 1, 2].map(() => { const sp = new THREE.Sprite(this.sprayMat.clone()); sp.visible = false; this.group.add(sp); return sp; });
       this.cars.push({ model: null as unknown as VehicleModel, path: a, d: 0, dir: 1, v: 0, vmax: 10, col, held: 0, honked: false, live: false, x: 0, z: 0, vx: 0, vz: 0, spray, sh: { x: 0, z: 0, vx: 0, vz: 0, yaw: 0, w: 0, t: 0 }, yield: 0, warn: 0, warnT: -1, warnN: 1 });
-      col.mass = 1300;
       const car = this.cars[this.cars.length - 1];
       // a hit shoves the car off its line, spins it a little and leaves it standing for a while
       col.hit = (nx, nz, j, sp) => {
-        const h = car.sh, m = 1300;
+        const h = car.sh, m = col.mass ?? TRAFFIC_MASS;
         h.vx += (nx * j) / m; h.vz += (nz * j) / m;
         h.w += (Math.random() < 0.5 ? -1 : 1) * Math.min(1.6, (j / m) * 0.25);
         h.t = 8 + Math.min(10, sp);
@@ -280,53 +284,63 @@ export class Traffic {
     return dir * Math.min(1.7, w / 4 + 0.15);
   }
 
-  private spawn(c: Car, pl: { path: Path; d: number }, pdir: number): void {
+  private spawn(c: Car, pl: { path: Path; d: number }, pdir: 1 | -1, introduceSidecar: boolean): boolean {
     // The Kosmich represents one car with its own registration.
-    const kinds = pl.path.name === 'asphalt'
-      ? KINDS_ASPHALT.filter(([kind]) => kind !== 'kosmich404' || !this.cars.some((car) => car.live && car.model.kind === kind))
-      : KINDS_DIRT;
-    const [kind, color, vmax] = kinds[Math.floor(Math.random() * kinds.length)];
-    const r = Math.random();
-    // mostly oncoming; sometimes a slow one ahead to catch up with, or a faster one from behind
-    let dir: 1 | -1, d: number;
-    if (r < 0.62) { dir = (pdir > 0 ? -1 : 1); d = pl.d + pdir * (300 + Math.random() * 80); }
-    else if (r < 0.85 || vmax < 10) { dir = (pdir > 0 ? 1 : -1); d = pl.d + pdir * (260 + Math.random() * 60); }
-    else { dir = (pdir > 0 ? 1 : -1); d = pl.d - pdir * (220 + Math.random() * 40); }
-    if (d < 10 || d > pl.path.length - 10) return;
+    const kinds = (pl.path.name === 'asphalt' ? KINDS_ASPHALT : KINDS_DIRT).filter(([kind]) =>
+      kind !== 'kosmich404' || !this.cars.some(car => car.live && car.model.kind === kind));
+    const [kind, color, vmax] = introduceSidecar ? SIDECAR_ASPHALT : kinds[Math.floor(Math.random() * kinds.length)];
+    let dir: 1 | -1 = pdir === 1 ? -1 : 1;
+    let d = pl.d + pdir * 230;
+    if (!introduceSidecar) {
+      // Mostly oncoming; sometimes a slower vehicle ahead or a faster one behind.
+      const r = Math.random();
+      if (r < 0.62) d = pl.d + pdir * (300 + Math.random() * 80);
+      else {
+        dir = pdir;
+        d = r < 0.85 || vmax < 10 ? pl.d + pdir * (260 + Math.random() * 60) : pl.d - pdir * (220 + Math.random() * 40);
+      }
+    }
+    if (d < 10 || d > pl.path.length - 10) return false;
     // the track is shut: nobody sets off toward the block (they would only stand in front of it)
-    if (this.closedAt !== null && pl.path.name === 'dirt' && dir * (this.closedAt - this.junction - d) > 0) return;
+    if (this.closedAt !== null && pl.path.name === 'dirt' && dir * (this.closedAt - this.junction - d) > 0) return false;
     // keep spacing to other cars on the same path
-    if (this.cars.some((o) => o.live && o.path === pl.path && Math.abs(o.d - d) < 40)) return;
+    if (this.cars.some((o) => o.live && o.path === pl.path && Math.abs(o.d - d) < 40)) return false;
     c.model = this.model(kind, color);
     c.model.group.userData.color = color;
     c.model.group.userData.flash = Math.random() < 0.4;
     c.model.group.visible = true;
-    c.path = pl.path; c.d = d; c.dir = dir; c.vmax = vmax * (0.85 + Math.random() * 0.25);
+    c.path = pl.path; c.d = d; c.dir = dir; c.vmax = introduceSidecar ? vmax : vmax * (0.85 + Math.random() * 0.25);
     c.sh.x = c.sh.z = c.sh.vx = c.sh.vz = c.sh.yaw = c.sh.w = c.sh.t = 0;
     c.v = this.zoneSpeed(c) * 0.9; c.held = 0; c.honked = false; c.live = true;
-    c.warn = 0; c.warnT = -1; c.warnN = 1;
+    c.yield = 0; c.warn = 0; c.warnT = -1; c.warnN = 1;
     c.col.hw = c.model.width / 2; c.col.hd = c.model.length / 2; c.col.r = Math.hypot(c.col.hw, c.col.hd);
+    c.col.mass = kind === 'sidecar' ? SIDECAR_MASS : TRAFFIC_MASS;
+    return true;
   }
 
   update(dt: number, t: number, px: number, pz: number, pvx: number, pvz: number, wet: number, pyaw = 0): TrafficSound {
     const vfx = -Math.sin(pyaw), vfz = -Math.cos(pyaw);
     const pl = this.locate(px, pz);
-    let pdir = 1;
+    let along = 0;
     if (pl) {
       const f = pl.path.frame(pl.d, this.f);
-      const along = pvx * f.tx + pvz * f.tz;
-      pdir = along < -1 ? -1 : 1;
+      along = pvx * f.tx + pvz * f.tz;
       if (along > 1.5) this.heading = 1;
       else if (along < -1.5) this.heading = -1;
     }
-    // spawning
+    // The first drive from Urmanly to Klyuchevsk gets one oncoming sidecar on the highway.
+    // Wait until the van has made the turn. The same stretch works in either direction.
     this.spawnT -= dt;
-    if (pl && this.spawnT <= 0) {
-      this.spawnT = pl.path.name === 'asphalt' ? 7 + Math.random() * 12 : 25 + Math.random() * 30;
+    const introduceSidecar = dt > 0 && !this.introducedSidecar && pl?.path.name === 'asphalt' &&
+      Math.abs(pl.lat) <= 3 && Math.abs(along) > 1.5 &&
+      pl.d >= this.ground.marks.town + 25 && pl.d <= this.ground.marks.home + 25;
+    if (pl && (introduceSidecar || this.spawnT <= 0)) {
       const limit = pl.path.name === 'asphalt' ? 5 : 2;
       const live = this.cars.filter((c) => c.live && c.path === pl.path).length;
       const free = this.cars.find((c) => !c.live);
-      if (free && live < limit) this.spawn(free, pl, pdir);
+      const spawned = free && live < limit && this.spawn(free, pl, along < -1 ? -1 : 1, introduceSidecar);
+      if (spawned && free.model.kind === 'sidecar') this.introducedSidecar = true;
+      if (spawned || this.spawnT <= 0) this.spawnT = pl.path.name === 'asphalt' ? 7 + Math.random() * 12 : 25 + Math.random() * 30;
     }
     let best = { gain: 0, pitch: 1, heavy: 0, honk: 0 };
     for (const c of this.cars) {
@@ -426,7 +440,7 @@ export class Traffic {
       const ox = x - px, oz = z - pz;
       const dist = Math.hypot(ox, oz);
       const k = c.model.kind;
-      const heavy = k === 'kosmich404' || k === 'gai' || k === 'sedan' || k === 'compact' || k === 'taxi' || k === 'militia' || k === 'militiaSuv' ? 0.3
+      const heavy = k === 'sidecar' ? 0.15 : k === 'kosmich404' || k === 'gai' || k === 'sedan' || k === 'compact' || k === 'taxi' || k === 'militia' || k === 'militiaSuv' ? 0.3
         : k === 'uaz' || k === 'suv' ? 0.5 : k === 'tractor' ? 0.8 : 1;
       const gain = clamp(1 - dist / 140, 0, 1) ** 2 * (0.5 + heavy * 0.5) * clamp(c.v / 6, 0.3, 1);
       if (gain > best.gain) {
