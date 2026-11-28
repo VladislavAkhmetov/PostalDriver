@@ -95,10 +95,12 @@ const world = new World(ground, createTextures());
 const rural = world.ruralResidents;
 const country = new Countryside(world, ground, new Effects(ground));
 const { carrier, boy, farm, streetBarrow, benches, nyura } = rural;
-assert.ok(carrier && boy && farm && streetBarrow && nyura, 'The built village has all five rural routines');
+for (const [name, routine] of Object.entries({ carrier, boy, farm, streetBarrow, nyura })) {
+  assert.ok(routine, `The built village has the ${name} routine`);
+}
 
 const dt = 0.05;
-const update = (time, phase, at, delta = dt) => rural.update(delta, time, phase, at.x, at.z);
+const update = (time, phase, at, delta = dt, frame) => rural.update(delta, time, phase, at.x, at.z, frame);
 const distance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const clip = actor => actor.model.action?.getClip().name;
 const point = object => object.getWorldPosition(new Vector3());
@@ -113,7 +115,7 @@ async function waitForModel(ready, time, phase, at, name) {
 }
 
 // Check the full route geometry against the built village before the farm cow spawns.
-for (const [name, route] of Object.entries({ carrier: carrier.route, boy: boy.route, cart: farm.day, milking: farm.settle })) {
+for (const [name, route] of Object.entries({ carrier: carrier.route, boy: boy.route, feeding: farm.trip, chores: farm.yard, milking: farm.settle })) {
   for (const { track } of route.legs) {
     if (!track) continue;
     for (let i = 1; i < track.points.length; i++) {
@@ -321,32 +323,61 @@ const farmGrip = gripAnatomy(farm);
 const { wheel, radius } = farm.cartRig;
 assert.ok(wrists.every(Boolean) && wheel, 'The models have both wrists and the wheel');
 assert.equal(farm.milkingTools.visible, false, 'The lantern is hidden during the day');
+const firstLoad = point(farm.load);
+assert.ok(farm.load.visible && !farm.deposited.visible && distance(firstLoad, farm.storage.position) < 2, 'The loaded barrow starts beside its hay supply');
+assert.ok(distance(farm.trough.position, farm.cowAt) < 1.7, 'The trough is beside the cow');
 const initialHeading = farm.cart.group.rotation.y;
-let previousWheel, previousRotation;
-let wheelTravel = 0;
-let turned = false;
-const lapTime = farm.day.legs[0].track.length / farm.day.legs[0].speed;
-for (let frame = 0; frame * dt < lapTime; frame++) {
-  const time = HORSE_DAY + frame * dt;
+let previousWheel, previousRotation, unloadAxle, maxPitch = 0;
+let wheelTravel = 0, unloadFrames = 0, turned = false;
+const tripTime = farm.trip.length;
+const unloadEnd = farm.unloadAt + farm.trip.legs[1].seconds;
+for (let frame = 0; frame * dt < tripTime; frame++) {
+  const elapsed = frame * dt;
+  const time = HORSE_DAY + elapsed;
   update(time, 'day', farm.rest);
-  assert.equal(clip(farm.woman), 'Push');
   const axle = point(wheel);
+  const yaw = farm.cart.group.rotation.y;
+  const axis = new Vector3(Math.sin(yaw), 0, Math.cos(yaw));
+  const rear = farm.woman.group.position.clone().addScaledVector(axis, -0.225);
+  const front = axle.clone().addScaledVector(axis, 0.55);
+  assert.ok(rural.clear(rear, front, 0.44), `The feeding team clears the yard and cow at t=${time}`);
   assert.ok(Math.abs(axle.y - ground.height(axle.x, axle.z) - radius) < 0.001, `Wheel meets the ground at t=${time}`);
   if (previousWheel) {
     const travel = axle.distanceTo(previousWheel);
     assert.ok(Math.abs(wheel.quaternion.angleTo(previousRotation) * radius - travel) < 0.001, `Wheel rolls with the cart at t=${time}`);
     wheelTravel += travel;
   }
+  if (elapsed < farm.unloadAt || elapsed >= unloadEnd) assert.equal(clip(farm.woman), 'Push');
+  else {
+    assert.equal(clip(farm.woman), 'Idle');
+    unloadAxle ??= axle;
+    assert.ok(axle.distanceTo(unloadAxle) < 1e-6, 'The wheel stays in place during unloading');
+    maxPitch = Math.max(maxPitch, farm.cart.group.rotation.x);
+    unloadFrames++;
+  }
+  if (elapsed >= unloadEnd) assert.ok(!farm.load.visible && farm.deposited.visible, 'The cart returns empty after filling the trough');
   checkGrip(farm, farmGrip, time);
   turned ||= Math.cos(farm.cart.group.rotation.y - initialHeading) < Math.SQRT1_2;
   previousWheel = axle;
   previousRotation = wheel.quaternion.clone();
 }
-assert.ok(wheelTravel > 5 && turned, 'The grip check includes travel and a turn');
-const parkTime = HORSE_DAY + lapTime;
+assert.ok(wheelTravel > 5 && turned && unloadFrames * dt >= 5.9 && maxPitch > 0.44, 'The single trip includes turns and a stationary tip');
+const parkTime = HORSE_DAY + tripTime;
 for (let frame = 1; frame <= 10; frame++) update(parkTime + frame * dt, 'day', farm.rest);
 assert.equal(clip(farm.woman), 'Idle');
 checkReleased(farm, farmGrip, true);
+const parkedAxle = point(wheel), parkedSpin = wheel.quaternion.clone();
+assert.ok(distance(parkedAxle, farm.park) < 1e-6 && distance(parkedAxle, farm.storage.position) < 2, 'The empty barrow parks beside the hay rack');
+for (const time of [parkTime + 30, HORSE_DAY + 225, HORSE_EVENING - 1]) {
+  update(time, 'day', { x: 0, z: 0 });
+  assert.ok(!farm.cart.group.visible, 'The farm cart is culled at distance');
+  update(time, 'day', farm.rest, 0);
+  assert.ok(farm.cart.group.visible && point(wheel).distanceTo(parkedAxle) < 1e-6 && wheel.quaternion.angleTo(parkedSpin) < 1e-6,
+    'Later passes show the same parked cart after culling and a paused seek');
+  assert.ok(!farm.load.visible && farm.deposited.visible, 'Delivered hay persists through the return pass');
+}
+update(HORSE_DAY + 221, 'day', farm.rest);
+assert.equal(clip(farm.woman), 'Walk', 'The farm woman checks the yard on foot later in the day');
 
 const street = streetBarrow;
 const mityai = world.villageHomes.find(({ id }) => id === 'mityai');
@@ -478,11 +509,10 @@ for (let frame = 1; frame * dt <= 9; frame++) {
 }
 assert.ok(handHeights.every(samples => Math.max(...samples) - Math.min(...samples) > 0.02), 'Both hands move while milking');
 update(2161, 'night', farm.cowAt);
-assert.ok(rural.group.children.every(child => !child.visible), 'Rural residents and the lantern are hidden at night');
+assert.ok(rural.group.children.every(child => !child.visible || [farm.storage, farm.trough].includes(child)), 'Only farm fixtures remain visible at night');
 
 const { actor: neighbour, path: yardPath } = nyura;
 const gate = yardPath.points[0], shelter = yardPath.points.at(-1);
-const mityai = world.villageHomes.find(({ id }) => id === 'mityai');
 const vanAt = shift => road.frame(mityai.s - shift);
 assert.ok(distance(gate, vanAt(0)) < 7 && neighbour.model.kind === 'granny' && neighbour.model.tint > 0,
   'Nyura uses the dyed granny at Mityai’s gate');
@@ -496,6 +526,7 @@ const carrierPoints = carrier.route.legs.flatMap(leg => leg.at ? [leg.at] : leg.
 assert.ok(yardPath.points.every(a => carrierPoints.every(b => distance(a, b) > 0.8)), 'Nyura leaves the carrier’s approach free');
 
 const camera = new PerspectiveCamera(68, 16 / 9, 0.05, 200);
+const season = (day, badWeather = false) => ({ camera, day, badWeather, departure: null, horn: false });
 const lookFrom = (at, subject) => {
   camera.position.set(at.x, ground.height(at.x, at.z) + 1.75, at.z);
   camera.lookAt(subject.x, ground.height(subject.x, subject.z) + 0.85, subject.z);
@@ -580,7 +611,45 @@ lookFrom(van, gate);
 for (let i = 0; i < 60; i++) nyuraTick(van, 'morning');
 assert.ok(clip(neighbour) === 'Walk' && nyura.metres > 0, 'On later mornings she returns to the yard after the van passes');
 
-console.log('PASS: rural routes, conversation, benches, boy and geese, cart and milking contact, lantern, Nyura’s greeting and shelter.');
+const counts = day => localBenches.map(({ seat, actors }) => {
+  update(5, 'morning', seat, 0, season(day));
+  return actors.filter(({ actor }) => actor.group.visible).length;
+});
+assert.notDeepEqual(counts(1), counts(2), 'The same benches host different groups on different days');
+for (const { seat, actors } of localBenches) {
+  update(5, 'morning', seat, 0, season(2, true));
+  assert.ok(actors.every(({ actor }) => !actor.group.visible), 'Rain clears the benches');
+}
+const localPair = rural.pairs.find(({ people }) => people[0].actor.group.name.startsWith('urmanly-'));
+update(5, 'morning', localPair.people[0].at, 0, season(2));
+assert.ok(localPair.people.every(({ actor }) => actor.group.visible), 'The dry morning gate conversation remains in place');
+update(5, 'morning', localPair.people[0].at, 0, season(2, true));
+assert.ok(localPair.people.every(({ actor }) => !actor.group.visible), 'The gate conversation moves indoors in rain');
+update(boyStart, 'morning', boySeat, 0, season(0, true));
+assert.ok(!boy.actor.group.visible, 'The boy shelters in the rain');
+update(boyStart, 'morning', boySeat, 0, season(0));
+assert.ok(boy.actor.group.visible && clip(boy.actor) === 'Sit', 'After the rain the boy is back by the geese');
+
+update(HORSE_DAY + 2, 'day', farm.rest, 0, season(1));
+assert.ok(!farm.load.visible && !farm.deposited.visible && distance(point(wheel), farm.park) < 1e-6, 'The later trip has not started on the outbound pass');
+update(HORSE_DAY + 56, 'day', farm.rest, 0, season(1));
+assert.ok(farm.load.visible && clip(farm.woman) === 'Push', 'Day one schedules a loaded trip at a different hour');
+update(HORSE_DAY + 180, 'day', farm.rest, 0, season(2));
+assert.ok(!farm.load.visible && !farm.deposited.visible && distance(point(wheel), farm.park) < 1e-6, 'A day between deliveries leaves the trough empty and the cart parked');
+update(HORSE_DAY + 180, 'day', farm.rest, 0, season(4, true));
+assert.ok(!farm.load.visible && farm.deposited.visible && distance(point(wheel), farm.park) < 1e-6, 'A seek to a rainy feeding afternoon reconstructs its delivered state');
+
+const maternity = season(8);
+update(HORSE_DAY + 180, 'day', farm.rest, 0, maternity);
+assert.ok(!farm.woman.group.visible && !farm.neighbour.group.visible, 'Zulfia is away on maternity day');
+update(HORSE_EVENING + 1, 'evening', farm.rest, dt, maternity);
+assert.ok(!farm.woman.group.visible && farm.neighbour.group.visible && clip(farm.neighbour) === 'Walk', 'The neighbour walks to the evening milking');
+update(HORSE_EVENING + 12, 'evening', farm.cowAt, dt, maternity);
+assert.ok(!farm.woman.group.visible && clip(farm.neighbour) === 'Milk' && farm.milkingTools.visible);
+assert.notEqual(farm.neighbour.model.tint, farm.woman.model.tint, 'The substitute has a distinct scarf and clothing palette');
+update(HORSE_EVENING + 12, 'evening', farm.cowAt, dt, season(9));
+assert.ok(!farm.neighbour.group.visible && farm.woman.group.visible && clip(farm.woman) === 'Milk', 'On a regular evening the usual milker returns');
+
 class VariantWorld extends World {
   buildUrmanly(bucket, rng, colliders) {
     rng(); rng(); // Exercise an alternate seeded layout without changing the production RNG stream.
@@ -591,6 +660,14 @@ const variant = new VariantWorld(new Ground(), createTextures());
 const variantRural = variant.ruralResidents;
 const variantMityai = variant.villageHomes.find(({ id }) => id === 'mityai');
 assert.notEqual(variantMityai.s, mityai.s);
+const variantFarm = variantRural.farm;
+assert.ok(variantFarm, 'The shifted layout has a farm barrow routine');
+const variantPark = variantFarm.park;
+const variantUpdate = (time, delta = dt) => variantRural.update(delta, time, 'day', variantPark.x, variantPark.z, season(1));
+variantUpdate(HORSE_DAY + 180, 0);
+assert.ok(variantFarm.deposited.visible && !variantFarm.load.visible, 'A fresh world restored after delivery shows the filled trough');
+assert.ok(variantFarm.cartRig && distance(point(variantFarm.cartRig.wheel), variantPark) < 1e-6, 'A restored world starts with the cart already parked');
+
 const variantStreet = variantRural.streetBarrow;
 assert.ok(variantStreet, 'The route adapts to a shifted village layout');
 const variantStop = variantStreet.route.legs[1].at;
@@ -605,16 +682,13 @@ for (let elapsed = 0; elapsed < variantStreet.route.length; elapsed += .075) {
   variantClips.add(clip(variantStreet.woman));
 }
 assert.deepEqual([...variantClips].sort(), ['Idle', 'Push']);
-const variantFarm = variantRural.farm;
-assert.ok(variantFarm, 'The shifted layout has a farm barrow routine');
-const variantLap = variantFarm.day.legs[0];
 let variantFarmAnatomy;
-for (let elapsed = 0; elapsed < variantLap.track.length / variantLap.speed; elapsed += dt) {
-  variantRural.update(dt, HORSE_DAY + elapsed, 'day', variantFarm.rest.x, variantFarm.rest.z);
+for (let elapsed = 0; elapsed < variantFarm.unloadAt; elapsed += dt) {
+  variantUpdate(HORSE_DAY + 54 + elapsed);
   assert.ok(variantFarm.cartRig && clip(variantFarm.woman) === 'Push');
   variantFarmAnatomy ??= gripAnatomy(variantFarm);
   checkGrip(variantFarm, variantFarmAnatomy, elapsed);
 }
 
 console.log(`Grip: ${gripEvidence.samples} hand-frames, max palm gap ${(gripEvidence.maxPalmGap * 1000).toFixed(1)} mm, max wrist bend ${(Math.acos(gripEvidence.minFlex) * 180 / Math.PI).toFixed(1)}°.`);
-console.log('PASS: rural routes, street cart trip and clearances, culling, clock, bench reservations, boy and geese, farm cart, milking and lantern.');
+console.log('PASS: feeding schedule, reload and culling, milking and maternity cover, rain and gatherings, street clearances, Nyura and the carrier.');

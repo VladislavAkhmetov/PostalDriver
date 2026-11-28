@@ -10,6 +10,9 @@ import type { World } from './World';
 type Phase = 'morning' | 'day' | 'evening' | 'night';
 type GroundPoint = Pick<Place, 'x' | 'z'>;
 type Side = 'Left' | 'Right';
+type TownFrame = { day: number; badWeather: boolean };
+type GarageSession = readonly [start: number, work: number, rest: number, finish: number];
+type TownDay = { shop: number | null; garage: readonly GarageSession[] };
 
 const CULL_IN = 88;
 const CULL_OUT = 102;
@@ -20,8 +23,23 @@ const CURB_LOOK = 1.1;
 const CROSSING_STATION = 99.8;
 const BALL_R = 0.11;
 const BALL_GAP = 0.53;
+const BALL_SIDE = 0.12;
 const APPEAR_BLEND = 0.26;
+const TAKE_COVER_AFTER = 1.5;
+const COME_OUT_AFTER = 8;
 const UP = new THREE.Vector3(0, 1, 0);
+const SANDBOX: TownFrame = { day: 0, badWeather: false };
+
+// Campaign workdays rotate through errands, long repairs and days off. Times are in village-clock seconds.
+const TOWN_DAYS: readonly TownDay[] = [
+  { shop: LEAVE_HOME, garage: [[0, 78, 22, 46]] },
+  { shop: HORSE_DAY + 234, garage: [[108, 54, 18, 40]] },
+  { shop: null, garage: [[22, 70, 26, 44], [680, 62, 18, 36]] },
+  { shop: HORSE_DAY + 72, garage: [] },
+  { shop: HORSE_DAY + 356, garage: [[43, 65, 19, 40]] },
+  { shop: HORSE_DAY + 144, garage: [[733, 68, 24, 48]] },
+  { shop: null, garage: [[84, 52, 16, 36]] },
+];
 
 const distance = (a: GroundPoint, b: GroundPoint) => Math.hypot(a.x - b.x, a.z - b.z);
 const bearing = (a: GroundPoint, b: GroundPoint) => Math.atan2(b.x - a.x, b.z - a.z);
@@ -68,6 +86,7 @@ class Walk {
       p: this.point(at),
       yaw: bearing(this.point(Math.max(0, at - 0.18)), this.point(Math.min(this.length, at + 0.18))),
       pace: this.pace * Math.min(t / ramp, left / ramp, 1),
+      meters: at,
     };
   }
 }
@@ -158,6 +177,11 @@ function ballRotation(yaw: number, meters: number): THREE.Quaternion {
   return new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)), meters / BALL_R);
 }
 
+function behindBall(ball: GroundPoint, yaw: number): GroundPoint {
+  const sin = Math.sin(yaw), cos = Math.cos(yaw);
+  return { x: ball.x - sin * BALL_GAP - cos * BALL_SIDE, z: ball.z - cos * BALL_GAP + sin * BALL_SIDE };
+}
+
 /** Seek with non-negative mixer time, allowing the loader's crossfade to settle on a discontinuity. */
 function alignAnimation(model: ResidentModel, seconds: number, settle: boolean): void {
   const duration = model.clipDuration;
@@ -211,51 +235,80 @@ export class TownResidents {
   private readonly guyPose = new Pose();
   private readonly footballPose = new Pose();
   private readonly pitch: FootballLeg[];
-  private readonly roundRoll: THREE.Quaternion;
+  private readonly roundAxis: THREE.Vector3;
+  private readonly roundAngle: number;
   private readonly errand: ErrandStage[];
   private readonly mechanic: Place;
+  private readonly garageWalk: Walk;
+  private readonly shelter: Place;
+  private readonly shelterWalk: Walk;
+  private readonly shelterPitch: FootballLeg;
+  private readonly pitchPeriod: number;
   private readonly crossing: ReturnType<World['ground']['main']['frame']>;
   private readonly paving;
   private bag?: THREE.Group;
   private ball?: THREE.Group;
   private lastTime?: number;
   private lastPhase?: Phase;
+  private lastDay?: number;
   private previousObserver?: GroundPoint;
   private delayed = 0;
   private clearFor = 0;
+  private raining = false;
+  private weatherSince = 0;
+  private sheltered = false;
+  private shelterTrip?: { start: number; pitchJoin: number; toShelter: boolean };
 
   constructor(private readonly world: World, private readonly garageCar: Place) {
     const road = world.ground.main, yard = TOWN.blocks[1];
     this.errand = shopErrand(world);
-    this.pitch = pitchLegs(townPlace(road, yard.s, yard.lat));
+    const block = townPlace(road, yard.s, yard.lat);
+    this.pitch = pitchLegs(block);
     const last = this.pitch[this.pitch.length - 1];
-    this.roundRoll = ballRotation(last.yaw, last.distance).multiply(last.roll);
+    this.pitchPeriod = last.start + last.duration;
+    const round = ballRotation(last.yaw, last.distance).multiply(last.roll);
+    this.roundAxis = new THREE.Vector3(round.x, round.y, round.z).normalize();
+    this.roundAngle = 2 * Math.acos(clamp(round.w, -1, 1));
+    // The second entrance has headroom under the concrete canopy. Go around the parked Zhiguli.
+    this.shelter = offsetTown(block, -6.7, 6.82);
+    this.shelterPitch = this.pitch[1];
+    this.shelterWalk = new Walk([
+      behindBall(this.shelterPitch.from, this.shelterPitch.previousYaw), offsetTown(block, -6.15, 19.4),
+      offsetTown(block, -6.15, 8.2), this.shelter,
+    ], 1.65);
     this.crossing = road.frame(CROSSING_STATION);
     this.paving = Object.values(townPavements(road));
     this.mechanic = offsetTown(garageCar, 1.14, 1.43);
     this.mechanic.rot -= Math.PI / 2;
+    const byCar = (x: number, z: number) => offsetTown(garageCar, x, z);
+    this.garageWalk = new Walk([
+      byCar(-5.8, -3.5), byCar(-5.8, 0), byCar(-1.5, 2.85), byCar(1.25, 2.85), this.mechanic,
+    ]);
     this.guy.group.name = 'town:guy';
     this.footballer.group.name = 'town:footballer';
     this.guy.group.visible = this.footballer.group.visible = false;
     world.group.add(this.guy.group, this.footballer.group);
   }
 
-  update(dt: number, time: number, phase: Phase, px: number, pz: number): void {
+  update(dt: number, time: number, phase: Phase, px: number, pz: number, frame: TownFrame = SANDBOX): void {
     const observer = { x: px, z: pz };
     const elapsed = time - (this.lastTime ?? time);
-    const seek = this.lastTime === undefined || elapsed < 0 || (dt <= 0 && elapsed !== 0)
-      || elapsed > Math.max(0.33, dt * 2) || phase !== this.lastPhase;
+    const clockSeek = this.lastTime === undefined || elapsed < 0 || (dt <= 0 && elapsed !== 0)
+      || elapsed > Math.max(0.33, dt * 2) || frame.day !== this.lastDay;
+    const seek = clockSeek || phase !== this.lastPhase;
     const step = seek ? 0 : clamp(elapsed, 0, Math.min(dt, 0.1));
     if (seek) {
       this.delayed = 0;
       this.clearFor = 0;
       this.previousObserver = undefined;
     }
-    this.updateGuy(time, step, phase, observer, seek);
-    this.updateFootball(time, step, phase, observer, seek);
+    const schedule = frame.day > 0 ? TOWN_DAYS[(frame.day - 1) % TOWN_DAYS.length] : undefined;
+    this.updateGuy(time, step, phase, observer, seek, schedule);
+    this.updateFootball(time + frame.day * 5.7, step, phase, observer, seek, clockSeek, frame.badWeather);
     if (step > 0 || seek) this.previousObserver = observer;
     this.lastTime = time;
     this.lastPhase = phase;
+    this.lastDay = frame.day;
   }
 
   private heightAt(x: number, z: number): number {
@@ -280,13 +333,13 @@ export class TownResidents {
     return toward > 0.2 && Math.abs(along) / toward < 9.2;
   }
 
-  private updateGuy(time: number, step: number, phase: Phase, observer: GroundPoint, seek: boolean): void {
+  private updateGuy(time: number, step: number, phase: Phase, observer: GroundPoint, seek: boolean, schedule?: TownDay): void {
     const group = this.guy.group;
     const wasVisible = group.visible;
     group.visible = false;
     if (this.bag) this.bag.visible = false;
 
-    if (phase === 'morning') {
+    if (!schedule && phase === 'morning') {
       if (!near(this.mechanic, observer, wasVisible)) return;
       group.visible = true;
       this.put(group, this.mechanic, this.mechanic.rot, 0.06);
@@ -296,10 +349,27 @@ export class TownResidents {
       this.repair();
       return;
     }
-    if (phase !== 'day') return;
+    if (schedule && (phase === 'morning' || phase === 'day')) {
+      const session = schedule.garage.find(([start, work, rest, finish]) => time >= start - this.garageWalk.duration
+        && time < start + work + rest + finish + this.garageWalk.duration);
+      if (session) {
+        this.updateGarage(time, observer, seek, wasVisible, session);
+        return;
+      }
+    }
+    if (phase !== 'day' || schedule?.shop === null) return;
 
-    let shoppingTime = time - LEAVE_HOME - this.delayed;
+    let shoppingTime = time - (schedule?.shop ?? LEAVE_HOME) - this.delayed;
     let stage = this.errand.find(part => shoppingTime >= part.start && shoppingTime < part.end);
+    if (seek && stage && 'walk' in stage && this.crossingBusy(observer, 0)) {
+      const curb = this.errand[this.errand.indexOf(stage) - 1];
+      if (curb && !('walk' in curb) && !curb.atShop && distance(this.crossing, stage.walk.sample(shoppingTime - stage.start).p) < 6.5) {
+        // Resume at the kerb when the saved clock would put him in front of the van.
+        this.delayed += shoppingTime - curb.start;
+        shoppingTime = curb.start;
+        stage = curb;
+      }
+    }
     // If the van is approaching, spend the clock advance waiting on the kerb.
     // Check the previous stop as well, so a frame that straddles its exit still yields.
     const stop = this.errand.find(part => !('walk' in part) && !part.atShop
@@ -336,6 +406,40 @@ export class TownResidents {
       if (head) this.guyPose.turn(head, new THREE.Quaternion().setFromAxisAngle(UP, turn));
     }
     if (stage.carrying) this.holdBag(time, motion.pace > 0.2);
+  }
+
+  private updateGarage(time: number, observer: GroundPoint, seek: boolean, wasVisible: boolean,
+    [start, work, rest, finish]: GarageSession): void {
+    const duration = this.garageWalk.duration, local = time - start, end = work + rest + finish;
+    const coming = local < 0, leaving = local >= end;
+    let p: GroundPoint = this.mechanic, yaw = this.mechanic.rot, lean = 0, clip = 'Idle', clipTime = local - work;
+    if (coming || leaving) {
+      const seconds = coming ? local + duration : end + duration - local;
+      const motion = this.garageWalk.sample(seconds);
+      p = motion.p;
+      yaw = blendYaw(motion.yaw + (leaving ? Math.PI : 0), this.mechanic.rot, smoothstep(duration - 1, duration, seconds));
+      clip = 'WalkBag';
+      clipTime = coming ? seconds : local - end;
+    } else {
+      const breakTurn = smoothstep(work - 0.7, work + 1.2, local) * (1 - smoothstep(work + rest - 1.2, work + rest + 0.7, local));
+      yaw += 0.95 * breakTurn;
+      const repairTime = local < work ? local : local - work - rest;
+      const repairLength = local < work ? work : finish;
+      if (repairTime >= 0) {
+        const rising = start === 0 && local < work ? 1 : smoothstep(0, 0.85, repairTime);
+        lean = rising * (1 - smoothstep(repairLength - 0.85, repairLength, repairTime));
+        clip = 'Repair';
+        clipTime = repairTime;
+      }
+    }
+    if (!near(p, observer, wasVisible)) return;
+    this.guy.group.visible = true;
+    this.put(this.guy.group, p, yaw, 0.06 * lean);
+    this.guyPose.reset();
+    this.guy.play(clip);
+    this.guy.update(0);
+    alignAnimation(this.guy, clipTime, seek || !wasVisible);
+    if (lean > 0) this.repair(lean);
   }
 
   private animateGuy(time: number, step: number, seek: boolean): void {
@@ -376,13 +480,13 @@ export class TownResidents {
     this.bag.visible = true;
   }
 
-  private repair(): void {
+  private repair(weight = 1): void {
     const t = this.guy.clipTime;
     const spine = this.guy.bone('Spine');
     const yaw = this.mechanic.rot;
     if (spine) {
       const across = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
-      this.guyPose.turn(spine, new THREE.Quaternion().setFromAxisAngle(across, 0.76));
+      this.guyPose.turn(spine, new THREE.Quaternion().setFromAxisAngle(across, 0.76 * weight));
     }
     for (const side of ['Left', 'Right'] as const) {
       const upper = this.guy.bone(side + 'Arm'), lower = this.guy.bone(side + 'ForeArm'), hand = this.guy.bone(side + 'Hand');
@@ -392,21 +496,106 @@ export class TownResidents {
       const reach = offsetTown(this.garageCar, (left ? 0.4 : 0.51) + 0.045 * sweep, (left ? 1.49 : 1.24) + 0.075 * sweep);
       const target = new THREE.Vector3(reach.x, this.garageCar.y + 0.82 + 0.035 * sweep, reach.z);
       const animated = hand.getWorldPosition(new THREE.Vector3());
-      target.lerp(animated, 0.07);
+      target.lerp(animated, 1 - 0.93 * weight);
       this.guyPose.limb(upper, lower, hand, target);
     }
   }
 
-  private updateFootball(time: number, step: number, phase: Phase, observer: GroundPoint, seek: boolean): void {
+  private trackWeather(time: number, raining: boolean, seek: boolean): void {
+    if (seek) {
+      this.weatherSince = time;
+      this.raining = this.sheltered = raining;
+      this.shelterTrip = undefined;
+      return;
+    }
+    if (raining !== this.raining) {
+      this.raining = raining;
+      this.weatherSince = time;
+    }
+    const trip = this.shelterTrip, duration = this.shelterWalk.duration;
+    if (trip && time >= trip.start + duration) {
+      this.sheltered = trip.toShelter;
+      this.shelterTrip = undefined;
+    }
+    if (trip && time < trip.start && raining === this.sheltered) this.shelterTrip = undefined;
+    if (time - this.weatherSince < (raining ? TAKE_COVER_AFTER : COME_OUT_AFTER)) return;
+    if (raining !== this.sheltered && !this.shelterTrip) {
+      // Join at the corner nearest the entrance, where both boy and ball have stopped.
+      const after = time + (raining ? 0 : duration), corner = this.shelterPitch.start;
+      const pitchJoin = Math.ceil((after - corner) / this.pitchPeriod) * this.pitchPeriod + corner;
+      this.shelterTrip = { start: raining ? pitchJoin : pitchJoin - duration, pitchJoin, toShelter: raining };
+    }
+  }
+
+  private pitchRotation(lap: number): THREE.Quaternion {
+    return new THREE.Quaternion().setFromAxisAngle(this.roundAxis, this.roundAngle * lap);
+  }
+
+  private showBall(): THREE.Group {
+    if (!this.ball) {
+      this.ball = makeFootball();
+      this.ball.name = 'town:football';
+      this.world.group.add(this.ball);
+    }
+    this.ball.visible = true;
+    return this.ball;
+  }
+
+  private updateShelter(time: number, step: number, observer: GroundPoint, seek: boolean, wasVisible: boolean): void {
+    const group = this.footballer.group, trip = this.shelterTrip;
+    let p: GroundPoint = this.shelter, yaw = this.shelter.rot;
+    const rotation = new THREE.Quaternion();
+    let clip = 'Idle';
+    if (trip && time >= trip.start) {
+      const duration = this.shelterWalk.duration, local = time - trip.start;
+      const seconds = trip.toShelter ? local : duration - local;
+      const motion = this.shelterWalk.sample(seconds);
+      const pitchYaw = this.shelterPitch.previousYaw;
+      const startYaw = trip.toShelter ? pitchYaw : this.shelter.rot;
+      const endYaw = trip.toShelter ? this.shelter.rot : pitchYaw;
+      const endBlend = smoothstep(duration - 1.4, duration, local);
+      p = motion.p;
+      yaw = blendYaw(startYaw, motion.yaw + (trip.toShelter ? 0 : Math.PI), smoothstep(0, 0.9, local));
+      yaw = blendYaw(yaw, endYaw, endBlend);
+      const lap = Math.round((trip.pitchJoin - this.shelterPitch.start) / this.pitchPeriod);
+      const atPitch = this.shelterPitch.roll.clone().multiply(this.pitchRotation(lap));
+      const roll = motion.meters - (trip.toShelter ? 0 : this.shelterWalk.sample(duration).meters);
+      rotation.copy(ballRotation(this.shelter.rot + Math.PI, roll));
+      if (trip.toShelter) rotation.multiply(atPitch);
+      rotation.slerp(trip.toShelter ? new THREE.Quaternion() : atPitch, endBlend);
+      clip = 'Dribble';
+    }
+    group.visible = near(p, observer, wasVisible);
+    if (!group.visible) return;
+    this.put(group, p, yaw);
+    this.footballPose.reset();
+    this.footballer.play(clip);
+    this.footballer.update(step);
+    if (seek || !wasVisible || clip === 'Idle') alignAnimation(this.footballer, time, seek || !wasVisible);
+    if (!this.footballer.bone('Hips')) return;
+    const ball = this.showBall();
+    const sin = Math.sin(yaw), cos = Math.cos(yaw);
+    this.put(ball, { x: p.x + sin * BALL_GAP + cos * BALL_SIDE, z: p.z + cos * BALL_GAP - sin * BALL_SIDE }, 0, BALL_R);
+    ball.quaternion.copy(rotation);
+  }
+
+  private updateFootball(time: number, step: number, phase: Phase, observer: GroundPoint, seek: boolean,
+    clockSeek: boolean, raining: boolean): void {
     const group = this.footballer.group;
     const wasVisible = group.visible;
-    const last = this.pitch[this.pitch.length - 1];
-    const period = last.start + last.duration;
+    const active = phase === 'day' || phase === 'evening';
+    group.visible = false;
+    if (this.ball) this.ball.visible = false;
+    if (!active) return;
+    this.trackWeather(time, raining, clockSeek || (this.lastPhase !== 'day' && this.lastPhase !== 'evening'));
+    if (this.sheltered || (this.shelterTrip && time >= this.shelterTrip.start)) {
+      this.updateShelter(time, step, observer, seek, wasVisible);
+      return;
+    }
+
+    const period = this.pitchPeriod;
     const cycle = THREE.MathUtils.euclideanModulo(time, period);
     const leg = this.pitch.findLast(part => part.start <= cycle) ?? this.pitch[0];
-    group.visible = (phase === 'day' || phase === 'evening') && near(leg.from, observer, group.visible);
-    if (this.ball) this.ball.visible = false;
-    if (!group.visible) return;
 
     const local = cycle - leg.start, strike = local - TURN - DRIBBLE;
     let yaw = leg.yaw, travel = 0, roll = 0, hop = 0, clip = 'Idle';
@@ -446,12 +635,10 @@ export class TownResidents {
       }
     }
 
-    const rooted = this.footballer.group;
-    const fwdX = Math.sin(yaw), fwdZ = Math.cos(yaw);
-    const actor = between(leg.from, leg.to, travel / leg.distance);
-    actor.x -= fwdX * BALL_GAP + fwdZ * 0.12;
-    actor.z -= fwdZ * BALL_GAP - fwdX * 0.12;
-    this.put(rooted, actor, yaw);
+    const actor = behindBall(between(leg.from, leg.to, travel / leg.distance), yaw);
+    group.visible = near(actor, observer, wasVisible);
+    if (!group.visible) return;
+    this.put(group, actor, yaw);
 
     this.footballPose.reset();
     this.footballer.play(clip);
@@ -463,18 +650,10 @@ export class TownResidents {
     else this.footballer.update(step * (clip === 'Dribble' && local < TURN ? 0.58 : 1));
     if (!this.footballer.bone('Hips')) return;
 
-    if (!this.ball) {
-      this.ball = makeFootball();
-      this.ball.name = 'town:football';
-      this.world.group.add(this.ball);
-    }
-    this.ball.visible = true;
-    this.put(this.ball, between(leg.from, leg.to, roll / leg.distance), 0, BALL_R + hop);
-    const axis = new THREE.Vector3(this.roundRoll.x, this.roundRoll.y, this.roundRoll.z).normalize();
-    const angle = 2 * Math.acos(clamp(this.roundRoll.w, -1, 1)) * Math.floor(time / period);
-    this.ball.quaternion.copy(ballRotation(leg.yaw, roll).multiply(leg.roll))
-      .multiply(new THREE.Quaternion().setFromAxisAngle(axis, angle));
-    if (contact && contact.strength > 0) this.footContact(contact.side, contact.strength, this.ball.position, fwdX, fwdZ);
+    const ball = this.showBall();
+    this.put(ball, between(leg.from, leg.to, roll / leg.distance), 0, BALL_R + hop);
+    ball.quaternion.copy(ballRotation(leg.yaw, roll).multiply(leg.roll)).multiply(this.pitchRotation(Math.floor(time / period)));
+    if (contact && contact.strength > 0) this.footContact(contact.side, contact.strength, ball.position, Math.sin(yaw), Math.cos(yaw));
   }
 
   private footContact(side: Side, strength: number, ball: THREE.Vector3, fx: number, fz: number): void {

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { clamp, mulberry32, smoothstep } from '../core/math';
 import { Animal } from './Animals';
-import { BarrowGrip, barrowHandles } from './BarrowGrip';
+import { BarrowGrip } from './BarrowGrip';
+import { feedStorage, feedTrough, hayPile } from './FarmFeed';
 import { makeMilkingLantern } from './MilkingLantern';
 import type { Road } from './Ground';
 import { HORSE_DAY, HORSE_EVENING } from './HorseErrands';
@@ -62,7 +63,6 @@ const rest = (at: Point, yaw: number, seconds: number, clip: Clip = 'Idle', talk
 
 class Routine {
   readonly length: number;
-  readonly travel: number;
   readonly at = { x: 0, z: 0 };
   private readonly ahead = { x: 0, z: 0 };
   private readonly behind = { x: 0, z: 0 };
@@ -73,7 +73,6 @@ class Routine {
 
   constructor(private readonly legs: Leg[]) {
     this.length = legs.reduce((t, leg) => t + this.duration(leg), 0);
-    this.travel = legs.reduce((d, leg) => d + ('track' in leg ? leg.track.length : 0), 0);
   }
 
   private duration(leg: Leg): number { return 'track' in leg ? leg.track.length / leg.speed : leg.seconds; }
@@ -189,6 +188,7 @@ interface NyuraFrame {
   departure: 'lesson' | 'morning' | 'sandbox' | null;
   horn: boolean;
   badWeather: boolean;
+  day?: number;
 }
 interface Nyura {
   actor: Actor;
@@ -214,14 +214,22 @@ interface BarrowTeam {
 }
 
 interface Farm extends BarrowTeam {
+  neighbour: Actor;
   cow?: Animal;
   cowAt: Point;
   cowYaw: number;
   rest: Point;
+  park: Point;
   parkYaw: number;
-  day: Routine;
+  trip: Routine;
+  unloadAt: number;
+  yard: Routine;
   settle: Routine;
   milkingTools: THREE.Group;
+  storage: THREE.Group;
+  trough: THREE.Group;
+  load: THREE.Group;
+  deposited: THREE.Group;
 }
 
 interface StreetBarrow extends BarrowTeam {
@@ -230,16 +238,26 @@ interface StreetBarrow extends BarrowTeam {
   departure: number;
 }
 
-type CartPose = { mode: 'push'; axle?: Point } | { mode: 'parked'; at: Point; yaw: number };
+interface CartPose { axle: Point; yaw: number; pitch: number; grip: boolean }
 
 const STREET_PERIOD = 360;
-const STREET_AXLE_LEAD = 1.135;
-const STREET_CART_PITCH = 0.33;
-const STREET_MARGIN = 0.44;
+const BARROW_AXLE_LEAD = 1.135;
+const BARROW_PITCH = 0.33;
+const BARROW_MARGIN = 0.44;
+const UNLOAD_SECONDS = 6;
+const UNLOAD_STEP_BACK = 0.13;
+const PARK_SECONDS = 0.65;
+// 29 May, the maternity case in Cases.ts.
+const MATERNITY_DAY = 8;
+
+function feedingTime(day: number): number {
+  if (day === 0) return HORSE_DAY;
+  return day % 3 === 1 ? HORSE_DAY + 42 + day % 4 * 12 : Infinity;
+}
 
 // Capsule enclosing the pusher and the pitched author's cart, measured from the wheel axle.
-function streetFootprint(axle: Point, yaw: number): [Point, Point] {
-  return [offset(axle, yaw, 0, -1.36), offset(axle, yaw, 0, 0.55)];
+function barrowFootprint(axle: Point, yaw: number, stepBack = 0): [Point, Point] {
+  return [offset(axle, yaw, 0, -1.36 - stepBack), offset(axle, yaw, 0, 0.55)];
 }
 
 function distanceToSegment(p: Point, a: Point, b: Point): number {
@@ -250,7 +268,6 @@ function distanceToSegment(p: Point, a: Point, b: Point): number {
 
 const hands = ['Left', 'Right'] as const;
 const UP = new THREE.Vector3(0, 1, 0);
-const handWorld = new THREE.Vector3();
 const wShoulder = new THREE.Vector3(), wElbow = new THREE.Vector3(), wWrist = new THREE.Vector3();
 const elbow = new THREE.Vector3(), wrist = new THREE.Vector3();
 const axis = new THREE.Vector3(), pole = new THREE.Vector3(), boneOrigin = new THREE.Vector3();
@@ -324,16 +341,16 @@ interface CartRig {
   previousAxle: THREE.Vector3;
   previousMetres: number;
   travelled: number;
-  pitch: number;
 }
 const cartRotation = new THREE.Quaternion(), roll = new THREE.Quaternion();
 const cartAxis = new THREE.Vector3(1, 0, 0);
 const wheelWorld = new THREE.Vector3(), axleOffset = new THREE.Vector3();
-const gripMiddle = new THREE.Vector3(), leftWrist = new THREE.Vector3(), rightWrist = new THREE.Vector3();
 const udderPoint = new THREE.Vector3();
+const loadPosition = new THREE.Vector3();
+const feedPosition = new THREE.Vector3();
 const NYURA_WAVE = 2.4;
 const nyuraAt = { x: 0, z: 0 }, nyuraAhead = { x: 0, z: 0 }, nyuraBehind = { x: 0, z: 0 };
-const nyuraEye = new THREE.Vector3(), nyuraSight = new THREE.Vector3(), nyuraPalm = new THREE.Vector3();
+const nyuraEye = new THREE.Vector3(), nyuraSight = new THREE.Vector3(), nyuraPalm = new THREE.Vector3(), nyuraWrist = new THREE.Vector3();
 const nyuraRay = new THREE.Raycaster();
 
 function milkingTools(): THREE.Group {
@@ -368,7 +385,7 @@ function cartRig(g: THREE.Group): CartRig | undefined {
   // The standing GLB is level, with the wheel already touching the ground.
   return {
     wheel, axle, radius: Math.max(0.07, axle.y), base: wheel.quaternion.clone(),
-    previousAxle: new THREE.Vector3(), previousMetres: NaN, travelled: 0, pitch: 0,
+    previousAxle: new THREE.Vector3(), previousMetres: NaN, travelled: 0,
   };
 }
 
@@ -384,6 +401,7 @@ export class RuralResidents {
   private readonly observer = { x: 0, z: 0, vx: 0, vz: 0, honk: false };
   private lastTime = NaN;
   private lastPhase?: Phase;
+  private lastDay?: number;
   private speaking = false;
   private elderRestYaw = 0;
 
@@ -557,51 +575,74 @@ export class RuralResidents {
     const house = this.world.villageHomes.find(h => h.id === 'rinat');
     if (!house) return;
     const edge = road.zoneAt(house.s).width / 2 + 4.6;
-    const at = (ds: number, depth: number) => roadside(road, house.s + ds, house.side * (edge + depth));
-    const clear = (a: Point, b: Point) => this.clear(a, b, 0.68);
+    const frame = road.frame(house.s);
+    const clear = (a: Point, b: Point) => this.clear(a, b, BARROW_MARGIN);
+    const walkClear = (a: Point, b: Point) => this.clear(a, b, 0.37);
     for (const sign of [-1, 1]) {
       for (const shift of [0, 0.65, -0.65, 1.3, -1.3]) {
         // The cot stays at the open gate. Use the clear side of the house behind it.
-        const p = (ds: number, depth: number) => at(sign * ds, depth + shift);
+        const p = (ds: number, depth: number) => ({
+          x: frame.x + frame.tx * sign * ds + frame.rx * house.side * (edge + depth + shift),
+          z: frame.z + frame.tz * sign * ds + frame.rz * house.side * (edge + depth + shift),
+        });
         // Turn the stall towards the street so the moving hands and pail show in profile.
         const stallAngle = -0.86;
-        const cowAt = p(3.05, 4.75), seat = p(3.54, 3.89);
+        const cowAt = p(3.85, 4.75), seat = p(4.34, 3.89);
         const cowYaw = facing(p(4, 4.75), p(2, 4.75)) + stallAngle;
         const milk = offset(cowAt, stallAngle, seat.x - cowAt.x, seat.z - cowAt.z);
-        const milkYaw = facing(seat, p(3.54, 4.75)) + stallAngle;
-        const restAt = p(3.9, 6.85);
-        const loop = [restAt, p(6.7, 6.85), p(6.7, 10), p(2.6, 10), p(2.6, 7.15), p(3.1, 6.85), restAt];
-        const walkToCow = [restAt, p(4.9, 5.5), p(4.9, 3.85), milk];
-        if (!loop.every((q, i) => !i || clear(loop[i - 1], q))) continue;
-        if (!walkToCow.every((q, i) => !i || this.clear(walkToCow[i - 1], q, 0.37))
-          || !this.clear(cowAt, cowAt, 1.05)) continue;
-        const laps = track(loop, clear, 1.05);
-        const body = { x: 0, z: 0 }, a = { x: 0, z: 0 }, b = { x: 0, z: 0 };
-        let cartPasses = true;
-        for (let d = 0; d <= laps.length && cartPasses; d += 0.25) {
-          laps.at(d, body);
-          laps.at(d - 0.24, a);
-          laps.at(d + 0.24, b);
-          const axle = offset(body, facing(a, b), 0, 1.45);
-          cartPasses = this.clear(body, axle, 0.38) && distance(axle, cowAt) > 1.05;
+        const milkYaw = facing(seat, p(4.34, 4.75)) + stallAngle;
+        const park = p(3.9, 8.9), unloading = p(2.05, 3.85);
+        const loading = p(3.9, 10.45), feeding = p(2.95, 3.55);
+        const parkYaw = facing(park, p(2.05, 8.9));
+        const restAt = offset(park, parkYaw, 0, -BARROW_AXLE_LEAD);
+        const outbound = track([park, p(2.05, 8.9), unloading], clear, 1.25);
+        const inbound = track([unloading, p(2.05, 2.2), p(6.55, 2.2), p(6.55, 8.9), park], clear, 1.35);
+        const unloadAt = outbound.length / 0.72;
+        const trip = new Routine([
+          move(outbound, 0.72, 'Push'), rest(unloading, facing(p(2.05, 4.85), unloading), UNLOAD_SECONDS),
+          move(inbound, 0.75, 'Push'),
+        ]);
+        let fits = this.clear(cowAt, cowAt, 1.05) && this.clear(loading, loading, 0.63) && this.clear(feeding, feeding, 0.47);
+        const samples = Math.ceil(trip.length / 0.1);
+        for (let i = 0; i <= samples && fits; i++) {
+          trip.sample(trip.length * i / samples, false);
+          const [rear, front] = barrowFootprint(trip.at, trip.yaw, trip.clip === 'Idle' ? UNLOAD_STEP_BACK : 0);
+          fits = clear(rear, front) && distanceToSegment(cowAt, rear, front) >= 1.39
+            && distanceToSegment(feeding, rear, front) >= 0.74
+            && distanceToSegment(loading, rear, front) >= 0.79;
         }
-        if (!cartPasses) continue;
-        const parkYaw = facing(restAt, loop[1]);
-        const day = new Routine([
-          move(laps, 0.72, 'Push'), rest(restAt, parkYaw, 10),
+        const walkToCow = [restAt, p(5.9, 6.95), p(5.7, 5), p(5.55, 4.25), milk];
+        if (!fits || !walkToCow.every((q, i) => !i || walkClear(walkToCow[i - 1], q))) continue;
+        const checkAt = walkToCow[2];
+        const checkYard = track(walkToCow.slice(0, 3), walkClear, 0.55);
+        const yard = new Routine([
+          move(checkYard, 0.86), rest(checkAt, facing(checkAt, cowAt), 32),
+          move(checkYard.reverse(), 0.86), rest(restAt, parkYaw, 1),
         ]);
         const settle = new Routine([
-          move(track(walkToCow, (a, b) => this.clear(a, b, 0.37), 0.45), 0.88),
+          move(track(walkToCow, walkClear, 0.45), 0.88),
           rest(milk, milkYaw, 1, 'Milk'),
         ]);
         const tools = milkingTools();
-        tools.position.set(milk.x, g.height(milk.x, milk.z), milk.z);
-        tools.rotation.y = milkYaw;
-        this.group.add(tools);
+        const storage = feedStorage(), trough = feedTrough();
+        for (const [prop, at, yaw] of [[tools, milk, milkYaw], [storage, loading, parkYaw], [trough, feeding, cowYaw]] as const) {
+          prop.position.set(at.x, g.height(at.x, at.z), at.z);
+          prop.rotation.y = yaw;
+          this.group.add(prop);
+        }
+        const load = hayPile('urmanly-farm-barrow-hay');
+        load.visible = false;
+        this.group.add(load);
+        const deposited = hayPile('urmanly-farm-deposited-hay');
+        deposited.position.y = 0.18;
+        deposited.visible = false;
+        trough.add(deposited);
         return {
           woman: new Actor(this.group, 'woman', 'urmanly-farm-woman'),
+          neighbour: new Actor(this.group, 'woman', 'urmanly-farm-neighbour', 0, 1),
           cart: new Actor(this.group, 'barrow', 'urmanly-farm-wheelbarrow'),
-          cowAt, cowYaw, rest: restAt, parkYaw, day, settle, milkingTools: tools,
+          cowAt, cowYaw, rest: restAt, park, parkYaw, trip, unloadAt, yard, settle,
+          milkingTools: tools, storage, trough, load, deposited,
         };
       }
     }
@@ -615,12 +656,12 @@ export class RuralResidents {
     const { s, side } = house;
     const at = (station: number, verge: number) => roadside(road, station, side * (road.zoneAt(station).width / 2 + verge));
     const fits = (axle: Point, yaw: number) => {
-      const [rear, front] = streetFootprint(axle, yaw);
+      const [rear, front] = barrowFootprint(axle, yaw);
       return [rear, axle, front].every(p => {
         const hit = ground.nearestRoad(p.x, p.z, 16, road);
-        return hit && side * hit.lat >= road.zoneAt(hit.s).width / 2 + STREET_MARGIN + 0.06;
-      }) && this.clear(rear, front, STREET_MARGIN, true)
-        && people.every(p => distanceToSegment(p.group.position, rear, front) >= STREET_MARGIN + 0.32);
+        return hit && side * hit.lat >= road.zoneAt(hit.s).width / 2 + BARROW_MARGIN + 0.06;
+      }) && this.clear(rear, front, BARROW_MARGIN, true)
+        && people.every(p => distanceToSegment(p.group.position, rear, front) >= BARROW_MARGIN + 0.32);
     };
     const safe = (route: Routine) => {
       const samples = Math.ceil(route.length / 0.12);
@@ -631,19 +672,28 @@ export class RuralResidents {
       return true;
     };
 
-    // Measure from the real street gate. The narrow straight slot runs between the sidecar and an open leaf.
+    // The sidecar blocks the straight approach. Go around its street-facing end, then through the open gate.
     const gateLane = 1.55, outwardLane = 1.4, returnLane = 2.9;
     const control = (station: number, verge: number) => {
       const { x, z } = at(station, verge);
       return new THREE.Vector2(x, z);
     };
-    for (const slot of [1.77, -1.77, 1.73, -1.73, 1.81, -1.81]) {
-      const gateS = s + slot, vergeS = gateS + 1.5;
+    for (const crossDepth of [2.97, 3.03, 2.91]) {
+      const depth = (along: number, inward: number) => at(s + along, 4.6 + inward);
+      const bypass = Array.from({ length: 25 }, (_, i) => {
+        const t = i * Math.PI / 48;
+        return depth(3.70 + 1.2 * Math.cos(t), crossDepth + 1.2 * (1 - Math.sin(t)));
+      });
+      const aroundLeaf = Array.from({ length: 25 }, (_, i) => {
+        const t = i * Math.PI / 48;
+        return depth(2.56 - 1.68 * Math.sin(t), crossDepth - 1.68 * (1 - Math.cos(t)));
+      });
+      const gateS = s + 0.88, vergeS = gateS + 1.5;
       const mouth = new THREE.CubicBezierCurve(
         control(gateS, 2.9), control(gateS, 2.06), control(gateS + 0.6, gateLane), control(vergeS, gateLane),
       );
-      const yard = at(gateS, 4.6 + 5.7);
-      const approach = [yard, ...mouth.getPoints(32).map(({ x, y: z }) => ({ x, z }))];
+      const yard = depth(4.90, 5.8);
+      const approach = [yard, ...bypass, ...aroundLeaf, ...mouth.getPoints(32).map(({ x, y: z }) => ({ x, z }))];
       const gateTrack = new Track(approach);
       if (!safe(new Routine([move(gateTrack, 0.8), move(gateTrack.reverse(), 0.8)]))) continue;
 
@@ -742,27 +792,31 @@ export class RuralResidents {
   }
 
   update(dt: number, time: number, phase: Phase, px: number, pz: number, nyuraFrame?: NyuraFrame): void {
-    const seek = !Number.isFinite(this.lastTime) || Math.abs(time - this.lastTime) > Math.max(0.5, dt * 2);
+    const day = nyuraFrame?.day ?? 0;
+    const badWeather = nyuraFrame?.badWeather ?? false;
+    const dayChanged = day !== this.lastDay;
+    const seek = dayChanged || Math.abs(time - this.lastTime) > Math.max(0.5, dt * 2);
     const phaseStart = phase !== this.lastPhase;
-    const newMorning = time < this.lastTime || (phaseStart && phase === 'morning');
+    const newMorning = time < this.lastTime || ((phaseStart || dayChanged) && phase === 'morning');
     const streetSeek = seek || phaseStart || time < this.lastTime;
     this.lastTime = time;
     this.lastPhase = phase;
+    this.lastDay = day;
     this.observer.x = px;
     this.observer.z = pz;
     if (nyuraFrame) this.updateNyura(dt, time, phase, newMorning, nyuraFrame);
     this.updateStreetBarrow(dt, time, phase, streetSeek);
     this.updateCarrier(dt, time, phase, seek);
-    this.updateFarm(dt, time, phase, seek, phaseStart);
+    this.updateFarm(dt, time, phase, day, seek || phaseStart);
     const boy = this.boy;
     if (boy) {
-      if (phase === 'night') boy.actor.hide();
+      if (phase === 'night' || badWeather) boy.actor.hide();
       else {
-        boy.route.sample(time + boy.delay);
+        boy.route.sample(time + boy.delay + day * 7);
         this.drawRoutine(boy.actor, boy.route, dt, seek);
       }
     }
-    this.updateGatherings(dt, time, phase, seek);
+    this.updateGatherings(dt, time, phase, day, badWeather, seek);
   }
 
   private drawRoutine(actor: Actor, routine: Routine, dt: number, seek: boolean): boolean {
@@ -830,7 +884,7 @@ export class RuralResidents {
       const elapsed = NYURA_WAVE - n.wave;
       const weight = smoothstep(0, 0.32, elapsed) * smoothstep(0, 0.4, n.wave);
       const palm = actor.group.localToWorld(nyuraPalm.set(-0.31 + 0.075 * Math.sin(elapsed * 13), 1.33, 0.14));
-      reach(actor, 'Right', hand.getWorldPosition(target).lerp(palm, weight));
+      reach(actor, 'Right', hand.getWorldPosition(nyuraWrist).lerp(palm, weight));
     }
   }
 
@@ -886,7 +940,7 @@ export class RuralResidents {
         const t = route.length * i / steps;
         route.sample(t, false);
         carrier.sample(start + delay + t);
-        const [rear, front] = streetFootprint(route.at, route.yaw);
+        const [rear, front] = barrowFootprint(route.at, route.yaw);
         clear = distanceToSegment(carrier.at, rear, front) >= 0.94;
       }
       if (clear) return start + delay;
@@ -907,13 +961,13 @@ export class RuralResidents {
     const route = team.route;
     if (phase === 'day' && cycle >= 0 && elapsed >= 0 && elapsed <= route.length) {
       route.sample(elapsed, false);
-      const p = offset(route.at, route.yaw, 0, -STREET_AXLE_LEAD);
+      const p = offset(route.at, route.yaw, 0, -BARROW_AXLE_LEAD);
       const ground = this.world.ground;
       const range = distance(p, this.observer);
       team.woman.draw(p, ground.height(p.x, p.z), route.yaw, route.clip, dt, range, true);
       team.cart.draw(route.at, ground.height(route.at.x, route.at.z), route.yaw, 'Idle', 0, range, true);
       if (range <= VIEW && team.woman.group.children.length && team.cart.group.children.length) {
-        this.updateCart(team, route.metres, seek, dt, { mode: 'push', axle: route.at });
+        this.updateCart(team, route.metres, seek, { axle: route.at, yaw: route.yaw, pitch: BARROW_PITCH, grip: true });
         return;
       }
     }
@@ -922,22 +976,34 @@ export class RuralResidents {
     if (team.cartRig) team.cartRig.previousMetres = NaN;
   }
 
-  private updateFarm(dt: number, time: number, phase: Phase, seek: boolean, phaseStart: boolean): void {
+  private updateFarm(dt: number, time: number, phase: Phase, day: number, seek: boolean): void {
     const f = this.farm;
     if (!f) return;
     f.handGrip?.release();
     const range = distance(f.rest, this.observer);
+    f.storage.visible = f.trough.visible = range <= VIEW;
+    const departure = feedingTime(day);
+    const elapsed = time - departure;
+    const unloading = elapsed - f.unloadAt;
+    const poured = smoothstep(0.9, 3.5, unloading);
+    f.deposited.visible = poured > 0;
+    f.deposited.scale.setScalar(0.3 + 0.7 * poured);
     if (phase === 'night' || range > WARM_VIEW + 12) {
       f.woman.hide();
+      f.neighbour.hide();
       f.cart.hide();
       f.milkingTools.visible = false;
+      f.load.visible = false;
+      if (f.cartRig) f.cartRig.previousMetres = NaN;
       if (f.cow) {
         f.cow.stabled = true;
-        if (f.cow.group.visible) f.cow.update(0, this.observer);
+        f.cow.update(0, this.observer);
       }
       return;
     }
     const ground = this.world.ground;
+    const working = phase === 'day' && elapsed >= 0 && elapsed < f.trip.length;
+    const tipped = working ? smoothstep(0, 1.4, unloading) * (1 - smoothstep(3.5, UNLOAD_SECONDS, unloading)) : 0;
     if (!f.cow) {
       f.cow = new Animal('cow', f.cowAt.x, f.cowAt.z, f.cowYaw, ground, 0, { cowModel: 'cow1' });
       f.cow.group.name = 'urmanly-farm-cow';
@@ -946,39 +1012,48 @@ export class RuralResidents {
       this.world.colliders.dynamic.push(f.cow.col);
     }
     f.cow.stabled = false;
+    f.cow.walkWithHerd(dt, f.cowAt.x, f.cowAt.z, phase === 'day' && poured > 0.8 && unloading < 85);
     f.cow.update(dt, this.observer);
 
-    let clip: Clip = 'Idle', p = f.rest, yaw = f.parkYaw, wheelTravel = 0;
-    const endOfDay = HORSE_EVENING - HORSE_DAY;
-    const lastLap = Math.floor(endOfDay / f.day.length);
-    if (phase === 'day') {
-      const elapsed = Math.max(0, time - HORSE_DAY);
-      const extended = elapsed >= endOfDay;
-      const schedule = extended ? elapsed - endOfDay : elapsed;
-      const lap = Math.floor(schedule / f.day.length);
-      // On the regular route, finish the last lap before walking to the cow.
-      const lastRest = !extended && lap >= lastLap;
-      f.day.sample(lastRest ? f.day.length : schedule, !lastRest);
-      ({ at: p, yaw, clip } = f.day);
-      wheelTravel = f.day.travel * (lastRest ? lastLap - 1 : lap + (extended ? lastLap : 0)) + f.day.metres;
-    } else if (phase === 'evening') {
-      f.settle.sample(time - HORSE_EVENING, false);
-      ({ at: p, yaw, clip } = f.settle);
-      wheelTravel = f.day.travel * lastLap;
-      if (f.cow.down && clip === 'Milk') clip = 'Idle';
+    const evening = phase === 'evening';
+    const maternity = day === MATERNITY_DAY;
+    const actor = maternity ? f.neighbour : f.woman;
+    (maternity ? f.woman : f.neighbour).hide();
+    const dayChores = Number.isFinite(departure) ? HORSE_DAY + 220 : HORSE_DAY + 36;
+    const choreTime = phase === 'morning' ? 28 + day % 4 * 8 : dayChores + day % 4 * 36;
+    const routine = evening ? f.settle : f.yard;
+    // Sampling past the day's single trip reconstructs the state after a seek or a save reload.
+    f.trip.sample(elapsed, false);
+    routine.sample(evening ? time - HORSE_EVENING : time < choreTime ? routine.length : time - choreTime, false);
+    if (!maternity || evening) {
+      const p = working ? offset(f.trip.at, f.trip.yaw, 0, -BARROW_AXLE_LEAD - tipped * UNLOAD_STEP_BACK) : routine.at;
+      const yaw = working ? f.trip.yaw : routine.yaw;
+      const clip = working ? f.trip.clip : f.cow.down && routine.clip === 'Milk' ? 'Idle' : routine.clip;
+      const animated = actor.draw(p, ground.height(p.x, p.z), yaw, clip, dt, range, seek || working);
+      if (animated && clip === 'Milk') this.milk(actor, f.cow, time);
+    } else actor.hide();
+    f.milkingTools.visible = range < VIEW && evening;
+    const axle = working ? f.trip.at : f.park;
+    const yaw = working ? f.trip.yaw : f.parkYaw;
+    f.cart.draw(axle, ground.height(axle.x, axle.z), yaw, 'Idle', 0, range, true);
+    if (range <= VIEW) {
+      const lowering = phase === 'day' && elapsed >= f.trip.length
+        ? 1 - smoothstep(f.trip.length, f.trip.length + PARK_SECONDS, elapsed) : 0;
+      const pitch = working ? BARROW_PITCH + tipped * 0.16 : BARROW_PITCH * lowering;
+      this.updateCart(f, f.trip.metres, seek || !working, { axle, yaw, pitch, grip: working });
+    } else if (f.cartRig) f.cartRig.previousMetres = NaN;
+    f.load.visible = !!f.cartRig && f.cart.group.visible && working && poured < 1;
+    if (f.load.visible) {
+      f.cart.group.localToWorld(loadPosition.set(0, 0.64, 0.13));
+      f.trough.localToWorld(feedPosition.set(0, 0.25, 0));
+      f.load.position.copy(loadPosition).lerp(feedPosition, poured);
+      f.load.position.y += 0.13 * Math.sin(poured * Math.PI);
+      f.load.rotation.copy(f.cart.group.rotation);
+      f.load.scale.setScalar(1 - 0.6 * poured);
     }
-    const animated = f.woman.draw(p, ground.height(p.x, p.z), yaw, clip, dt, range, seek || phaseStart);
-    f.milkingTools.visible = range < VIEW && phase === 'evening';
-    const pushing = clip === 'Push';
-    const cartAt = pushing ? p : f.rest;
-    f.cart.draw(cartAt, ground.height(cartAt.x, cartAt.z), pushing ? yaw : f.parkYaw, 'Idle', 0, range, true);
-    if (range <= VIEW) this.updateCart(f, wheelTravel, seek, dt,
-      pushing ? { mode: 'push' } : { mode: 'parked', at: f.rest, yaw: f.parkYaw });
-    else if (f.cartRig) f.cartRig.previousMetres = NaN;
-    if (animated && clip === 'Milk') this.milk(f, time);
   }
 
-  private updateCart(f: BarrowTeam, metres: number, seek: boolean, dt: number, pose: CartPose): void {
+  private updateCart(f: BarrowTeam, metres: number, seek: boolean, { axle, yaw, pitch, grip }: CartPose): void {
     const g = f.cart.group;
     // Recover calibrated contact coordinates before applying the cart's first pose.
     if (!f.cartRig) {
@@ -987,72 +1062,44 @@ export class RuralResidents {
     }
     const rig = f.cartRig;
     if (!rig) return;
-    const left = f.woman.model.bone('LeftHand'), right = f.woman.model.bone('RightHand');
-    const person = f.woman.group;
-    const pushing = pose.mode === 'push';
-    // The street route follows the axle tangent so the wheel can steer through a tight turn.
-    const pinnedAxle = pushing ? pose.axle : undefined;
-    const yaw = pushing ? person.rotation.y : pose.yaw;
     const ground = this.world.ground;
-    const from = pushing ? person.position : pose.at;
-    const sn = Math.sin(yaw), co = Math.cos(yaw);
-    let forward = 0;
     const reset = seek || !Number.isFinite(rig.previousMetres) || Math.abs(rig.previousMetres - metres) > 0.3;
-    let pitch = pinnedAxle ? STREET_CART_PITCH : 0;
-    if (!pinnedAxle) {
-      gripMiddle.copy(barrowHandles[0].center).lerp(barrowHandles[1].center, 0.5).sub(rig.axle);
-      forward = clamp(0.05 - gripMiddle.z, 0.65, 1.45);
-      if (pushing && left && right) {
-        left.getWorldPosition(leftWrist);
-        right.getWorldPosition(rightWrist);
-        handWorld.copy(leftWrist).lerp(rightWrist, 0.5);
-        const handZ = clamp((handWorld.x - from.x) * sn + (handWorld.z - from.z) * co, -0.16, 0.24);
-        const axleY = ground.height(from.x + sn * forward, from.z + co * forward) + rig.radius;
-        const lift = (handWorld.y - axleY) / Math.hypot(gripMiddle.y, gripMiddle.z);
-        pitch = clamp(Math.asin(clamp(lift, -1, 1)) - Math.atan2(gripMiddle.y, -gripMiddle.z), -0.37, 0.37);
-        forward = clamp(handZ - gripMiddle.y * Math.sin(pitch) - gripMiddle.z * Math.cos(pitch), 0.65, 1.45);
-      }
-    }
-    if (!pushing && !reset) wheelWorld.copy(rig.previousAxle);
-    else {
-      const x = pinnedAxle?.x ?? from.x + sn * forward;
-      const z = pinnedAxle?.z ?? from.z + co * forward;
-      wheelWorld.set(x, ground.height(x, z) + rig.radius, z);
-    }
-    rig.pitch = pushing || reset ? pitch : THREE.MathUtils.lerp(rig.pitch, 0, Math.min(1, dt * 7));
-    g.rotation.set(rig.pitch, yaw, 0, 'YXZ');
+    wheelWorld.set(axle.x, ground.height(axle.x, axle.z) + rig.radius, axle.z);
+    g.rotation.set(pitch, yaw, 0, 'YXZ');
     cartRotation.copy(g.quaternion);
     axleOffset.copy(rig.axle).applyQuaternion(cartRotation);
     g.position.copy(wheelWorld).sub(axleOffset);
     if (reset) rig.travelled = metres;
-    else if (pushing) rig.travelled += rig.previousAxle.distanceTo(wheelWorld);
+    else rig.travelled += rig.previousAxle.distanceTo(wheelWorld);
     rig.previousAxle.copy(wheelWorld);
     rig.previousMetres = metres;
     rig.wheel.quaternion.copy(rig.base).multiply(roll.setFromAxisAngle(cartAxis, rig.travelled / rig.radius));
     g.updateWorldMatrix(true, true);
-    if (pushing) {
+    if (grip) {
       f.handGrip ??= BarrowGrip.from(f.woman.model);
       f.handGrip?.hold(g, placeLimb);
     }
   }
 
-  private milk(f: Farm, time: number): void {
-    const udder = f.cow?.group.getObjectByName('Udder');
+  private milk(actor: Actor, cow: Animal, time: number): void {
+    const udder = cow.group.getObjectByName('Udder');
     if (!udder) return;
     for (const [i, side] of hands.entries()) {
       // Adjacent teats on the accessible side of the udder, with a short alternating pull.
       udderPoint.set(-0.105, -0.105 - 0.032 * (0.5 + 0.5 * Math.sin(time * 5.5 + i * Math.PI)), i ? 0.084 : -0.073);
       udder.localToWorld(udderPoint);
-      reach(f.woman, side, udderPoint);
+      reach(actor, side, udderPoint);
     }
   }
 
-  private updateGatherings(dt: number, time: number, phase: Phase, seek: boolean): void {
-    const out = phase === 'morning' || phase === 'evening';
-    for (const { seat, actors, phase: shift } of this.benches) {
+  private updateGatherings(dt: number, time: number, phase: Phase, day: number, badWeather: boolean, seek: boolean): void {
+    const out = !badWeather && (phase === 'morning' || phase === 'evening');
+    const shiftForDay = day + (phase === 'evening' ? 1 : 0);
+    for (const [index, { seat, actors, phase: shift }] of this.benches.entries()) {
       const range = distance(seat, this.observer);
       for (const [i, person] of actors.entries()) {
-        if (!out || range > WARM_VIEW) { person.actor.hide(); continue; }
+        const away = day !== 0 && i === actors.length - 1 && (shiftForDay + index) % 3 === 0;
+        if (!out || away || range > WARM_VIEW) { person.actor.hide(); continue; }
         const attention = 0.10 * Math.sin((time + shift) * 0.35 + person.offset);
         const toward = i === 1 && actors.length === 3 ? 0.25 * Math.sin((time + shift) * 0.18) : 0;
         const animated = person.actor.draw(person.at, seat.y + person.lift, person.yaw + attention + toward, 'Sit', dt, range, seek);
