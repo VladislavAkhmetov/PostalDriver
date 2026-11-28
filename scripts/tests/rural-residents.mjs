@@ -74,8 +74,15 @@ globalThis.Request = class extends RequestBase {
   }
 };
 const fetchBase = globalThis.fetch;
+const residentLoads = new Map();
 globalThis.fetch = async (input, ...args) => input.url?.startsWith('file:')
-  ? new Response(readFileSync(new URL(input.url))) : fetchBase(input, ...args);
+  ? loadLocalFile(input.url) : fetchBase(input, ...args);
+
+function loadLocalFile(url) {
+  const resident = url.split('/models/residents/')[1];
+  if (resident) residentLoads.set(resident, (residentLoads.get(resident) ?? 0) + 1);
+  return new Response(readFileSync(new URL(url)));
+}
 
 const {
   World, Ground, Countryside, Effects, HORSE_DAY, HORSE_EVENING, createTextures,
@@ -87,8 +94,8 @@ const ground = new Ground();
 const world = new World(ground, createTextures());
 const rural = world.ruralResidents;
 const country = new Countryside(world, ground, new Effects(ground));
-const { carrier, boy, farm, benches } = rural;
-assert.ok(carrier && boy && farm, 'The built village has all three rural routines');
+const { carrier, boy, farm, streetBarrow, benches } = rural;
+assert.ok(carrier && boy && farm && streetBarrow, 'The built village has all four rural routines');
 
 const dt = 0.05;
 const update = (time, phase, at, delta = dt) => rural.update(delta, time, phase, at.x, at.z);
@@ -220,6 +227,107 @@ for (let frame = 0; frame * dt <= 14; frame++) {
 }
 assert.ok(wheelTravel > 5 && turned, 'The grip check includes travel and a turn');
 
+const street = streetBarrow;
+const mityai = world.villageHomes.find(({ id }) => id === 'mityai');
+const streetFrame = road.frame(mityai.s), streetHalf = road.zoneAt(mityai.s).width / 2;
+const firstStreetDeparture = HORSE_DAY + 8;
+const streetTarget = street.route.legs[1].at;
+const targetHit = ground.nearestRoad(streetTarget.x, streetTarget.z, 16, road);
+assert.ok(targetHit.s - mityai.s >= 33 && Math.sign(targetHit.lat) === mityai.side, 'The errand leads down the same verge');
+assert.equal(street.woman.group.name, 'urmanly-street-barrow-worker');
+assert.equal(street.cart.group.name, 'urmanly-street-wheelbarrow');
+update(firstStreetDeparture - dt, 'day', streetTarget);
+assert.ok(!street.woman.group.visible && !street.cart.group.visible, 'The street team waits at home before leaving');
+await waitForModel(() => street.cartRig && clip(street.woman) === 'Push', firstStreetDeparture, 'day', streetTarget, 'street team');
+assert.equal(street.departure, firstStreetDeparture);
+assert.equal(street.woman.model.tint, 3, 'The street resident has green clothing');
+assert.notEqual(street.cartRig.wheel, farm.cartRig.wheel);
+assert.notEqual(street.woman.model.bone('LeftHand'), wrists[0]);
+assert.equal(residentLoads.get('woman.glb'), 1);
+assert.equal(residentLoads.get('barrow.glb'), 1);
+
+const streetWheel = street.cartRig.wheel, streetRadius = street.cartRig.radius;
+const streetWrists = ['LeftHand', 'RightHand'].map(name => street.woman.model.bone(name));
+const streetGrips = ['GripRight', 'GripLeft'].map(name => street.cart.group.getObjectByName(name));
+const streetBody = street.woman.group.position;
+const streetDepth = p => mityai.side * ((p.x - streetFrame.x) * streetFrame.rx + (p.z - streetFrame.z) * streetFrame.rz) - streetHalf - 4.6;
+const streetYaw = () => street.cart.group.rotation.y;
+const testUaz = { x: 0, z: 0, rot: 0, r: 2.43, hw: 0.97, hd: 2.22, box: true };
+world.colliders.dynamic.push(testUaz);
+const gateCrossings = [[], []];
+let lastStreet, held, pausedFrames = 0, oncoming = false, totalTurn = 0, streetTravel = 0;
+const streetFrames = Math.ceil(street.route.length / dt);
+for (let frame = 0; frame <= streetFrames; frame++) {
+  const elapsed = Math.min(frame * dt, street.route.length - 1e-6);
+  const station = Math.max(mityai.s - 9, mityai.s + 77 - elapsed * 6);
+  const lane = road.frame(station);
+  testUaz.x = lane.x + mityai.side * lane.rx * 1.05;
+  testUaz.z = lane.z + mityai.side * lane.rz * 1.05;
+  testUaz.rot = Math.atan2(-lane.tx, -lane.tz);
+  update(street.departure + elapsed, 'day', testUaz);
+  assert.ok(street.woman.group.visible && street.cart.group.visible, `Street team stays together at t=${elapsed}`);
+  const axle = point(streetWheel), yaw = streetYaw();
+  const rear = streetBody.clone().addScaledVector(new Vector3(Math.sin(yaw), 0, Math.cos(yaw)), -0.225);
+  const front = axle.clone().addScaledVector(new Vector3(Math.sin(yaw), 0, Math.cos(yaw)), 0.55);
+  assert.ok(rural.clear(rear, front, 0.44, true), `The team clears obstacles and the oncoming UAZ at t=${elapsed}`);
+  for (const p of [rear, axle, front]) {
+    const hit = ground.nearestRoad(p.x, p.z, 16, road);
+    assert.ok(hit && mityai.side * hit.lat >= road.zoneAt(hit.s).width / 2 + 0.48, `The full team stays off the lane at t=${elapsed}`);
+  }
+  const carrierAt = new Vector3(carrier.route.at.x, 0, carrier.route.at.z);
+  const axis = new Vector3(front.x - rear.x, 0, front.z - rear.z);
+  const toCarrier = carrierAt.clone().sub(new Vector3(rear.x, 0, rear.z));
+  const fraction = Math.max(0, Math.min(1, toCarrier.dot(axis) / axis.lengthSq()));
+  assert.ok(toCarrier.addScaledVector(axis, -fraction).length() >= 0.76, 'The water carrier has room to pass');
+  assert.ok(Math.abs(axle.y - ground.height(axle.x, axle.z) - streetRadius) < 0.001, 'The street wheel touches the ground');
+  for (const [i, wrist] of streetWrists.entries()) {
+    assert.ok(point(wrist).distanceTo(point(streetGrips[i])) < 0.09, `Street wrist ${i + 1} holds the grip at t=${elapsed}`);
+  }
+  oncoming ||= Math.abs(ground.nearestRoad(axle.x, axle.z, 16, road).s - station) < 0.5;
+  if (clip(street.woman) === 'Idle') {
+    held ??= { axle, body: streetBody.clone(), spin: streetWheel.quaternion.clone() };
+    assert.ok(held.axle.distanceTo(axle) < 1e-6 && held.body.distanceTo(streetBody) < 1e-6, 'The team stands still at the goal');
+    assert.ok(distance(axle, streetTarget) < 0.001 && streetWheel.quaternion.angleTo(held.spin) < 1e-6);
+    pausedFrames++;
+  }
+  if (lastStreet) {
+    const travel = axle.distanceTo(lastStreet.axle), turn = Math.abs(Math.atan2(Math.sin(yaw - lastStreet.yaw), Math.cos(yaw - lastStreet.yaw)));
+    assert.ok(turn < 0.09, `Street heading changes smoothly at t=${elapsed}`);
+    assert.ok(Math.abs(streetWheel.quaternion.angleTo(lastStreet.spin) * streetRadius - travel) < 0.001);
+    for (const [i, p] of [streetBody, axle].entries()) {
+      const old = i === 0 ? lastStreet.body : lastStreet.axle;
+      if (Math.sign(streetDepth(old)) === Math.sign(streetDepth(p))) continue;
+      const along = (p.x - streetFrame.x) * streetFrame.tx + (p.z - streetFrame.z) * streetFrame.tz;
+      if (Math.abs(along) > 8) continue; // Away from this fence segment the street bends.
+      assert.ok(Math.abs(along) < 2, 'The team crosses the fence line inside Mityai’s open gate');
+      gateCrossings[i].push(Math.sign(streetDepth(p)));
+    }
+    totalTurn += turn;
+    streetTravel += travel;
+  }
+  lastStreet = { axle, yaw, body: streetBody.clone(), spin: streetWheel.quaternion.clone() };
+}
+world.colliders.dynamic.splice(world.colliders.dynamic.indexOf(testUaz), 1);
+assert.deepEqual(gateCrossings, [[-1, 1], [-1, 1]], 'The pusher and wheel travel through the gate in both directions');
+assert.ok(streetDepth(lastStreet.body) > 4 && streetDepth(lastStreet.axle) > 4, 'Both return well inside the yard');
+assert.ok(oncoming && streetTravel > 90 && totalTurn > Math.PI && pausedFrames * dt >= 19.9);
+for (const time of [street.departure + street.route.length + dt, HORSE_DAY + 240, HORSE_DAY + 359]) {
+  update(time, 'day', streetTarget);
+  assert.ok(!street.woman.group.visible && !street.cart.group.visible, 'The resident spends a long interval back in the yard');
+}
+update(HORSE_DAY + 390, 'day', streetTarget);
+assert.ok(street.woman.group.visible, 'The resident sometimes goes out again during the day');
+update(firstStreetDeparture + 34, 'day', streetTarget);
+const seekPoint = point(streetWheel), seekSpin = streetWheel.quaternion.clone();
+update(firstStreetDeparture + 34, 'day', streetTarget, 0);
+assert.ok(point(streetWheel).distanceTo(seekPoint) < 1e-6 && streetWheel.quaternion.angleTo(seekSpin) < 1e-6, 'A paused clock holds the street pose');
+update(firstStreetDeparture + 34, 'day', { x: 0, z: 0 });
+assert.ok(!street.woman.group.visible && !street.cart.group.visible);
+update(firstStreetDeparture + 34, 'day', streetTarget);
+assert.ok(street.woman.group.visible && point(streetWheel).distanceTo(seekPoint) < 1e-6, 'Range culling preserves the schedule');
+update(HORSE_EVENING + 30, 'evening', streetTarget);
+assert.ok(!street.woman.group.visible && !street.cart.group.visible, 'The street resident stays home in the evening');
+
 update(HORSE_EVENING - dt, 'day', farm.rest);
 const dayEnd = farm.woman.group.position.clone();
 update(HORSE_EVENING, 'evening', farm.rest);
@@ -252,4 +360,15 @@ assert.ok(handHeights.every(samples => Math.max(...samples) - Math.min(...sample
 update(2161, 'night', farm.cowAt);
 assert.ok(rural.group.children.every(child => !child.visible), 'Rural residents and the lantern are hidden at night');
 
-console.log('PASS: rural routes, conversation, bench reservations, boy and geese, cart and milking contact, lantern.');
+class VariantWorld extends World {
+  buildUrmanly(bucket, rng, colliders) {
+    rng(); rng(); // Exercise an alternate seeded layout without changing the production RNG stream.
+    super.buildUrmanly(bucket, rng, colliders);
+  }
+}
+const variant = new VariantWorld(new Ground(), createTextures());
+const variantMityai = variant.villageHomes.find(({ id }) => id === 'mityai');
+assert.notEqual(variantMityai.s, mityai.s);
+assert.ok(variant.ruralResidents.streetBarrow, 'The route adapts to a shifted village layout');
+
+console.log('PASS: rural routes, street cart trip and clearances, culling, clock, bench reservations, boy and geese, farm cart, milking and lantern.');

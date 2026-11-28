@@ -377,13 +377,23 @@ function houseWalk(b: Bucket, frame: THREE.Matrix4, x: number, z: number, approa
  * Broad Bashkir yard gates (капка) facing local +z: a wicket and two leaves in one painted face,
  * thick posts, and a little iron roof over them all.
  */
-export function folkGate(b: Bucket, p: Place, m: FolkMats, cols: Collider[], open = false): void {
+export function folkGate(b: Bucket, p: Place, m: FolkMats, cols: Collider[], open: boolean | 'rinat' = false): void {
   if (open) {
     // Static open leaves, folded into the yard. Visual and collision openings agree.
     for (const side of [-1, 1]) {
-      b.add(m.gate, planeGeo(2.3, 2.1), T(p, side * 2.3, 1.15, -1.15, 0, side * Math.PI / 2));
-      b.add('boards', boxGeo(.08, 2.1, 2.3, 1), T(p, side * 2.3, 1.15, -1.15), '#8a7a62');
-      cols.push(boxCollider(p, side * 2.3, -1.15, .2, 2.3));
+      const x = side * 2.3;
+      if (open === 'rinat') {
+        // The low slatted leaves clear the sightline to the milking stool from the road.
+        for (const y of [.15, .39]) b.add('boards', boxGeo(.06, .07, 2.3), T(p, x, y, -1.15), '#5d7852');
+        for (let i = 0; i < 10; i++) {
+          const end = i === 0 || i === 9;
+          b.add('boards', boxGeo(.06, .52, end ? .12 : .095), T(p, x + side * .035, .30, -.06 - i * (2.18 / 9)), '#718b61');
+        }
+      } else {
+        b.add(m.gate, planeGeo(2.3, 2.1), T(p, x, 1.15, -1.15, 0, side * Math.PI / 2));
+        b.add('boards', boxGeo(.08, 2.1, 2.3, 1), T(p, x, 1.15, -1.15), '#8a7a62');
+      }
+      cols.push(boxCollider(p, x, -1.15, .2, 2.3));
     }
   } else {
     b.add(m.gate, planeGeo(4.6, 2.1), T(p, 0, 1.15, 0.05));
