@@ -104,7 +104,7 @@ async function boot(): Promise<void> {
     });
   }
   const riverScenery = riverPass ? new RiverScenery(scene, ground) : null;
-  const rain = new Rain();
+  const rain = new Rain(riverPass ? ground : undefined);
   scene.add(rain.group);
   const fx = new Effects(ground);
   // the life round the road by the calendar: benches, the herd, the tractor, the combines, the ice, Sabantuy
@@ -115,7 +115,7 @@ async function boot(): Promise<void> {
   const rainTint = new THREE.Color();
   const WHITE = new THREE.Color(1, 1, 1);
   const vehicle = new Vehicle();
-  const cabin = new Cabin(T);
+  const cabin = new Cabin(T, riverPass);
   scene.add(cabin.group);
   // the right-hand seat: the grandfather rides there on the drive home and on the first morning
   const grandpaSeat = new Passenger(cabin.group, new THREE.Vector3(0.62, 0.4, -0.7));

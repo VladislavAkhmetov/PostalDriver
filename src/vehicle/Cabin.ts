@@ -10,6 +10,7 @@ import { Dashboard, DASH_CONTROLS } from './Dashboard';
 import { addCabinDocuments, DOCUMENT_CONTACT, makeDocumentAtlas } from './CabinDocuments';
 import { addCabinStructure, cabinOutline, cabinCushion, SIDE_MIRRORS, SIDE_WINDOW, makeCabinVinyl, sideWindowPane, WINDSCREEN, windscreenSlantHeight, windscreenZ } from './CabinStructure';
 import { WindowWinder } from './WindowWinder';
+import { RainGlass } from './RainGlass';
 
 /** Driver eye in vehicle space (y=0 is 0.75 m above ground, forward is -Z). */
 export const EYE = new THREE.Vector3(-0.42, 1.00, -1.08);
@@ -124,6 +125,8 @@ export class Cabin {
   private wiperPhase = 0;
   private wiperDir = -1;
   private panes: Pane[] = [];
+  /** Laboratory rain: optical beads instead of the painted ovals. Absent for the shipping cab. */
+  private rainGlass: RainGlass | null = null;
   private paneDirty = true;
   private fogLevel = 0;
   private fogTimer = 40;
@@ -163,7 +166,7 @@ export class Cabin {
   private cassetteMesh!: THREE.Mesh;
   onWiperEnd?: (dir: number) => void;
 
-  constructor(private T: Textures) {
+  constructor(private T: Textures, private readonly labRain = false) {
     const b = new Bucket();
     this.buildShell(b);
     const cabinVinyl=makeCabinVinyl();
@@ -752,6 +755,7 @@ export class Cabin {
         const edge = Math.max(0, 1 - edgeD / 27);
         let alpha = (0.08 + noise2(x * 0.08, y * 0.08, 3) * 0.12 + edge * 0.26) * (swept ? 0.25 : 1);
         if (r() < 0.001) alpha = 0.5;
+        if (this.labRain) alpha *= 0.35;
         const i = (y * PW + x) * 4;
         base.data[i] = 120; base.data[i + 1] = 108; base.data[i + 2] = 86; base.data[i + 3] = Math.round(clamp(alpha, 0, 1) * 255);
         const k = y * PW + x;
@@ -777,6 +781,7 @@ export class Cabin {
       frame.add(w);
       this.wipers.push(w);
     }
+    if (this.labRain) this.rainGlass = new RainGlass(this.group, frame, this.panes.map((p) => p.mesh), PW, PH);
     // painted frame with a rounded opening, and the black rubber seal following it
     const R0 = 0.115, ih = glassHeight;
     const hole = roundedRect(-GW, 0, GW, ih, R0);
@@ -1106,7 +1111,7 @@ export class Cabin {
         for (let a = lo; a <= hi; a += 0.8 / rad) {
           const x = Math.round(p.pivot[0] + Math.cos(a) * rad), y = Math.round(p.pivot[1] - Math.sin(a) * rad);
           if (x < 0 || y < 0 || x >= PW || y >= PH) continue;
-          p.film[y * PW + x] = Math.max(p.film[y * PW + x], 0.6);
+          p.film[y * PW + x] = Math.max(p.film[y * PW + x], this.labRain ? 0.08 : 0.6);
         }
       }
     }
@@ -1139,6 +1144,11 @@ export class Cabin {
     const k = Math.random();
     // fast driving atomises the rain into a fine spray; a downpour adds big beads
     const fine = clamp(speed / 22, 0, 0.6);
+    if (this.labRain) {
+      const r = k < 0.63 + fine * 0.18 ? 0.52 + Math.random() * 0.55 : k < 0.92 ? 1.05 + Math.random() * 0.68 : 1.82 + Math.random() * 0.72;
+      p.drops.push({ x: Math.random() * PW, y: Math.random() * PH, r, vx: 0, vy: 0, life: 0.82 + Math.random() * 0.18 });
+      return;
+    }
     const r = k < 0.62 + fine * 0.3 ? 0.7 + Math.random() * 0.6 : k < 0.94 ? 1.4 + Math.random() * 0.9 : 2.3 + Math.random() * (0.8 + rain * 0.6);
     p.drops.push({ x: Math.random() * PW, y: Math.random() * PH, r, vx: 0, vy: 0, life: 1 });
   }
@@ -1154,7 +1164,7 @@ export class Cabin {
       for (const d of p.drops) {
         // a bead holds by surface tension until it is heavy enough, then runs
         const mass = d.r * d.r;
-        const slide = d.r > 2.1 ? (mass - 4.4) * 3.2 : 0;
+        const slide = d.r > 2.1 ? (mass - 4.4) * 3.2 : this.labRain && d.r > 1.72 ? (mass - 2.5) * 4.5 : 0;
         // airflow shoves beads up and across the glass; the small ones go first
         const push = wind / (0.6 + mass * 0.5);
         const target = slide - push;
@@ -1166,22 +1176,32 @@ export class Cabin {
           // a running drop gathers whatever it touches and leaves a clear wet track
           const ix = Math.round(d.x), iy = Math.round(d.y);
           if (ix >= 0 && ix < PW && iy >= 0 && iy < PH) {
-            const w = Math.max(0, Math.round(d.r * 0.5));
+            const w = this.labRain ? 0 : Math.max(0, Math.round(d.r * 0.5));
             for (let xx = ix - w; xx <= ix + w; xx++) {
               if (xx < 0 || xx >= PW) continue;
               const k = iy * PW + xx;
-              p.film[k] = Math.max(p.film[k], 0.32);
-              this.filmTime = 1.2;
+              p.film[k] = Math.max(p.film[k], this.labRain ? 0.1 : 0.32);
+              this.filmTime = this.labRain ? Math.max(this.filmTime, 0.4) : 1.2;
               p.fog[k] *= 0.15;
             }
           }
           for (const o of p.drops) {
             if (o === d || o.life <= 0 || o.r > d.r) continue;
             const dx = o.x - d.x, dy = o.y - d.y, rr = d.r + o.r * 0.8;
-            if (dx * dx + dy * dy < rr * rr) { d.r = Math.sqrt(d.r * d.r + o.r * o.r); o.life = 0; }
+            if (dx * dx + dy * dy < rr * rr) {
+              d.r = Math.sqrt(d.r * d.r + o.r * o.r);
+              if (this.labRain && d.r > 2.65) d.r = 2.65;
+              o.life = 0;
+            }
           }
         }
         if (rain < 0.05 && !d.dirty) d.life -= dt * (0.06 + Math.random() * 0.1);
+        if (this.labRain && !d.dirty) {
+          if (d.r > 2.65) d.r = 2.65;
+          if (d.vy > 12) d.vy = 12;
+          if (d.vy < -8) d.vy = -8;
+          if (rain >= 0.05 && d.vy > 1.5) d.life -= dt * 0.32;
+        }
       }
       p.drops = p.drops.filter((d) => d.y > -4 && d.y < PH + 4 && d.x > -4 && d.x < PW + 4 && d.life > 0);
     }
@@ -1189,6 +1209,7 @@ export class Cabin {
     if (!this.paneDirty) return;
     this.paneDirty = false;
     for (const p of this.panes) this.paint(p);
+    this.rainGlass?.sync(this.panes.map((p) => p.drops));
   }
 
   /** Damp air in the cab: now and then, in rain, the glass fogs from the edges inward. */
@@ -1249,6 +1270,7 @@ export class Cabin {
     p.ctx.putImageData(p.out, 0, 0);
     const c = p.ctx;
     for (const d of p.drops) {
+      if (this.labRain && !d.dirty) continue;
       const a = Math.min(1, d.life * 1.5);
       const x = Math.round(d.x), y = Math.round(d.y);
       const rx = Math.max(0.6, d.r), ry = d.r * (d.r > 2.1 ? 1.25 : 1.05);
@@ -1386,14 +1408,19 @@ export class Cabin {
     const m = this.mirrors[frame % this.mirrors.length];
     const glassVis = this.mirrors.map((x) => x.glass.visible);
     this.mirrors.forEach((x) => (x.glass.visible = false));
-    this._d.copy(m.pos).sub(EYE).normalize();
-    this._d.sub(this._w.copy(m.normal).multiplyScalar(2 * this._d.dot(m.normal)));
-    m.cam.position.copy(m.pos).applyMatrix4(this.group.matrixWorld);
-    this._e.copy(m.pos).add(this._d).applyMatrix4(this.group.matrixWorld);
-    m.cam.up.set(0, 1, 0).transformDirection(this.group.matrixWorld);
-    m.cam.lookAt(this._e);
-    m.cam.updateMatrixWorld();
-    r.renderTo(m.rt, scene, m.cam);
-    this.mirrors.forEach((x, i) => (x.glass.visible = glassVis[i]));
+    this.rainGlass?.setMirrorPass(true);
+    try {
+      this._d.copy(m.pos).sub(EYE).normalize();
+      this._d.sub(this._w.copy(m.normal).multiplyScalar(2 * this._d.dot(m.normal)));
+      m.cam.position.copy(m.pos).applyMatrix4(this.group.matrixWorld);
+      this._e.copy(m.pos).add(this._d).applyMatrix4(this.group.matrixWorld);
+      m.cam.up.set(0, 1, 0).transformDirection(this.group.matrixWorld);
+      m.cam.lookAt(this._e);
+      m.cam.updateMatrixWorld();
+      r.renderTo(m.rt, scene, m.cam);
+    } finally {
+      this.mirrors.forEach((x, i) => (x.glass.visible = glassVis[i]));
+      this.rainGlass?.setMirrorPass(false);
+    }
   }
 }

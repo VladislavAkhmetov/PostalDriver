@@ -1,6 +1,7 @@
-import { clamp, lerp, mulberry32, rand, smoothstep, type RNG } from '../core/math';
+import { clamp, lerp, mulberry32, pick, rand, smoothstep, type RNG } from '../core/math';
 import birdsUrl from '../assets/village/birds.ogg?url';
 import beeUrl from '../assets/village/bee.ogg?url';
+import { woodlandRecordings, type WoodlandSpecies } from './WoodlandCalls';
 
 const SAMPLE_RATE = 24000;
 const LOOP_BLEND = 0.16;
@@ -22,12 +23,16 @@ const CALL_MIX = {
   near: { range: 108, gain: .34, cutoff: [3200, 8200], entry: [1.05, 1.8], pause: [4.4, 7.2] },
   far: { range: 108, gain: .17, cutoff: [2050, 3900], entry: [2.8, 4.3], pause: [7.6, 13] },
   bee: { range: 46, gain: .21, cutoff: [1600, 4200], entry: [12, 17], pause: [29, 48] },
+  cuckoo: { range: 120, gain: .34, cutoff: [950, 1620] },
+  woodpecker: { range: 86, gain: .38, cutoff: [1400, 3650] },
+  oriole: { range: 101, gain: .33, cutoff: [2200, 4400] },
 } as const;
 
 type CallKind = keyof typeof CALL_MIX;
+type BackgroundKind = Exclude<CallKind, WoodlandSpecies>;
 
-interface CallEmitter extends Emitter {
-  kind: CallKind;
+interface CallEmitter<Kind extends CallKind = CallKind> extends Emitter {
+  kind: Kind;
   phrases: AudioBuffer[];
   air: BiquadFilterNode;
   nextCallAt?: number;
@@ -209,7 +214,8 @@ export class RiverSound {
   private readonly needles: Bed;
   private readonly water: Bed[];
   private readonly beds: Bed[];
-  private readonly calls: CallEmitter[];
+  private readonly calls: CallEmitter<BackgroundKind>[];
+  private readonly woodlandCalls: CallEmitter<WoodlandSpecies>[];
   private readonly voices = new Map<AudioBufferSourceNode, GainNode | undefined>();
   private level = 1;
   private disposed = false;
@@ -217,6 +223,10 @@ export class RiverSound {
   private windowWasOpen = false;
   private engineWasOff = false;
   private rainWasHeavy = false;
+  private woodlandWasEligible = false;
+  private readonly heardSpecies = new Set<WoodlandSpecies>();
+  private woodlandNextAt = -Infinity;
+  private lastWoodlandCall?: CallEmitter<WoodlandSpecies>;
 
   constructor(private readonly ctx: AudioContext, output: AudioNode = ctx.destination) {
     this.cabin = ctx.createBiquadFilter();
@@ -247,6 +257,21 @@ export class RiverSound {
       this.callEmitter('bee', -126, 8, []),
       this.callEmitter('bee', 94, -7, []),
     ];
+    // The forest approach and the trees beyond the bridge, within earshot of the tractor at +125 m.
+    this.woodlandCalls = [
+      this.callEmitter('cuckoo', -126, -49, []),
+      this.callEmitter('woodpecker', -118, -22, []),
+      this.callEmitter('oriole', -106, 27, []),
+      this.callEmitter('cuckoo', 112, 53, []),
+      this.callEmitter('woodpecker', 93, -20, []),
+      this.callEmitter('oriole', 105, 27, []),
+    ];
+    for (const { species, url, phrases } of woodlandRecordings) {
+      void this.loadRecording(url).then(recording => {
+        if (!recording || this.disposed) return;
+        this.setPhrases(species, recordedPhrases(ctx, recording, phrases, 0.045, 0.69));
+      });
+    }
     void this.loadRecording(birdsUrl).then(recording => {
       if (!recording || this.disposed) return;
       this.setPhrases('near', recordedPhrases(ctx, recording, NEAR_CLIPS, .065, .65));
@@ -267,7 +292,8 @@ export class RiverSound {
     this.master.gain.setTargetAtTime(level, now, .045);
     if (level === 0) {
       for (const bed of this.beds) this.fadeOutBed(bed, now);
-      for (const call of this.calls) {
+      this.woodlandWasEligible = false;
+      for (const call of [...this.calls, ...this.woodlandCalls]) {
         call.gain.gain.setTargetAtTime(0, now, .09);
         call.nextCallAt = undefined;
       }
@@ -307,8 +333,10 @@ export class RiverSound {
 
     const birdShelter = lerp(1, .16, smoothstep(.22, .76, wet));
     const beeShelter = 1 - smoothstep(.16, .46, wet);
+    this.mixWoodlandCalls(position, opening, birdShelter, speed, !heavyRain, now);
+    const woodlandSinging = this.lastWoodlandCall !== undefined && now < this.lastWoodlandCall.playingUntil;
     for (const call of this.calls) {
-      const shelter = call.kind === 'bee' ? beeShelter : birdShelter;
+      const shelter = call.kind === 'bee' ? beeShelter : birdShelter * (woodlandSinging ? .55 : 1);
       this.mixCall(call, this.position(call, position, opening, now), shelter, speed, wet, promptBirds, now);
     }
   }
@@ -336,7 +364,7 @@ export class RiverSound {
     return { along, across, gain, pan };
   }
 
-  private callEmitter(kind: CallKind, along: number, across: number, phrases: AudioBuffer[]): CallEmitter {
+  private callEmitter<Kind extends CallKind>(kind: Kind, along: number, across: number, phrases: AudioBuffer[]): CallEmitter<Kind> {
     const emitter = this.emitter(along, across);
     const air = this.ctx.createBiquadFilter();
     air.type = 'lowpass';
@@ -358,19 +386,17 @@ export class RiverSound {
 
   private setPhrases(kind: CallKind, phrases: AudioBuffer[]): void {
     if (!phrases.length) return;
-    for (const call of this.calls) {
+    for (const call of [...this.calls, ...this.woodlandCalls]) {
       if (call.kind === kind) call.phrases = phrases;
     }
   }
 
   private mixCall(
-    call: CallEmitter, distance: number, shelter: number, speed: number, wet: number,
+    call: CallEmitter<BackgroundKind>, distance: number, shelter: number, speed: number, wet: number,
     promptBirds: boolean, now: number,
   ): void {
     const mix = CALL_MIX[call.kind];
-    const proximity = 1 - smoothstep(12, mix.range, distance);
-    call.air.frequency.setTargetAtTime(lerp(mix.cutoff[0], mix.cutoff[1], proximity), now, .16);
-    call.gain.gain.setTargetAtTime(mix.gain * proximity * shelter * (1 - .46 * speed), now, .12);
+    const proximity = this.mixCallLevel(call, distance, shelter, speed, now);
 
     if (proximity < .08 || shelter < .04 || call.phrases.length === 0) {
       call.nextCallAt = undefined;
@@ -383,6 +409,49 @@ export class RiverSound {
     }
     if (call.nextCallAt > now || now < call.playingUntil + .32) return;
 
+    this.playCall(call, now);
+    call.nextCallAt = call.playingUntil + lerp(mix.pause[0], mix.pause[1], Math.random()) + wet * 5;
+  }
+
+  private mixWoodlandCalls(position: number, opening: number, shelter: number, speed: number, mayCall: boolean, now: number): void {
+    const candidates: CallEmitter<WoodlandSpecies>[] = [];
+    for (const call of this.woodlandCalls) {
+      const proximity = this.mixCallLevel(call, this.position(call, position, opening, now), shelter, speed, now);
+      if (mayCall && proximity >= .24 && call.phrases.length > 0) candidates.push(call);
+    }
+    if (!candidates.length) {
+      this.woodlandWasEligible = false;
+      return;
+    }
+
+    // Entering earshot or a clearing shower can arm the timer. Keep the cooldown across both, and across banks.
+    if (!this.woodlandWasEligible) {
+      this.woodlandWasEligible = true;
+      this.woodlandNextAt = Math.max(this.woodlandNextAt, now + rand(Math.random, 7, 14));
+    }
+    if (now < this.woodlandNextAt) return;
+
+    let fresh = candidates.filter(call => !this.heardSpecies.has(call.kind));
+    if (!fresh.length) {
+      this.heardSpecies.clear();
+      fresh = candidates.filter(call => call.kind !== this.lastWoodlandCall?.kind);
+    }
+    const call = pick(Math.random, fresh.length ? fresh : candidates);
+    this.heardSpecies.add(call.kind);
+    this.playCall(call, now);
+    this.lastWoodlandCall = call;
+    this.woodlandNextAt = call.playingUntil + rand(Math.random, 13, 21);
+  }
+
+  private mixCallLevel(call: CallEmitter, distance: number, shelter: number, speed: number, now: number): number {
+    const mix = CALL_MIX[call.kind];
+    const proximity = 1 - smoothstep(12, mix.range, distance);
+    call.air.frequency.setTargetAtTime(lerp(mix.cutoff[0], mix.cutoff[1], proximity), now, .16);
+    call.gain.gain.setTargetAtTime(mix.gain * proximity * shelter * (1 - .46 * speed), now, .12);
+    return proximity;
+  }
+
+  private playCall(call: CallEmitter, now: number): void {
     const phrases = call.phrases;
     const previous = call.lastPhrase && phrases.length > 1 ? phrases.indexOf(call.lastPhrase) : -1;
     const count = previous < 0 ? phrases.length : phrases.length - 1;
@@ -391,7 +460,6 @@ export class RiverSound {
     this.voice(phrase, call.air).start(now);
     call.lastPhrase = phrase;
     call.playingUntil = now + phrase.duration;
-    call.nextCallAt = call.playingUntil + lerp(mix.pause[0], mix.pause[1], Math.random()) + wet * 5;
   }
 
   private position(emitter: Emitter, position: number, opening: number, now: number): number {

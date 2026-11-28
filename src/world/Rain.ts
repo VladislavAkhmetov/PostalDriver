@@ -1,12 +1,16 @@
 import * as THREE from 'three';
 import { clamp } from '../core/math';
+import { newGround } from './Ground';
+import type { Ground, Spot } from './Ground';
+import { poolWaterline } from './RoadReflection';
+import { RainStreaks } from './RainStreaks';
 
 export interface RainFrame {
   rain: number; wind: number; wet: number; dark: number;
   /** Falling snow 0…1: the same particles as slow, swaying flakes. */
   snow?: number;
   cam: THREE.Vector3;
-  /** Ground height under the camera: a single query, splashes treat the ground as flat locally. */
+  /** Ground height under the camera, used as the base of the particle volume. */
   groundY: number;
   /** Van pose and world velocity: streaks slant by apparent wind, and stay out of the cabin. */
   vx: number; vz: number; px: number; pz: number; yaw: number;
@@ -16,13 +20,11 @@ export interface RainFrame {
 const N = 2000;
 const BOX = 36;
 const RINGS = 48;
+const RIPPLE_REACH = 19;
 
-/**
- * Rain as camera-wrapped streaks plus ground ripples. Streaks are RGBA line
- * segments: a bright head fading to a clear tail, oriented by the drop's
- * velocity relative to the moving van (motion blur), so they lean towards the
- * windscreen at speed. Ripples are one instanced ring mesh.
- */
+type RainPool = Spot & { x: number; z: number; level: number };
+
+/** Camera-wrapped precipitation and one instanced mesh for ripples. */
 export class Rain {
   readonly group = new THREE.Group();
   /** Quality scale 0…1 for the streak count. */
@@ -35,14 +37,19 @@ export class Rain {
   private rings: THREE.InstancedMesh;
   private ringAge = new Float32Array(RINGS).fill(9);
   private ringXYZ = new Float32Array(RINGS * 3);
+  private ringRadius = new Float32Array(RINGS);
   private ringNext = 0;
+  private impactWait = 0;
+  private readonly impact = newGround();
+  private readonly pools: RainPool[] = [];
+  private readonly outdoors?: RainStreaks;
   private time = 0;
   private m = new THREE.Matrix4();
   private c = new THREE.Color();
   /** This frame's particles are flakes, not drops. */
   private snowing = false;
 
-  constructor() {
+  constructor(private readonly ground?: Ground) {
     for (let i = 0; i < N; i++) {
       this.heads.set([(Math.random() - 0.5) * BOX, Math.random() * 9, (Math.random() - 0.5) * BOX], i * 3);
       this.fall[i] = 12 + Math.random() * 5;
@@ -54,15 +61,28 @@ export class Rain {
     this.lines.frustumCulled = false;
     this.lines.visible = false;
 
-    const rg = new THREE.RingGeometry(0.78, 1, 14);
+    const rg = new THREE.RingGeometry(ground ? 0.84 : 0.78, 1, 14);
     rg.rotateX(-Math.PI / 2);
-    this.rings = new THREE.InstancedMesh(rg, new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: true }), RINGS);
+    this.rings = new THREE.InstancedMesh(rg, new THREE.MeshBasicMaterial({
+      transparent: true, opacity: ground ? 0.36 : 1, depthWrite: false, blending: THREE.AdditiveBlending, fog: true,
+    }), RINGS);
     this.rings.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.rings.frustumCulled = false;
     this.m.makeScale(0, 0, 0);
     for (let i = 0; i < RINGS; i++) { this.rings.setMatrixAt(i, this.m); this.rings.setColorAt(i, this.c.setRGB(0, 0, 0)); }
     this.rings.visible = false;
     this.group.add(this.lines, this.rings);
+    if (ground) {
+      this.outdoors = new RainStreaks();
+      this.group.add(this.outdoors.mesh);
+      const road = ground.main;
+      // Match the standing-water levels used to build the laboratory road mesh.
+      this.pools = road.puddles.filter(p => Math.abs(p.s - ground.marks.bridge) <= 245 + p.r * (p.len ?? 1)
+        && road.zoneAt(p.s).surface !== 'wood').map(p => {
+        const frame = road.frame(p.s);
+        return { ...p, x: frame.x + frame.rx * p.lat, z: frame.z + frame.rz * p.lat, level: poolWaterline(road, p) };
+      });
+    }
   }
 
   update(dt: number, f: RainFrame): void {
@@ -70,17 +90,17 @@ export class Rain {
     const snow = f.snow ?? 0;
     const amount = Math.max(f.rain, snow);
     const on = amount > 0.02;
-    this.lines.visible = on;
     this.snowing = snow > f.rain;
-    const active = on ? Math.floor(N * this.density * clamp(amount * 1.15, 0, 1)) : 0;
-    if (on) this.streaks(dt, f, active);
+    const gust = f.wind * (0.75 + 0.35 * Math.sin(this.time * 0.7) + 0.15 * Math.sin(this.time * 2.3));
+    this.lines.visible = on && (!this.outdoors || this.snowing);
+    if (this.lines.visible) this.streaks(dt, f, Math.floor(N * this.density * clamp(amount * 1.15, 0, 1)), gust);
+    this.outdoors?.update(dt, f, this.density, gust, this.snowing);
+    if (this.outdoors?.mesh.visible) this.waterImpact(dt, f);
     this.ripples(dt, f);
   }
 
-  private streaks(dt: number, f: RainFrame, n: number): void {
+  private streaks(dt: number, f: RainFrame, n: number, gust: number): void {
     const H = this.heads, P = this.pos, C = this.col;
-    // gusting wind from the north-west
-    const gust = f.wind * (0.75 + 0.35 * Math.sin(this.time * 0.7) + 0.15 * Math.sin(this.time * 2.3));
     // flakes ride the wind further than drops do
     const snow = this.snowing, wk = snow ? 1.7 : 1;
     const wx = 5.5 * gust * wk, wz = 3.2 * gust * wk;
@@ -141,26 +161,82 @@ export class Rain {
     (geo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
   }
 
-  private splash(x: number, y: number, z: number): void {
+  private waterImpact(dt: number, f: RainFrame): void {
+    const ground = this.ground;
+    if (!ground || f.rain < 0.06 || f.wet < 0.35) return;
+    this.impactWait -= dt;
+    if (this.impactWait > 0) return;
+    this.impactWait = (0.11 + Math.random() * 0.10) / Math.min(1, f.rain / 0.65);
+
+    const sin = Math.sin(f.yaw), cos = Math.cos(f.yaw);
+    const reach = 6 + Math.random() * 12, side = (Math.random() - 0.5) * reach * 1.2;
+    let x = f.cam.x - sin * reach + cos * side;
+    let z = f.cam.z - cos * reach - sin * side;
+    const road = ground.main;
+    // Give the small pools on the track a chance alongside open-water impacts.
+    if (Math.random() < 0.72) {
+      let pool: RainPool | undefined;
+      let nearby = 0;
+      for (const p of this.pools) {
+        const dx = p.x - f.cam.x, dz = p.z - f.cam.z;
+        if (dx * dx + dz * dz > RIPPLE_REACH ** 2 || -dx * sin - dz * cos < 4) continue;
+        nearby++;
+        if (Math.random() * nearby < 1) pool = p;
+      }
+      if (pool) {
+        const angle = Math.random() * Math.PI * 2;
+        const offset = Math.sqrt(Math.random()) * pool.r * 0.5;
+        const s = pool.s + Math.cos(angle) * offset * (pool.len ?? 1);
+        const lat = pool.lat + Math.sin(angle) * offset;
+        const frame = road.frame(s);
+        x = frame.x + frame.rx * lat;
+        z = frame.z + frame.rz * lat;
+      }
+    }
+
+    const hit = ground.query(x, z, this.impact);
+    const radius = 0.085 + Math.random() * 0.075;
+    if (hit.surface === 'wood' || (hit.tag === 'bridge' && Math.abs(hit.lat) < 2.7 + radius)) return;
+    if (hit.surface === 'water' && !hit.onRoad && ground.riverDist(x, z) < 14) {
+      this.splash(x, ground.waterY + 0.006, z, radius);
+      return;
+    }
+    if (!hit.onRoad || hit.road !== road || !hit.puddle || Math.abs(hit.lat) + radius >= hit.half) return;
+
+    let weight = 0, level = 0;
+    for (const p of this.pools) {
+      const d = Math.hypot((hit.s - p.s) / (p.len ?? 1), hit.lat - p.lat);
+      const w = Math.max(0, 1 - d / p.r);
+      weight += w;
+      level += w * p.level;
+    }
+    if (weight === 0 || road.puddleCut(hit.s, hit.lat) > -0.035) return;
+    level /= weight;
+    const bed = road.frame(hit.s).y + road.detail(hit.s, hit.lat, road.zoneAt(hit.s));
+    if (bed < level - 0.018) this.splash(x, level + 0.036, z, radius);
+  }
+
+  private splash(x: number, y: number, z: number, radius = 0.38): void {
     const i = this.ringNext;
     this.ringNext = (i + 1) % RINGS;
     this.ringAge[i] = 0;
     this.ringXYZ.set([x, y, z], i * 3);
+    this.ringRadius[i] = radius;
   }
 
   private ripples(dt: number, f: RainFrame): void {
     let any = false;
     const glow = 0.5 - f.dark * 0.25;
+    const life = this.outdoors ? 0.42 : 0.55;
     for (let i = 0; i < RINGS; i++) {
       const age = (this.ringAge[i] += dt);
-      const life = 0.55;
       if (age > life) {
         if (age - dt <= life) { this.m.makeScale(0, 0, 0); this.rings.setMatrixAt(i, this.m); }
         continue;
       }
       any = true;
       const k = age / life;
-      const s = 0.06 + k * 0.32;
+      const s = this.outdoors ? 0.025 + k * (this.ringRadius[i] - 0.025) : 0.06 + k * 0.32;
       this.m.makeScale(s, 1, s).setPosition(this.ringXYZ[i * 3], this.ringXYZ[i * 3 + 1], this.ringXYZ[i * 3 + 2]);
       this.rings.setMatrixAt(i, this.m);
       this.rings.setColorAt(i, this.c.copy(f.tint).multiplyScalar((1 - k) * glow));
