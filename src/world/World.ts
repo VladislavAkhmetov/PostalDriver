@@ -1,3 +1,5 @@
+import { RuralResidents } from './RuralResidents';
+import { TownResidents } from './TownResidents';
 import * as THREE from 'three';
 import { Bucket, boxGeo, cellKey, crossQuads, planeGeo } from '../core/geom';
 import { carvedWindowGlow, carvedWindowTexture } from '../core/carvedWindows';
@@ -118,6 +120,9 @@ export class World {
   readonly sawmill: SawmillBlock;
   /** Strolling roadside villagers (they react to the van). */
   villagers!: Villagers;
+  readonly ruralResidents: RuralResidents;
+  readonly townResidents: TownResidents;
+  private garageCar!: Place;
   /** The player's horn is sounding (set by the game loop). */
   honk = false;
   private honkWas = false;
@@ -333,6 +338,8 @@ export class World {
     this.group.add(this.horseTraffic.group);
     this.sawmill = new SawmillBlock(ground, m.sawmill, this.people, this.colliders.dynamic, this.traffic);
     this.group.add(this.sawmill.group);
+    this.ruralResidents = new RuralResidents(this);
+    this.townResidents = new TownResidents(this, this.garageCar);
   }
 
   private makeMaterials(): void {
@@ -2848,18 +2855,11 @@ export class World {
       b.add('flat', planeGeo(2.6, 2.1), T(go, 0, 1.0, 3.06), '#141414');
       for (const sx of [-1, 1]) b.add('rust', boxGeo(0.05, 2.1, 1.25), T(go, sx * 1.3, 1.05, 3.65), '#8a9aa8');
       const cp = loc(gp, xo, 5.2);
-      const car = this.parked(b, buildSoviet('vaz2101', 'yellow'), cp);
+      const car = this.parked(b, buildSoviet('vaz2101', 'yellow', undefined, { openHood: true }), cp);
       cols.push(boxCollider(cp, 0, 0, car.width, car.length));
       for (let k = 0; k < 3; k++) b.add('flat', new THREE.TorusGeometry(0.28, 0.11, 5, 10), T(loc(gp, xo - 2.3, 4.3), 0, 0.12 + k * 0.22, 0, Math.PI / 2, 0, 0), '#1e1e1e');
       b.add('rust', boxGeo(0.2, 0.45, 0.32), T(loc(gp, xo + 1.9, 3.6), 0, 0.22, 0), '#b82a20');
-      const man = makeMan('#4a5a6a', '#2e2a30', '#3a2e26');
-      const mp = loc(gp, xo + 1.6, 6.4, -Math.PI / 2);
-      man.group.position.set(mp.x, mp.y, mp.z);
-      man.group.rotation.y = mp.rot;
-      this.group.add(man.group);
-      this.people.push(man);
-      this.cullAt.set(man, AMBIENT_FAR);
-      cols.push({ x: mp.x, z: mp.z, r: 0.35, hw: 0, hd: 0, rot: 0, box: false });
+      this.garageCar = cp;
       this.drape(b, loc(gp, 0, 7), 25, 8, 'asphalt', DRIVE);
     }
   }

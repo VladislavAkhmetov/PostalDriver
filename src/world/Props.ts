@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { Bucket, boxGeo, gableRoof, mat, planeGeo } from '../core/geom';
 import { pick, rand, RNG } from '../core/math';
 import { CARVED_STYLES, carvedShell, entranceCanopy, houseBuilder, verandaWalls, verandaWindow } from './CarvedHouse';
+import { ResidentProp } from './ResidentModel';
 
 export interface Place { x: number; y: number; z: number; rot: number }
 
@@ -212,12 +213,29 @@ export function bench(b: Bucket, p: Place): void {
 
 export function haystack(b: Bucket, p: Place, r: RNG, cols: Collider[]): void {
   const h = rand(r, 3.4, 4.6), rad = rand(r, 1.8, 2.4);
-  const pts: THREE.Vector2[] = [];
-  for (let i = 0; i <= 6; i++) { const t = i / 6; pts.push(new THREE.Vector2(rad * Math.sin((1 - t) * Math.PI * 0.55 + 0.25) * (1 - t * 0.15), t * h)); }
-  pts.push(new THREE.Vector2(0.01, h));
-  const g = new THREE.LatheGeometry(pts, 8);
-  b.add('hay', g, T(p, 0, -0.1, 0), pick(r, ['#ffffff', '#e8e0d0', '#d8ccb8']));
-  b.add('flat', boxGeo(0.06, 1.4, 0.06), T(p, 0, h + 0.4, 0, 0.1, 0, 0.05), '#4a3a2a');
+  const tint = pick(r, ['#ffffff', '#e8e0d0', '#d8ccb8']);
+  const addFallback = (bucket: Bucket, at: Place) => {
+    const pts: THREE.Vector2[] = [];
+    for (let i = 0; i <= 6; i++) {
+      const t = i / 6;
+      pts.push(new THREE.Vector2(rad * Math.sin((1 - t) * Math.PI * 0.55 + 0.25) * (1 - t * 0.15), t * h));
+    }
+    pts.push(new THREE.Vector2(0.01, h));
+    bucket.add('hay', new THREE.LatheGeometry(pts, 8), T(at, 0, -0.1, 0), tint);
+    bucket.add('flat', boxGeo(0.06, 1.4, 0.06), T(at, 0, h + 0.4, 0, 0.1, 0, 0.05), '#4a3a2a');
+  };
+  if (typeof window !== 'undefined' && b.addModel) {
+    b.addModel(materials => {
+      const fallback = new Bucket();
+      addFallback(fallback, { x: 0, y: 0, z: 0, rot: 0 });
+      // The Urmanly meadow sits about 70 m behind the roadside gardens.
+      const prop = new ResidentProp('hay', fallback.build(materials, 'ProceduralHaystack'), 96,
+        { width: rad * 2, length: rad * 2, height: h, y: -.1 });
+      prop.position.set(p.x, p.y, p.z);
+      prop.rotation.y = p.rot + (rad - 1.8) * 9.5;
+      return prop;
+    });
+  } else addFallback(b, p);
   cols.push({ x: p.x, z: p.z, r: rad * 0.9, hw: 0, hd: 0, rot: 0, box: false });
 }
 

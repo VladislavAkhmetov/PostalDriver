@@ -105,6 +105,7 @@ export function prepGeo(g: THREE.BufferGeometry, m?: THREE.Matrix4, color?: THRE
  */
 export class Bucket {
   private parts = new Map<string, THREE.BufferGeometry[]>();
+  private models: ((materials: Record<string, THREE.Material>) => THREE.Object3D)[] = [];
   private readonly box = new THREE.Box3();
   private readonly mid = new THREE.Vector3();
 
@@ -124,6 +125,10 @@ export class Bucket {
     list.push(geo);
   }
 
+  addModel(make: (materials: Record<string, THREE.Material>) => THREE.Object3D): void {
+    this.models.push(make);
+  }
+
   build(materials: Record<string, THREE.Material>, name = 'bucket'): THREE.Group {
     const group = new THREE.Group();
     group.name = name;
@@ -140,6 +145,8 @@ export class Bucket {
       group.add(mesh);
     }
     this.parts.clear();
+    for (const make of this.models) group.add(make(materials));
+    this.models.length = 0;
     return group;
   }
 }
