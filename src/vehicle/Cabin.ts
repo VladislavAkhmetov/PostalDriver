@@ -1268,38 +1268,46 @@ export class Cabin {
 
   /** Damp air in the cab: now and then, in rain, the glass fogs from the edges inward. */
   private updateMist(dt: number, rain: number, speed: number): void {
-    if (this.fogLeft > 0) this.fogLeft -= dt;
-    else if (rain > 0.25) {
+    const humid = rain > 0.25;
+    const vent = this.ventOn;
+    if (this.fogLeft > 0) {
+      // While it rains, keep the damp episode ready to resume when the blower stops.
+      if (!vent || !humid) this.fogLeft -= dt;
+    } else if (humid) {
       this.fogTimer -= dt * (speed < 4 ? 1.6 : 1);
       if (this.fogTimer < 0) { this.fogLeft = 28 + Math.random() * 30; this.fogTimer = 70 + Math.random() * 80; }
     }
-    // breath and wet clothes keep it up while an episode lasts; the blower beats it
-    const want = this.fogLeft > 0 ? 0.55 + 0.45 * Math.min(1, rain + 0.2) : 0;
-    const k = this.ventOn ? 0.5 : this.fogLeft > 0 ? 0.14 : 0.03;
-    this.fogLevel += (want - this.fogLevel) * Math.min(1, dt * k);
-    if (this.ventOn) this.fogLevel = Math.max(0, this.fogLevel - dt * 0.12);
+    if (vent) this.fogLevel = 0;
+    else {
+      const want = this.fogLeft > 0 ? 0.55 + 0.45 * Math.min(1, rain + 0.2) : 0;
+      const rate = want > 0 ? 0.14 : 0.03;
+      this.fogLevel += (want - this.fogLevel) * Math.min(1, dt * rate);
+      if (want === 0 && this.fogLevel < 0.002) this.fogLevel = 0;
+    }
+    const hasFilm = this.filmTime > 0;
     this.filmTime = Math.max(0, this.filmTime - dt);
-    if (this.fogLevel < 0.002 && this.mist < 0.002 && this.filmTime <= 0) { this.mist = 0; this.fogHinted = false; return; }
-    if (this.filmTime > 0) this.paneDirty = true;
+    if (this.fogLevel === 0 && this.mist === 0 && !hasFilm) return;
+    // Repaint through the last drying texel, even when the pane average is nearly clear.
+    this.paneDirty = true;
     let total = 0, count = 0;
-    const grow = dt * 0.4, fade = dt * (this.ventOn ? 0.16 : 0.01);
+    const grow = dt * 0.4;
     const lvl = this.fogLevel;
     for (const p of this.panes) {
       const f = p.fog, bias = p.bias, film = p.film;
       for (let i = 0; i < f.length; i++) {
-        const t = lvl * bias[i] > 1 ? 1 : lvl * bias[i];
+        const t = Math.min(1, lvl * bias[i]);
         const cur = f[i];
         if (cur < t) f[i] = cur + Math.min(t - cur, grow);
-        else if (cur > t) f[i] = cur - Math.min(cur - t, fade * (0.6 + p.grain[i] * 0.8));
+        else if (cur > t) {
+          // Airflow clears the middle before the edges, where condensation settles first.
+          const rate = vent ? 0.27 - 0.11 * bias[i] : 0.01 * (0.6 + p.grain[i] * 0.8);
+          f[i] = Math.max(t, cur - dt * rate);
+        }
         if (film[i] > 0) film[i] = Math.max(0, film[i] - dt * 0.9);
         total += f[i]; count++;
       }
-      if (lvl > 0.01 || this.ventOn) this.paneDirty = true;
     }
     this.mist = total / count;
-    if (this.mist > 0.04) this.paneDirty = true;
-    // sheen needs repainting while it fades
-    if (this.wiperA > 0 || this.wipersOn) this.paneDirty = true;
     if (this.mist > 0.18 && !this.fogHinted) { this.fogHinted = true; this.onMist?.(); }
     if (this.mist < 0.02) this.fogHinted = false;
   }

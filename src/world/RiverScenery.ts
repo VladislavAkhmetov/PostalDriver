@@ -312,7 +312,6 @@ function reeds(random: RNG): THREE.BufferGeometry {
 }
 
 interface Instance { matrix: THREE.Matrix4; tint: THREE.Color }
-type Tree = { point: THREE.Vector3; height: number; width: number };
 type Wind = { time: { value: number }; rain: { value: number }; sun: { value: number } };
 
 function pineBark(): THREE.MeshStandardMaterial {
@@ -370,7 +369,7 @@ function vegetation(wind: Wind, strength: number, root: number, transmission: nu
 }
 
 function addInstances(group: THREE.Group, name: string, geometry: THREE.BufferGeometry,
-  material: THREE.Material, instances: Instance[], sway = 0): void {
+  material: THREE.Material, instances: Instance[], sway = 0, castShadow = false): void {
   const cells = new Map<string, Instance[]>();
   const p = new THREE.Vector3();
   for (const instance of instances) {
@@ -382,6 +381,7 @@ function addInstances(group: THREE.Group, name: string, geometry: THREE.BufferGe
   }
   for (const [key, cell] of cells) {
     const mesh = new THREE.InstancedMesh(geometry, material, cell.length);
+    mesh.castShadow = castShadow;
     cell.forEach(({ matrix, tint }, i) => {
       mesh.setMatrixAt(i, matrix);
       mesh.setColorAt(i, tint);
@@ -409,100 +409,6 @@ function roadClear(hit: ReturnType<Ground['nearestRoad']>, margin: number): bool
   if (!hit) return true;
   const zone = hit.sample.road.zoneAt(hit.s);
   return Math.abs(hit.lat) >= zone.width / 2 + margin + (zone.surface === 'wood' ? 0.65 : 0);
-}
-
-// Four canopy slices cast soft shadows along the current sun direction. The receiver uses
-// the same rows and triangles as the road, so the shadow follows its ruts and never lifts off.
-function dapple(group: THREE.Group, ground: Ground, trees: Tree[], ray: { value: THREE.Vector2 }): THREE.MeshBasicMaterial {
-  const road = ground.main, bridge = ground.marks.bridge;
-  const finish = -42;
-  const size = 256;
-  const approach = road.frame(bridge + START);
-  const opening = road.frame(bridge + finish);
-  const minX = Math.min(approach.x, opening.x) - 43, minZ = opening.z - 72;
-  const spanX = Math.abs(approach.x - opening.x) + 91, spanZ = approach.z - opening.z + 96;
-  const data = new Uint8Array(size * size * 4);
-  trees.forEach(({ point, height, width }, i) => {
-    for (let band = 0; band < 4; band++) {
-      const rise = ground.waterY + 9 + band * 3 - point.y;
-      const t = rise / height;
-      if (t < 0.42 || t > 1.02) continue;
-      const radius = width * 3 * (1 - smoothstep(0.64, 1.12, t) * 0.68);
-      for (let cluster = 0; cluster < 5; cluster++) {
-        const angle = i * 2.4 + cluster * 2.17;
-        const cx = point.x + Math.sin(angle) * radius * 0.76;
-        const cz = point.z + Math.cos(angle) * radius * 0.76;
-        const extent = radius * (cluster === 0 ? 0.97 : 0.69);
-        const x0 = Math.max(0, Math.floor((cx - extent - minX) / spanX * size));
-        const x1 = Math.min(size - 1, Math.ceil((cx + extent - minX) / spanX * size));
-        const z0 = Math.max(0, Math.floor((cz - extent - minZ) / spanZ * size));
-        const z1 = Math.min(size - 1, Math.ceil((cz + extent - minZ) / spanZ * size));
-        for (let z = z0; z <= z1; z++) for (let x = x0; x <= x1; x++) {
-          const wx = minX + (x + 0.5) / size * spanX, wz = minZ + (z + 0.5) / size * spanZ;
-          const dist = Math.hypot(wx - cx, wz - cz) / extent;
-          const needles = noise2(wx * 1.87, wz * 1.66, 147);
-          const cover = (1 - smoothstep(0.32, 1.0, dist)) * (0.49 + 0.51 * needles);
-          const index = (z * size + x) * 4 + band;
-          data[index] = Math.max(data[index], Math.round(255 * cover));
-        }
-      }
-    }
-  });
-  const map = new THREE.DataTexture(data, size, size);
-  map.minFilter = THREE.LinearFilter;
-  map.magFilter = THREE.LinearFilter;
-  map.needsUpdate = true;
-  const canopyBox = { value: new THREE.Vector4(minX, minZ, 1 / spanX, 1 / spanZ) };
-  const level = { value: ground.waterY + 9 };
-  const shape = new Shape(), white = color('#ffffff');
-  let last: number[] | undefined;
-  for (let s = 0; s < bridge + finish + 2;) {
-    const zone = road.zoneAt(s);
-    if (s >= bridge + START - 2) {
-      const f = road.frame(s);
-      const row = Array.from({ length: 21 }, (_, i) => {
-        const lat = (i / 10 - 1) * zone.width / 2;
-        return shape.vertex(v(f.x + f.rx * lat, f.y + road.detail(s, lat, zone) + 0.03, f.z + f.rz * lat),
-          white, i / 20, (s - bridge - START) / (finish - START));
-      });
-      if (last) for (let i = 0; i < 20; i++) shape.quad(last[i], last[i + 1], row[i], row[i + 1]);
-      last = row;
-    }
-    s += zone.surface === 'dirt' || zone.surface === 'mud' ? 1 : 2;
-  }
-  const material = new THREE.MeshBasicMaterial({
-    color: '#26333b', transparent: true, depthWrite: false, polygonOffset: true,
-    polygonOffsetFactor: -1, polygonOffsetUnits: -2,
-  });
-  material.onBeforeCompile = shader => {
-    Object.assign(shader.uniforms, { riverCanopy: { value: map }, riverCanopyBox: canopyBox, riverLevel: level, riverRay: ray });
-    const varying = 'varying vec3 vRiverSurface; varying float vRiverProgress;\n';
-    shader.vertexShader = varying + shader.vertexShader.replace('#include <begin_vertex>', /* glsl */ `
-      #include <begin_vertex>
-      vRiverSurface = (modelMatrix * vec4(transformed, 1.0)).xyz;
-      vRiverProgress = uv.y;
-    `);
-    shader.fragmentShader = varying + /* glsl */ `
-      uniform sampler2D riverCanopy;
-      uniform vec4 riverCanopyBox;
-      uniform float riverLevel;
-      uniform vec2 riverRay;
-      vec4 riverCover(float rise) {
-        vec2 p = vRiverSurface.xz + riverRay * (riverLevel + rise - vRiverSurface.y);
-        vec2 st = (p - riverCanopyBox.xy) * riverCanopyBox.zw;
-        return texture2D(riverCanopy, st);
-      }
-    ` + shader.fragmentShader.replace('#include <color_fragment>', /* glsl */ `
-      #include <color_fragment>
-      float cover = max(max(riverCover(0.0).r, riverCover(3.0).g), max(riverCover(6.0).b, riverCover(9.0).a));
-      float fade = smoothstep(0.0, 0.10, vRiverProgress) * (1.0 - smoothstep(0.84, 1.0, vRiverProgress));
-      diffuseColor.a *= 0.63 * smoothstep(0.12, 0.76, cover) * fade;
-    `);
-  };
-  const mesh = new THREE.Mesh(shape.build(), material);
-  mesh.name = 'Serebryanka: pine shadows on the mud';
-  group.add(mesh);
-  return material;
 }
 
 function skiff(shape: Shape, at: THREE.Vector3, heading: number, ground: Ground): void {
@@ -567,15 +473,12 @@ export class RiverScenery {
   private readonly wind: Wind = { time: { value: 0 }, rain: { value: 0 }, sun: { value: 0.85 } };
   private readonly midges: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
   private readonly flight: { point: THREE.Vector3; phase: number; radius: number }[] = [];
-  private readonly shade: THREE.MeshBasicMaterial;
-  private readonly sunDirection = new THREE.Vector3();
-  private readonly shadowRay = { value: new THREE.Vector2(1.1, -1.8) };
   private sun?: THREE.DirectionalLight;
 
   constructor(private readonly scene: THREE.Scene, private readonly ground: Ground) {
     this.group.name = 'Serebryanka: pines and river verge';
     const random = mulberry32(594081);
-    this.shade = dapple(this.group, ground, this.buildPines(random), this.shadowRay);
+    this.buildPines(random);
     this.buildVerge(random);
     this.buildBank(random);
     this.midges = this.buildMidges(random);
@@ -589,19 +492,19 @@ export class RiverScenery {
     return v(x, this.ground.terrainAt(x, z), z);
   }
 
-  private buildPines(random: RNG): Tree[] {
-    const trees: Tree[] = [];
+  private buildPines(random: RNG): void {
+    const points: THREE.Vector3[] = [];
     const variants: Instance[][] = [[], [], []];
     const greens = ['#d3dacb', '#dce2c5', '#a1b8ad', '#b6c6be', '#eed9b9'].map(color);
     const place = (s: number, lat: number, height: number) => {
       if (s < START || s > END) return;
       const point = this.at(s, lat);
       if (!roadClear(this.ground.nearestRoad(point.x, point.z, 12), 2.1) || point.y < this.ground.waterY + 0.68) return;
-      if (trees.some(tree => tree.point.distanceToSquared(point) < 3.3 ** 2)) return;
+      if (points.some(neighbour => neighbour.distanceToSquared(point) < 3.3 ** 2)) return;
       const yaw = random() * TAU;
       const width = rand(random, 0.69, 1.13);
       const scale = height / 13.7;
-      trees.push({ point, height, width: width * scale });
+      points.push(point);
       pick(random, variants).push({
         matrix: mat(point.x, point.y, point.z, 0, yaw, 0, width * scale, scale, width * scale),
         tint: pick(random, greens),
@@ -631,10 +534,9 @@ export class RiverScenery {
     const needles = vegetation(this.wind, 0.005, 6.2, 0.18, pineNeedles());
     variants.forEach((instances, i) => {
       const geo = pine(random);
-      addInstances(this.group, `Serebryanka pine trunks ${i + 1}`, geo.bark, bark, instances);
-      addInstances(this.group, `Serebryanka pine sprays ${i + 1}`, geo.crown, needles, instances, 0.85);
+      addInstances(this.group, `Serebryanka pine trunks ${i + 1}`, geo.bark, bark, instances, 0, true);
+      addInstances(this.group, `Serebryanka pine sprays ${i + 1}`, geo.crown, needles, instances, 0.85, true);
     });
-    return trees;
   }
 
   private buildVerge(random: RNG): void {
@@ -773,15 +675,6 @@ export class RiverScenery {
     this.wind.time.value = seconds;
     this.wind.rain.value = wet;
     this.wind.sun.value = sunAmount * (1 - 0.60 * wet);
-    let elevation = 1;
-    if (this.sun) {
-      this.sunDirection.subVectors(this.sun.position, this.sun.target.position).normalize();
-      const { x, y, z } = this.sunDirection;
-      this.shadowRay.value.set(x, z).divideScalar(Math.max(0.19, y));
-      elevation = smoothstep(0.085, 0.23, y);
-    }
-    this.shade.opacity = this.wind.sun.value * elevation * (1 - 0.43 * wet);
-    this.shade.visible = this.shade.opacity > 0.01;
     this.midges.material.opacity = this.wind.sun.value * (1 - smoothstep(0.10, 0.65, wet));
     this.midges.visible = this.midges.material.opacity > 0.027;
     if (!this.midges.visible) return;
