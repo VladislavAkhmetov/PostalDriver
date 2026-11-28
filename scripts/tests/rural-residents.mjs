@@ -74,8 +74,15 @@ globalThis.Request = class extends RequestBase {
   }
 };
 const fetchBase = globalThis.fetch;
+const residentLoads = new Map();
 globalThis.fetch = async (input, ...args) => input.url?.startsWith('file:')
-  ? new Response(readFileSync(new URL(input.url))) : fetchBase(input, ...args);
+  ? loadLocalFile(input.url) : fetchBase(input, ...args);
+
+function loadLocalFile(url) {
+  const resident = url.split('/models/residents/')[1];
+  if (resident) residentLoads.set(resident, (residentLoads.get(resident) ?? 0) + 1);
+  return new Response(readFileSync(new URL(url)));
+}
 
 const {
   World, Ground, Countryside, Effects, HORSE_DAY, HORSE_EVENING, createTextures,
@@ -87,8 +94,8 @@ const ground = new Ground();
 const world = new World(ground, createTextures());
 const rural = world.ruralResidents;
 const country = new Countryside(world, ground, new Effects(ground));
-const { carrier, boy, farm, benches, nyura } = rural;
-assert.ok(carrier && boy && farm && nyura, 'The built village has all four rural routines');
+const { carrier, boy, farm, streetBarrow, benches, nyura } = rural;
+assert.ok(carrier && boy && farm && streetBarrow && nyura, 'The built village has all five rural routines');
 
 const dt = 0.05;
 const update = (time, phase, at, delta = dt) => rural.update(delta, time, phase, at.x, at.z);
@@ -189,19 +196,138 @@ assert.deepEqual([...boyClips].sort(), ['Idle', 'Run', 'Sit', 'Walk']);
 update(boyStart + boy.route.length + dt, 'morning', boySeat);
 assert.ok(clip(boy.actor) === 'Sit' && distance(boy.actor.group.position, boySeat) < 0.01, 'The boy returns to his seat');
 
+// Slice the actual triangulated shaft at two stations beyond the rear cap.
+function gripSections(cart, side) {
+  const body = cart.getObjectByName('Body');
+  const { position } = body.geometry.attributes;
+  const index = body.geometry.index;
+  const vertices = Array.from({ length: position.count }, (_, i) =>
+    cart.worldToLocal(body.localToWorld(new Vector3().fromBufferAttribute(position, i))));
+  const rear = Math.min(...vertices.filter(p => side * p.x > 0).map(p => p.z));
+  const stations = [rear + .035, rear + .190].map(z => {
+    const section = [];
+    for (let i = 0; i < index.count; i += 3) {
+      for (let j = 0; j < 3; j++) {
+        const a = vertices[index.getX(i + j)], b = vertices[index.getX(i + (j + 1) % 3)];
+        if ((a.z < z) === (b.z < z)) continue;
+        const p = a.clone().lerp(b, (z - a.z) / (b.z - a.z));
+        if (side * p.x > 0) section.push(p);
+      }
+    }
+    assert.ok(section.length > 12, 'The handle section intersects the actual mesh');
+    const xs = section.map(p => p.x), ys = section.map(p => p.y);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    return {
+      center: new Vector3((x0 + x1) / 2, (y0 + y1) / 2, z),
+      radius: (x1 - x0 + y1 - y0) / 4,
+    };
+  });
+  const [{ center, radius }, front] = stations;
+  return { rear, center, radius, axis: front.center.clone().sub(center).normalize() };
+}
+
+function gripAnatomy(team) {
+  let skin;
+  team.woman.group.traverse(object => { if (object.isSkinnedMesh) skin = object; });
+  return ['Left', 'Right'].map((side, index) => {
+    const sign = index ? -1 : 1;
+    const hand = team.woman.model.bone(side + 'Hand'), lower = hand.parent;
+    const joint = skin.skeleton.bones.indexOf(hand);
+    assert.ok(joint >= 0);
+    const { position, skinIndex, skinWeight } = skin.geometry.attributes;
+    const inverse = skin.skeleton.boneInverses[joint].clone().multiply(skin.bindMatrix);
+    const pads = [], knuckles = [], fingers = [], thumb = [];
+    const visited = new Set();
+    for (let i = 0; i < position.count; i++) {
+      const slots = [0, 1, 2, 3];
+      if (!slots.some(j => skinIndex.getComponent(i, j) === joint && skinWeight.getComponent(i, j) > .85)) continue;
+      const { x, y, z } = new Vector3().fromBufferAttribute(position, i).applyMatrix4(inverse);
+      const key = [x, y, z].map(p => Math.round(p * 100000)).join();
+      if (visited.has(key)) continue;
+      visited.add(key);
+      // The local +Y axis follows the palm toward the four distal fingers.
+      // +Z faces the palmar surface, and the short thumb projects sideways.
+      if (y > .060 && y < .105 && Math.abs(x) < .029) {
+        if (z > .009) pads.push(i);
+        if (z < -.004) knuckles.push(i);
+      }
+      if (y > .147) fingers.push(i);
+      if (sign * x < -.059 && y > .065 && y < .111 && z > .020) thumb.push(i);
+    }
+    assert.ok([pads, knuckles, fingers, thumb].every(samples => samples.length >= 5), side + ' hand landmarks are present in the scan');
+    return { side, sign, skin, hand, lower, pads, knuckles, fingers, thumb, shaft: gripSections(team.cart.group, sign) };
+  });
+}
+
+const gripEvidence = { samples: 0, maxPalmGap: 0, minFlex: 1 };
+function checkGrip(team, anatomy, time) {
+  team.woman.group.updateWorldMatrix(true, false);
+  team.woman.group.updateMatrixWorld(true);
+  const cart = team.cart.group;
+  for (const { side, sign, skin, hand, lower, pads, knuckles, fingers, thumb, shaft } of anatomy) {
+    const position = i => cart.worldToLocal(skin.getVertexPosition(i, new Vector3()).applyMatrix4(skin.matrixWorld));
+    const mean = indices => indices.reduce((sum, i) => sum.add(position(i)), new Vector3()).divideScalar(indices.length);
+    const radial = p => {
+      const offset = p.clone().sub(shaft.center);
+      return offset.addScaledVector(shaft.axis, -offset.dot(shaft.axis));
+    };
+    const distances = indices => indices.map(i => radial(position(i)).length());
+    const palm = mean(pads), dorsal = mean(knuckles);
+    const towardShaft = dorsal.clone().sub(palm).normalize().dot(radial(palm).normalize());
+    const wrist = cart.worldToLocal(point(hand)), elbow = cart.worldToLocal(point(lower));
+    const flex = palm.clone().sub(wrist).normalize().dot(wrist.clone().sub(elbow).normalize());
+    const label = `${team.woman.group.name} ${side} at t=${time.toFixed(2)}`;
+    const palmGap = Math.min(...distances(pads)) - shaft.radius;
+    assert.ok(palmGap > -.003 && palmGap < .006, `${label}: palmar skin meets the shaft (${palmGap.toFixed(4)} m)`);
+    assert.ok(towardShaft > .68, `${label}: the palm faces the shaft`);
+    assert.ok(flex > .84 && palm.clone().sub(wrist).dot(shaft.axis) > .045,
+      `${label}: the forearm follows the palm with the wrist behind it`);
+    assert.ok(palm.z > shaft.rear + .055 && palm.z < shaft.rear + .170, `${label}: the palm lands on the round grip beyond its rear cap`);
+
+    const fingertips = radial(mean(fingers)), thumbTip = radial(mean(thumb));
+    const fingerGap = Math.min(...distances(fingers)) - shaft.radius;
+    const thumbGap = Math.min(...distances(thumb)) - shaft.radius;
+    assert.ok(fingerGap > -.004 && fingerGap < .006 && sign * fingertips.x > .012 && fingertips.y < -.016,
+      `${label}: the curled fingertips contact the lower outside of the shaft (${fingerGap.toFixed(4)} m)`);
+    assert.ok(thumbGap > -.004 && thumbGap < .006 && sign * thumbTip.x < -.011 && thumbTip.y > .014,
+      `${label}: the thumb opposes the fingers on the upper inside (${thumbGap.toFixed(4)} m)`);
+    gripEvidence.samples++;
+    gripEvidence.maxPalmGap = Math.max(gripEvidence.maxPalmGap, palmGap);
+    gripEvidence.minFlex = Math.min(gripEvidence.minFlex, flex);
+  }
+}
+
+function checkReleased(team, anatomy, checkArms = false) {
+  const { model } = team.woman;
+  const { tracks } = model.action.getClip();
+  for (const { hand, lower, skin, fingers } of anatomy) {
+    for (const bone of checkArms ? [hand, lower, lower.parent] : [hand]) {
+      const track = tracks.find(track => track.name === bone.name + '.quaternion');
+      const rotation = track.createInterpolant().evaluate(model.clipTime);
+      const alignment = bone.quaternion.toArray().reduce((dot, value, i) => dot + value * rotation[i], 0);
+      assert.ok(Math.abs(alignment) > 1 - 1e-6, `${bone.name} returns to its authored ${clip(team.woman)} rotation`);
+    }
+    for (const i of fingers) {
+      const rest = new Vector3().fromBufferAttribute(skin.geometry.attributes.position, i);
+      const uncurl = skin.applyBoneTransform(i, rest);
+      assert.ok(skin.getVertexPosition(i, new Vector3()).distanceTo(uncurl) < 1e-6, 'Releasing the grip restores the scanned digits');
+    }
+  }
+}
+
 await waitForModel(() => farm.cartRig && clip(farm.woman) === 'Push', HORSE_DAY, 'day', farm.rest, 'farm woman and cart');
 const wrists = ['LeftHand', 'RightHand'].map(name => farm.woman.model.bone(name));
-// The cart markers are named from the front, opposite the pusher's anatomical left and right.
-const grips = ['GripRight', 'GripLeft'].map(name => farm.cart.group.getObjectByName(name));
+const farmGrip = gripAnatomy(farm);
 const { wheel, radius } = farm.cartRig;
-assert.ok(wrists.every(Boolean) && grips.every(Boolean) && wheel, 'The models have both wrists, both grips and the wheel');
+assert.ok(wrists.every(Boolean) && wheel, 'The models have both wrists and the wheel');
 assert.equal(farm.milkingTools.visible, false, 'The lantern is hidden during the day');
 const initialHeading = farm.cart.group.rotation.y;
 let previousWheel, previousRotation;
 let wheelTravel = 0;
 let turned = false;
-for (let frame = 0; frame * dt <= 14; frame++) {
-  const time = HORSE_DAY + 1 + frame * dt;
+const lapTime = farm.day.legs[0].track.length / farm.day.legs[0].speed;
+for (let frame = 0; frame * dt < lapTime; frame++) {
+  const time = HORSE_DAY + frame * dt;
   update(time, 'day', farm.rest);
   assert.equal(clip(farm.woman), 'Push');
   const axle = point(wheel);
@@ -211,14 +337,115 @@ for (let frame = 0; frame * dt <= 14; frame++) {
     assert.ok(Math.abs(wheel.quaternion.angleTo(previousRotation) * radius - travel) < 0.001, `Wheel rolls with the cart at t=${time}`);
     wheelTravel += travel;
   }
-  for (const [i, wrist] of wrists.entries()) {
-    assert.ok(point(wrist).distanceTo(point(grips[i])) < 0.11, `Wrist ${i + 1} stays on its cart grip at t=${time}`);
-  }
+  checkGrip(farm, farmGrip, time);
   turned ||= Math.cos(farm.cart.group.rotation.y - initialHeading) < Math.SQRT1_2;
   previousWheel = axle;
   previousRotation = wheel.quaternion.clone();
 }
 assert.ok(wheelTravel > 5 && turned, 'The grip check includes travel and a turn');
+const parkTime = HORSE_DAY + lapTime;
+for (let frame = 1; frame <= 10; frame++) update(parkTime + frame * dt, 'day', farm.rest);
+assert.equal(clip(farm.woman), 'Idle');
+checkReleased(farm, farmGrip, true);
+
+const street = streetBarrow;
+const mityai = world.villageHomes.find(({ id }) => id === 'mityai');
+const streetFrame = road.frame(mityai.s), streetHalf = road.zoneAt(mityai.s).width / 2;
+const firstStreetDeparture = HORSE_DAY + 8;
+const streetTarget = street.route.legs[1].at;
+const targetHit = ground.nearestRoad(streetTarget.x, streetTarget.z, 16, road);
+assert.ok(targetHit.s - mityai.s >= 33 && Math.sign(targetHit.lat) === mityai.side, 'The errand leads down the same verge');
+assert.equal(street.woman.group.name, 'urmanly-street-barrow-worker');
+assert.equal(street.cart.group.name, 'urmanly-street-wheelbarrow');
+update(firstStreetDeparture - dt, 'day', streetTarget);
+assert.ok(!street.woman.group.visible && !street.cart.group.visible, 'The street team waits at home before leaving');
+await waitForModel(() => street.cartRig && clip(street.woman) === 'Push', firstStreetDeparture, 'day', streetTarget, 'street team');
+assert.equal(street.departure, firstStreetDeparture);
+assert.equal(street.woman.model.tint, 3, 'The street resident has green clothing');
+assert.notEqual(street.cartRig.wheel, farm.cartRig.wheel);
+assert.notEqual(street.woman.model.bone('LeftHand'), wrists[0]);
+assert.equal(residentLoads.get('woman.glb'), 1);
+assert.equal(residentLoads.get('barrow.glb'), 1);
+
+const streetWheel = street.cartRig.wheel, streetRadius = street.cartRig.radius;
+const streetGrip = gripAnatomy(street);
+const streetBody = street.woman.group.position;
+const streetDepth = p => mityai.side * ((p.x - streetFrame.x) * streetFrame.rx + (p.z - streetFrame.z) * streetFrame.rz) - streetHalf - 4.6;
+const streetYaw = () => street.cart.group.rotation.y;
+const testUaz = { x: 0, z: 0, rot: 0, r: 2.43, hw: 0.97, hd: 2.22, box: true };
+world.colliders.dynamic.push(testUaz);
+const gateCrossings = [[], []];
+let lastStreet, held, pausedFrames = 0, oncoming = false, totalTurn = 0, streetTravel = 0;
+const streetFrames = Math.ceil(street.route.length / dt);
+for (let frame = 0; frame <= streetFrames; frame++) {
+  const elapsed = Math.min(frame * dt, street.route.length - 1e-6);
+  const station = Math.max(mityai.s - 9, mityai.s + 77 - elapsed * 6);
+  const lane = road.frame(station);
+  testUaz.x = lane.x + mityai.side * lane.rx * 1.05;
+  testUaz.z = lane.z + mityai.side * lane.rz * 1.05;
+  testUaz.rot = Math.atan2(-lane.tx, -lane.tz);
+  update(street.departure + elapsed, 'day', testUaz);
+  assert.ok(street.woman.group.visible && street.cart.group.visible, `Street team stays together at t=${elapsed}`);
+  const axle = point(streetWheel), yaw = streetYaw();
+  const rear = streetBody.clone().addScaledVector(new Vector3(Math.sin(yaw), 0, Math.cos(yaw)), -0.225);
+  const front = axle.clone().addScaledVector(new Vector3(Math.sin(yaw), 0, Math.cos(yaw)), 0.55);
+  assert.ok(rural.clear(rear, front, 0.44, true), `The team clears obstacles and the oncoming UAZ at t=${elapsed}`);
+  for (const p of [rear, axle, front]) {
+    const hit = ground.nearestRoad(p.x, p.z, 16, road);
+    assert.ok(hit && mityai.side * hit.lat >= road.zoneAt(hit.s).width / 2 + 0.48, `The full team stays off the lane at t=${elapsed}`);
+  }
+  const carrierAt = new Vector3(carrier.route.at.x, 0, carrier.route.at.z);
+  const axis = new Vector3(front.x - rear.x, 0, front.z - rear.z);
+  const toCarrier = carrierAt.clone().sub(new Vector3(rear.x, 0, rear.z));
+  const fraction = Math.max(0, Math.min(1, toCarrier.dot(axis) / axis.lengthSq()));
+  assert.ok(toCarrier.addScaledVector(axis, -fraction).length() >= 0.76, 'The water carrier has room to pass');
+  assert.ok(Math.abs(axle.y - ground.height(axle.x, axle.z) - streetRadius) < 0.001, 'The street wheel touches the ground');
+  checkGrip(street, streetGrip, elapsed);
+  oncoming ||= Math.abs(ground.nearestRoad(axle.x, axle.z, 16, road).s - station) < 0.5;
+  if (clip(street.woman) === 'Idle') {
+    held ??= { axle, body: streetBody.clone(), spin: streetWheel.quaternion.clone() };
+    assert.ok(held.axle.distanceTo(axle) < 1e-6 && held.body.distanceTo(streetBody) < 1e-6, 'The team stands still at the goal');
+    assert.ok(distance(axle, streetTarget) < 0.001 && streetWheel.quaternion.angleTo(held.spin) < 1e-6);
+    pausedFrames++;
+  }
+  if (lastStreet) {
+    const travel = axle.distanceTo(lastStreet.axle), turn = Math.abs(Math.atan2(Math.sin(yaw - lastStreet.yaw), Math.cos(yaw - lastStreet.yaw)));
+    assert.ok(turn < 0.09, `Street heading changes smoothly at t=${elapsed}`);
+    assert.ok(Math.abs(streetWheel.quaternion.angleTo(lastStreet.spin) * streetRadius - travel) < 0.001);
+    for (const [i, p] of [streetBody, axle].entries()) {
+      const old = i === 0 ? lastStreet.body : lastStreet.axle;
+      if (Math.sign(streetDepth(old)) === Math.sign(streetDepth(p))) continue;
+      const along = (p.x - streetFrame.x) * streetFrame.tx + (p.z - streetFrame.z) * streetFrame.tz;
+      if (Math.abs(along) > 8) continue; // Away from this fence segment the street bends.
+      assert.ok(Math.abs(along) < 2, 'The team crosses the fence line inside Mityai’s open gate');
+      gateCrossings[i].push(Math.sign(streetDepth(p)));
+    }
+    totalTurn += turn;
+    streetTravel += travel;
+  }
+  lastStreet = { axle, yaw, body: streetBody.clone(), spin: streetWheel.quaternion.clone() };
+}
+world.colliders.dynamic.splice(world.colliders.dynamic.indexOf(testUaz), 1);
+assert.deepEqual(gateCrossings, [[-1, 1], [-1, 1]], 'The pusher and wheel travel through the gate in both directions');
+assert.ok(streetDepth(lastStreet.body) > 4 && streetDepth(lastStreet.axle) > 4, 'Both return well inside the yard');
+assert.ok(oncoming && streetTravel > 90 && totalTurn > Math.PI && pausedFrames * dt >= 19.9);
+for (const time of [street.departure + street.route.length + dt, HORSE_DAY + 240, HORSE_DAY + 359]) {
+  update(time, 'day', streetTarget);
+  assert.ok(!street.woman.group.visible && !street.cart.group.visible, 'The resident spends a long interval back in the yard');
+}
+update(HORSE_DAY + 390, 'day', streetTarget);
+assert.ok(street.woman.group.visible, 'The resident sometimes goes out again during the day');
+update(firstStreetDeparture + 34, 'day', streetTarget);
+const seekPoint = point(streetWheel), seekSpin = streetWheel.quaternion.clone();
+update(firstStreetDeparture + 34, 'day', streetTarget, 0);
+assert.ok(point(streetWheel).distanceTo(seekPoint) < 1e-6 && streetWheel.quaternion.angleTo(seekSpin) < 1e-6, 'A paused clock holds the street pose');
+checkGrip(street, streetGrip, 34);
+update(firstStreetDeparture + 34, 'day', { x: 0, z: 0 });
+assert.ok(!street.woman.group.visible && !street.cart.group.visible);
+update(firstStreetDeparture + 34, 'day', streetTarget);
+assert.ok(street.woman.group.visible && point(streetWheel).distanceTo(seekPoint) < 1e-6, 'Range culling preserves the schedule');
+update(HORSE_EVENING + 30, 'evening', streetTarget);
+assert.ok(!street.woman.group.visible && !street.cart.group.visible, 'The street resident stays home in the evening');
 
 update(HORSE_EVENING - dt, 'day', farm.rest);
 const dayEnd = farm.woman.group.position.clone();
@@ -239,6 +466,7 @@ for (let frame = 1; frame * dt <= 9; frame++) {
   update(time, 'evening', farm.cowAt);
   if (time < HORSE_EVENING + 7) continue;
   assert.equal(clip(farm.woman), 'Milk');
+  checkReleased(farm, farmGrip);
   assert.ok(farm.cow.group.visible && point(farm.cow.group).distanceTo(cowPosition) < 0.001, 'The cow stands still during milking');
   for (const [i, wrist] of wrists.entries()) {
     const hand = point(wrist);
@@ -353,3 +581,40 @@ for (let i = 0; i < 60; i++) nyuraTick(van, 'morning');
 assert.ok(clip(neighbour) === 'Walk' && nyura.metres > 0, 'On later mornings she returns to the yard after the van passes');
 
 console.log('PASS: rural routes, conversation, benches, boy and geese, cart and milking contact, lantern, Nyura’s greeting and shelter.');
+class VariantWorld extends World {
+  buildUrmanly(bucket, rng, colliders) {
+    rng(); rng(); // Exercise an alternate seeded layout without changing the production RNG stream.
+    super.buildUrmanly(bucket, rng, colliders);
+  }
+}
+const variant = new VariantWorld(new Ground(), createTextures());
+const variantRural = variant.ruralResidents;
+const variantMityai = variant.villageHomes.find(({ id }) => id === 'mityai');
+assert.notEqual(variantMityai.s, mityai.s);
+const variantStreet = variantRural.streetBarrow;
+assert.ok(variantStreet, 'The route adapts to a shifted village layout');
+const variantStop = variantStreet.route.legs[1].at;
+variantRural.update(0, HORSE_DAY, 'day', variantStop.x, variantStop.z);
+const variantClips = new Set();
+let variantAnatomy;
+for (let elapsed = 0; elapsed < variantStreet.route.length; elapsed += .075) {
+  variantRural.update(.075, variantStreet.departure + elapsed, 'day', variantStop.x, variantStop.z);
+  assert.ok(variantStreet.cartRig && variantStreet.woman.group.visible);
+  variantAnatomy ??= gripAnatomy(variantStreet);
+  checkGrip(variantStreet, variantAnatomy, elapsed);
+  variantClips.add(clip(variantStreet.woman));
+}
+assert.deepEqual([...variantClips].sort(), ['Idle', 'Push']);
+const variantFarm = variantRural.farm;
+assert.ok(variantFarm, 'The shifted layout has a farm barrow routine');
+const variantLap = variantFarm.day.legs[0];
+let variantFarmAnatomy;
+for (let elapsed = 0; elapsed < variantLap.track.length / variantLap.speed; elapsed += dt) {
+  variantRural.update(dt, HORSE_DAY + elapsed, 'day', variantFarm.rest.x, variantFarm.rest.z);
+  assert.ok(variantFarm.cartRig && clip(variantFarm.woman) === 'Push');
+  variantFarmAnatomy ??= gripAnatomy(variantFarm);
+  checkGrip(variantFarm, variantFarmAnatomy, elapsed);
+}
+
+console.log(`Grip: ${gripEvidence.samples} hand-frames, max palm gap ${(gripEvidence.maxPalmGap * 1000).toFixed(1)} mm, max wrist bend ${(Math.acos(gripEvidence.minFlex) * 180 / Math.PI).toFixed(1)}°.`);
+console.log('PASS: rural routes, street cart trip and clearances, culling, clock, bench reservations, boy and geese, farm cart, milking and lantern.');

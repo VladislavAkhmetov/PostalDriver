@@ -9,6 +9,7 @@ import { Smoker } from './Smoking';
 import { Dashboard, DASH_CONTROLS } from './Dashboard';
 import { addCabinDocuments, DOCUMENT_CONTACT, makeDocumentAtlas } from './CabinDocuments';
 import { addCabinStructure, cabinOutline, cabinCushion, SIDE_MIRRORS, SIDE_WINDOW, makeCabinVinyl, sideWindowPane, WINDSCREEN, windscreenSlantHeight, windscreenZ } from './CabinStructure';
+import { buildInspectionCard } from './InspectionCard';
 import { WindowWinder } from './WindowWinder';
 
 /** Driver eye in vehicle space (y=0 is 0.75 m above ground, forward is -Z). */
@@ -794,6 +795,9 @@ export class Cabin {
     const seal = new THREE.Mesh(bendGeo(new THREE.ShapeGeometry(ring)), M('#0c0c0c'));
     seal.position.z = 0.01;
     frame.add(panelM, seal);
+
+    // Inside the glass by the rounded passenger-side seal, beyond the wiper's reach.
+    frame.add(buildInspectionCard(.725, glassHeight - .113, x => bend(x) + .004, 6));
   }
 
   private buildMirrors(): void {
@@ -1012,7 +1016,7 @@ export class Cabin {
   toggleWipers(): void { this.wipersOn = !this.wipersOn; }
   toggleVent(): void { this.ventOn = !this.ventOn; }
 
-  /** Period keepsakes: pennant, TO coupon, a postal card in the windscreen. */
+  /** Period keepsakes: pennant and a postal card in the windscreen. */
   private buildTrinkets(): void {
     const canvasTex = (w: number, h: number, draw: (g: CanvasRenderingContext2D) => void) => {
       const c = makeCanvas(w, h);
@@ -1048,18 +1052,6 @@ export class Cabin {
     }
     hanger.add(pennant, cordBucket.build({ cord: M('#c7a452') }, 'award-cord'));
     this.award.add(hanger);
-
-    // TO coupon stuck inside the glass, lower corner of the right pane
-    const to = canvasTex(32, 32, (g) => {
-      g.fillStyle = '#f2ecd2'; g.beginPath(); g.arc(16, 16, 15, 0, 7); g.fill();
-      g.strokeStyle = '#2a5aa8'; g.lineWidth = 2; g.beginPath(); g.arc(16, 16, 13, 0, 7); g.stroke();
-      g.fillStyle = '#2a5aa8'; g.font = 'bold 9px sans-serif'; g.textAlign = 'center'; g.fillText('ТО', 16, 14);
-      g.fillStyle = '#a81e1a'; g.font = 'bold 8px sans-serif'; g.fillText('1998', 16, 24);
-    });
-    const coupon = new THREE.Mesh(new THREE.PlaneGeometry(0.06, 0.06), new THREE.MeshBasicMaterial({ map: to, alphaTest: 0.5, color: '#cfcfc8', side: THREE.DoubleSide }));
-    coupon.position.set(0.12, 0.575, windscreenZ(.12,.575)+.010);
-    coupon.rotation.x = WINDSCREEN.angle;
-    this.group.add(coupon);
 
     // cardboard "ПОЧТА" card leaning on the right pane, seen from behind: the
     // marker lettering shows through mirrored, two strips of yellowed tape

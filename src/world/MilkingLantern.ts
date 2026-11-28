@@ -62,7 +62,7 @@ export function makeMilkingLantern(): THREE.Group {
   const handle = part('handle', new THREE.TorusGeometry(0.068, 0.0035, 5, 14, Math.PI), wire, 0, 0.822);
   handle.rotation.x = 0.18;
 
-  const light = new THREE.PointLight(0xffa244, 2.0, 5.5, 1.2);
+  const light = new THREE.PointLight(0xffbc7c, 2.7, 5.5, 1.55);
   light.name = 'lantern-light';
   light.position.set(0, 0.735, 0);
   group.add(light);

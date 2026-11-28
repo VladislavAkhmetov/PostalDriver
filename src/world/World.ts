@@ -20,6 +20,7 @@ import {
   pole, postOffice, shed, shop, signPost, streetLamp, waterTower, well, woodpile, bench, T, boxCollider,
 } from './Props';
 import { buildFarmyard, farmCowPlaces, farmyardFootprint } from './Farmyard';
+import { rinatPalisade } from './RinatPalisade';
 import { Railway, RailSound } from './Railway';
 import { BILLBOARDS, billboard, billboardTex, cafe, chimney, crossingBooth, gaiPost, gasStation, grainElevator, pylon, stela, vendorStall } from './Roadside';
 import { Traffic, TrafficSound } from './Traffic';
@@ -354,7 +355,7 @@ export class World {
     const DS = THREE.DoubleSide;
     this.mats = {
       lapSiding: L(T.lapSiding), honeyLogs: L(T.honeyLogs),
-      flat: L(), logs: L(T.logs), boards: L(T.boards), brickRed: L(T.brickRed), brickWhite: L(T.brickWhite),
+      flat: L(), logs: L(T.logs), boards: L(T.boards), paintedBoards: L(T.paintedBoards), brickRed: L(T.brickRed), brickWhite: L(T.brickWhite),
       slate: L(T.slate, { side: DS }), metalRoof: L(T.metalRoof, { side: DS }), plaster: L(T.plaster), concrete: L(T.concrete),
       rust: L(T.rust, { side: DS }), hay: L(T.hay), planks: L(T.planks), woodEnds: L(T.woodEnds),
       picket: L(T.picket, { alphaTest: 0.5, side: DS }),
@@ -1377,13 +1378,13 @@ export class World {
    * A run of 0.8 m or more still draws exactly one story random (the tint); a shorter run used to be
    * dropped and must not draw one, or every later yard shifts.
    */
-  private fenceAlong(b: Bucket, s0: number, s1: number, lat: number, r: RNG, solid = false, road: Road = this.ground.main, originalLength = s1 - s0): void {
+  private fenceAlong(b: Bucket, s0: number, s1: number, lat: number, r: RNG, style: boolean | 'rinat' = false, road: Road = this.ground.main, originalLength = s1 - s0): void {
     const tint = originalLength >= 0.8 ? r() : 0.37;
-    this.fenceRun(b, s0, s1, lat, solid, road, () => tint);
+    this.fenceRun(b, s0, s1, lat, style, road, () => tint);
   }
 
   /** The same run with the tint already chosen. Does not touch the story RNG. */
-  private fenceRun(b: Bucket, s0: number, s1: number, lat: number, solid: boolean, road: Road, roll: RNG = () => 0.37): void {
+  private fenceRun(b: Bucket, s0: number, s1: number, lat: number, style: boolean | 'rinat', road: Road, roll: RNG = () => 0.37): void {
     if (s1 - s0 < 0.2) return;
     const pieces = Math.ceil((s1 - s0) / 4);
     let start = this.placeOn(road, s0, lat);
@@ -1392,7 +1393,10 @@ export class World {
       const dx = end.x - start.x, dz = end.z - start.z;
       const len = Math.hypot(dx, dz);
       const fp = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2, z: (start.z + end.z) / 2, rot: Math.atan2(-dz, dx) };
-      if (solid) boardFence(b, fp, len, roll); else fence(b, fp, len, roll);
+      // On Rinat's left frontage +X follows increasing station and +Z faces the road.
+      if (style === 'rinat') rinatPalisade(b, fp, len, end.y - start.y);
+      else if (style) boardFence(b, fp, len, roll);
+      else fence(b, fp, len, roll);
       this.colliders.add(boxCollider(fp, 0, 0, len, 0.3));
       start = end;
     }
@@ -2117,12 +2121,12 @@ export class World {
         // tint threshold (that draw is the story's random stream).
         const p0 = hs - w / 2 - 0.2, p1 = hs + w / 2 + 0.2, g0 = gs - gw / 2, g1 = gs + gw / 2;
         const firstRunLength = Math.min(p0, g0) - 0.1 - (s + 0.3);
-        this.fenceAlong(b, s + 0.05, Math.min(p0, gs - 2.48) + 0.02, side * FL, r, true, road, firstRunLength);
-        this.fenceAlong(b, p0, p1, side * FL, r, false, road);
+        this.fenceAlong(b, s + 0.05, Math.min(p0, gs - 2.48) + 0.02, side * FL, r, rinatHome ? 'rinat' : true, road, firstRunLength);
+        this.fenceAlong(b, p0, p1, side * FL, r, rinatHome ? 'rinat' : false, road);
         if (abandoned) this.fenceAlong(b, g0, g1, side * FL, r, true, road);
         else {
           const open = mityaiHome || rinatHome;
-          folkGate(b, gate, m, cols, open);
+          folkGate(b, gate, m, cols, rinatHome ? 'rinat' : open);
           if (open) this.streetApproach(gs, side, gate, 'drive', rinatHome ? 4.9 : 5.9);
           else if (aliaHome) this.streetApproach(gs, side, gate, 'closedDrive', 0.12);
           else {
@@ -2130,7 +2134,7 @@ export class World {
           }
         }
         const lastRunLength = s + plotW - 0.3 - (Math.max(p1, g1) + 0.1);
-        this.fenceAlong(b, Math.max(p1, gs + 2.48) - 0.02, s + plotW - 0.05, side * FL, r, true, road, lastRunLength);
+        this.fenceAlong(b, Math.max(p1, gs + 2.48) - 0.02, s + plotW - 0.05, side * FL, r, rinatHome ? 'rinat' : true, road, lastRunLength);
         // rowan or lilac in the palisade (on the empty yard, nettles and a self-sown birch)
         tree('bush', on(hs + rand(r, -w / 3, w / 3), side * (FL + 0.8)), rand(r, 2.6, 3.6));
         if (abandoned) {

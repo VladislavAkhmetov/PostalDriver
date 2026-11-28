@@ -2,7 +2,7 @@ import { build } from 'esbuild';
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { Box3, Color, Vector3 } from 'three';
+import { Box3, Color, DoubleSide, MeshBasicMaterial, Raycaster, Vector3 } from 'three';
 
 // Fence frontage along the village streets: curve pieces, gate joints, plot seams, herd slots.
 const result = await build({
@@ -356,7 +356,8 @@ if (gateKinds.size < 3) throw new Error(`expected all 3 kainly gate footprints, 
 
 const home = world();
 const cols = [];
-home.buildUrmanly(bucket, mulberry32(1), cols);
+const homeBucket = new Bucket(32);
+home.buildUrmanly(homeBucket, mulberry32(1), cols);
 for (const c of cols) home.colliders.add(c);
 assert.deepEqual(home.villageHomes.map(h => h.id).sort(), ['alia', 'mityai', 'rafail', 'rinat']);
 const v = ground.homeMarks.village, road = ground.homeRoad;
@@ -370,5 +371,38 @@ for (const side of [-1, 1]) {
 }
 assert.equal(homeBad.length, 0, `urmanly open fence: ${homeBad.slice(0, 8).join('; ')}`);
 assertPiecesFollow(home.recorded, r0 => r0 === road);
+
+// Collider coverage alone cannot detect an opaque wooden screen above the milking stool.
+const rinat = home.villageHomes.find(h => h.id === 'rinat');
+const lat = rinat.side * (road.zoneAt(v + 20).width / 2 + 4.6);
+const material = new MeshBasicMaterial({ side: DoubleSide });
+const frontage = homeBucket.build({ boards: material, paintedBoards: material, flat: material, picket: material }).children;
+const beam = new Raycaster();
+function hitsFrontage(from, to) {
+  beam.far = from.distanceTo(to);
+  beam.set(from, to.clone().sub(from).normalize());
+  return beam.intersectObjects(frontage, false).length;
+}
+for (const direction of [-1, 1]) {
+  let blocked = 0, samples = 0;
+  for (let i = 0; i <= 70; i++) {
+    const ds = 3.25 + i * .039;
+    const f = road.frame(rinat.s + direction * ds);
+    const x = f.x + f.rx * lat, z = f.z + f.rz * lat, y = ground.terrainAt(x, z);
+    const across = h => hitsFrontage(new Vector3(x - .33 * f.rx, y + h, z - .33 * f.rz),
+      new Vector3(x + .33 * f.rx, y + h, z + .33 * f.rz));
+    assert.equal(across(1.18), 0, `Rinat's street fence obscures the view at ${direction * ds} m`);
+    if (across(.83)) blocked++;
+    samples++;
+  }
+  assert(blocked / samples >= .50 && blocked / samples <= .85,
+    `Expected substantial boards and open gaps at 83 cm on side ${direction}, saw ${blocked}/${samples} boards`);
+}
+const gate = home.placeOn(road, rinat.s, lat);
+const gatePoint = (x, y, z) => new Vector3(gate.x + x * Math.cos(gate.rot) + z * Math.sin(gate.rot),
+  gate.y + y, gate.z - x * Math.sin(gate.rot) + z * Math.cos(gate.rot));
+assert.equal(hitsFrontage(gatePoint(-2.7, 1.18, -1.2), gatePoint(2.7, 1.18, -1.2)), 0, 'Rinat’s open gate leaves obscure the view');
+assert([-.84, -.9, -.96, -1.02, -1.08, -1.14, -1.20].some(z =>
+  hitsFrontage(gatePoint(-2.7, .83, z), gatePoint(2.7, .83, z)) >= 4), 'Both open gate leaves need full-height pickets');
 
 console.log(`PASS: village fence frontage, ${checkedLeaves} leaves in ${entrances.length} cafe yard entrances, ${built.sosGates.length} Sosnovka herd slots, Urmanly yards ${home.villageHomes.map(h => h.id).join(',')}.`);

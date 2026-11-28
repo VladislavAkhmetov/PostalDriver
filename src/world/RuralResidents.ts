@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp, mulberry32, smoothstep } from '../core/math';
 import { Animal } from './Animals';
+import { BarrowGrip, barrowHandles } from './BarrowGrip';
 import { makeMilkingLantern } from './MilkingLantern';
 import type { Road } from './Ground';
 import { HORSE_DAY, HORSE_EVENING } from './HorseErrands';
@@ -12,7 +13,8 @@ type Point = { x: number; z: number };
 type Phase = 'morning' | 'day' | 'evening' | 'night';
 type Kind = 'woman' | 'granny' | 'boy' | 'water-carrier' | 'barrow';
 type Clip = 'Idle' | 'Walk' | 'Run' | 'Sit' | 'Push' | 'Milk';
-type Leg = { track: Track; clip: Clip; speed: number } | { at: Point; yaw: number; clip: Clip; seconds: number; talk?: boolean };
+type Leg = { track: Track; clip: Clip; speed: number; heading?: (progress: number) => number }
+  | { at: Point; yaw: number; clip: Clip; seconds: number; talk?: boolean };
 
 const VIEW = 110;
 const WARM_VIEW = 125;
@@ -54,7 +56,8 @@ class Track {
   reverse(): Track { return new Track(this.points.slice().reverse()); }
 }
 
-const move = (track: Track, speed: number, clip: Clip = 'Walk'): Leg => ({ track, speed, clip });
+const move = (track: Track, speed: number, clip: Clip = 'Walk', heading?: (progress: number) => number): Leg =>
+  ({ track, speed, clip, heading });
 const rest = (at: Point, yaw: number, seconds: number, clip: Clip = 'Idle', talk = false): Leg => ({ at, yaw, seconds, clip, talk });
 
 class Routine {
@@ -93,7 +96,7 @@ class Routine {
         leg.track.at(d, this.at);
         leg.track.at(d - 0.24, this.behind);
         leg.track.at(d + 0.24, this.ahead);
-        this.yaw = facing(this.behind, this.ahead);
+        this.yaw = leg.heading?.(d / leg.track.length) ?? facing(this.behind, this.ahead);
       } else {
         this.at.x = leg.at.x;
         this.at.z = leg.at.z;
@@ -203,9 +206,14 @@ interface Nyura {
   hornWas: boolean;
   wave: number;
 }
-interface Farm {
+interface BarrowTeam {
   woman: Actor;
   cart: Actor;
+  cartRig?: CartRig;
+  handGrip?: BarrowGrip;
+}
+
+interface Farm extends BarrowTeam {
   cow?: Animal;
   cowAt: Point;
   cowYaw: number;
@@ -214,7 +222,30 @@ interface Farm {
   day: Routine;
   settle: Routine;
   milkingTools: THREE.Group;
-  cartRig?: CartRig;
+}
+
+interface StreetBarrow extends BarrowTeam {
+  route: Routine;
+  cycle: number;
+  departure: number;
+}
+
+type CartPose = { mode: 'push'; axle?: Point } | { mode: 'parked'; at: Point; yaw: number };
+
+const STREET_PERIOD = 360;
+const STREET_AXLE_LEAD = 1.135;
+const STREET_CART_PITCH = 0.33;
+const STREET_MARGIN = 0.44;
+
+// Capsule enclosing the pusher and the pitched author's cart, measured from the wheel axle.
+function streetFootprint(axle: Point, yaw: number): [Point, Point] {
+  return [offset(axle, yaw, 0, -1.36), offset(axle, yaw, 0, 0.55)];
+}
+
+function distanceToSegment(p: Point, a: Point, b: Point): number {
+  const x = b.x - a.x, z = b.z - a.z;
+  const t = clamp(((p.x - a.x) * x + (p.z - a.z) * z) / (x * x + z * z), 0, 1);
+  return distance(p, between(a, b, t));
 }
 
 const hands = ['Left', 'Right'] as const;
@@ -242,7 +273,9 @@ function reach(actor: Actor, side: typeof hands[number], target: THREE.Vector3):
   placeLimb(upper, lower, hand, target);
 }
 
-function placeLimb(upper: THREE.Object3D, lower: THREE.Object3D, hand: THREE.Object3D, target: THREE.Vector3): void {
+function placeLimb(
+  upper: THREE.Object3D, lower: THREE.Object3D, hand: THREE.Object3D, target: THREE.Vector3, elbowDirection?: THREE.Vector3,
+): void {
   upper.getWorldPosition(wShoulder);
   lower.getWorldPosition(wElbow);
   hand.getWorldPosition(wWrist);
@@ -251,7 +284,10 @@ function placeLimb(upper: THREE.Object3D, lower: THREE.Object3D, hand: THREE.Obj
   if (a < 0.01 || b < 0.01 || axis.lengthSq() < 1e-6) return;
   const d = clamp(axis.length(), Math.abs(a - b) + 0.001, a + b - 0.001);
   axis.normalize();
-  pole.subVectors(wElbow, wShoulder).addScaledVector(axis, -pole.dot(axis));
+  // The grip supplies its own bend hint to align the forearm with the palm.
+  if (elbowDirection) pole.copy(elbowDirection);
+  else pole.subVectors(wElbow, wShoulder);
+  pole.addScaledVector(axis, -pole.dot(axis));
   if (pole.lengthSq() < 1e-6) pole.copy(UP).negate().addScaledVector(axis, axis.y);
   pole.normalize();
   const along = (a * a + d * d - b * b) / (2 * d);
@@ -284,7 +320,6 @@ interface CartRig {
   wheel: THREE.Object3D;
   axle: THREE.Vector3;
   radius: number;
-  grips: [THREE.Vector3, THREE.Vector3];
   base: THREE.Quaternion;
   previousAxle: THREE.Vector3;
   previousMetres: number;
@@ -293,7 +328,7 @@ interface CartRig {
 }
 const cartRotation = new THREE.Quaternion(), roll = new THREE.Quaternion();
 const cartAxis = new THREE.Vector3(1, 0, 0);
-const wheelWorld = new THREE.Vector3(), axleOffset = new THREE.Vector3(), target = new THREE.Vector3();
+const wheelWorld = new THREE.Vector3(), axleOffset = new THREE.Vector3();
 const gripMiddle = new THREE.Vector3(), leftWrist = new THREE.Vector3(), rightWrist = new THREE.Vector3();
 const udderPoint = new THREE.Vector3();
 const NYURA_WAVE = 2.4;
@@ -320,7 +355,7 @@ function milkingTools(): THREE.Group {
   const base = new THREE.Mesh(new THREE.CylinderGeometry(0.103, 0.103, 0.014, 12), metal);
   base.position.set(0, 0.014, 0.69);
   const lantern = makeMilkingLantern();
-  lantern.position.set(-0.95, 0, 0.20);
+  lantern.position.set(0.73, 0, 0.15);
   group.add(pail, base, lantern);
   return group;
 }
@@ -330,23 +365,9 @@ function cartRig(g: THREE.Group): CartRig | undefined {
   if (!wheel) return;
   g.updateWorldMatrix(true, true);
   const axle = g.worldToLocal(wheel.getWorldPosition(new THREE.Vector3()));
-  const gBounds = new THREE.Box3().setFromObject(g);
-  const left = g.getObjectByName('GripLeft'), right = g.getObjectByName('GripRight');
-  const handles = g.getObjectByName('Handles');
-  const width = gBounds.max.x - gBounds.min.x;
-  const middle = handles ? g.worldToLocal(handles.getWorldPosition(new THREE.Vector3()))
-    : new THREE.Vector3(0, 0.61, -0.43);
-  const grips: CartRig['grips'] = [middle.clone(), middle.clone()];
-  grips[0].x -= Math.min(0.23, width * 0.32);
-  grips[1].x += Math.min(0.23, width * 0.32);
-  if (left && right) {
-    g.worldToLocal(left.getWorldPosition(grips[0]));
-    g.worldToLocal(right.getWorldPosition(grips[1]));
-    if (grips[0].x > grips[1].x) grips.reverse();
-  }
   // The standing GLB is level, with the wheel already touching the ground.
   return {
-    wheel, axle, radius: Math.max(0.07, axle.y), grips, base: wheel.quaternion.clone(),
+    wheel, axle, radius: Math.max(0.07, axle.y), base: wheel.quaternion.clone(),
     previousAxle: new THREE.Vector3(), previousMetres: NaN, travelled: 0, pitch: 0,
   };
 }
@@ -357,6 +378,7 @@ export class RuralResidents {
   private readonly nyura?: Nyura;
   private readonly boy?: { actor: Actor; route: Routine; delay: number };
   private readonly farm?: Farm;
+  private readonly streetBarrow?: StreetBarrow;
   private readonly benches: BenchGroup[] = [];
   private readonly pairs: Pair[] = [];
   private readonly observer = { x: 0, z: 0, vx: 0, vz: 0, honk: false };
@@ -374,6 +396,7 @@ export class RuralResidents {
     this.carrier = this.buildCarrier();
     this.nyura = this.buildNyura();
     this.farm = this.buildFarm();
+    this.streetBarrow = this.buildStreetBarrow();
     this.boy = this.buildBoy(r);
     this.buildGatherings(r);
   }
@@ -540,8 +563,12 @@ export class RuralResidents {
       for (const shift of [0, 0.65, -0.65, 1.3, -1.3]) {
         // The cot stays at the open gate. Use the clear side of the house behind it.
         const p = (ds: number, depth: number) => at(sign * ds, depth + shift);
-        const cowAt = p(3.05, 4.75), cowYaw = facing(p(4, 4.75), p(2, 4.75));
-        const milk = p(3.54, 3.89), milkYaw = facing(milk, p(3.54, 4.75));
+        // Turn the stall towards the street so the moving hands and pail show in profile.
+        const stallAngle = -0.86;
+        const cowAt = p(3.05, 4.75), seat = p(3.54, 3.89);
+        const cowYaw = facing(p(4, 4.75), p(2, 4.75)) + stallAngle;
+        const milk = offset(cowAt, stallAngle, seat.x - cowAt.x, seat.z - cowAt.z);
+        const milkYaw = facing(seat, p(3.54, 4.75)) + stallAngle;
         const restAt = p(3.9, 6.85);
         const loop = [restAt, p(6.7, 6.85), p(6.7, 10), p(2.6, 10), p(2.6, 7.15), p(3.1, 6.85), restAt];
         const walkToCow = [restAt, p(4.9, 5.5), p(4.9, 3.85), milk];
@@ -575,6 +602,84 @@ export class RuralResidents {
           woman: new Actor(this.group, 'woman', 'urmanly-farm-woman'),
           cart: new Actor(this.group, 'barrow', 'urmanly-farm-wheelbarrow'),
           cowAt, cowYaw, rest: restAt, parkYaw, day, settle, milkingTools: tools,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  private buildStreetBarrow(): StreetBarrow | undefined {
+    const { ground, people } = this.world, road = ground.homeRoad;
+    const house = this.world.villageHomes.find(h => h.id === 'mityai');
+    if (!house) return;
+    const { s, side } = house;
+    const at = (station: number, verge: number) => roadside(road, station, side * (road.zoneAt(station).width / 2 + verge));
+    const fits = (axle: Point, yaw: number) => {
+      const [rear, front] = streetFootprint(axle, yaw);
+      return [rear, axle, front].every(p => {
+        const hit = ground.nearestRoad(p.x, p.z, 16, road);
+        return hit && side * hit.lat >= road.zoneAt(hit.s).width / 2 + STREET_MARGIN + 0.06;
+      }) && this.clear(rear, front, STREET_MARGIN, true)
+        && people.every(p => distanceToSegment(p.group.position, rear, front) >= STREET_MARGIN + 0.32);
+    };
+    const safe = (route: Routine) => {
+      const samples = Math.ceil(route.length / 0.12);
+      for (let i = 0; i <= samples; i++) {
+        route.sample(route.length * i / samples, false);
+        if (!fits(route.at, route.yaw)) return false;
+      }
+      return true;
+    };
+
+    // Measure from the real street gate. The narrow straight slot runs between the sidecar and an open leaf.
+    const gateLane = 1.55, outwardLane = 1.4, returnLane = 2.9;
+    const control = (station: number, verge: number) => {
+      const { x, z } = at(station, verge);
+      return new THREE.Vector2(x, z);
+    };
+    for (const slot of [1.77, -1.77, 1.73, -1.73, 1.81, -1.81]) {
+      const gateS = s + slot, vergeS = gateS + 1.5;
+      const mouth = new THREE.CubicBezierCurve(
+        control(gateS, 2.9), control(gateS, 2.06), control(gateS + 0.6, gateLane), control(vergeS, gateLane),
+      );
+      const yard = at(gateS, 4.6 + 5.7);
+      const approach = [yard, ...mouth.getPoints(32).map(({ x, y: z }) => ({ x, z }))];
+      const gateTrack = new Track(approach);
+      if (!safe(new Routine([move(gateTrack, 0.8), move(gateTrack.reverse(), 0.8)]))) continue;
+
+      for (const reach of [46, 42, 38, 34]) {
+        const targetS = s + reach;
+        if (targetS > road.length - 12) continue;
+        const verge = (lane: number, transitionStart: number, transitionEnd: number) => {
+          const count = Math.ceil(targetS - vergeS);
+          return Array.from({ length: count }, (_, i) => {
+            const station = THREE.MathUtils.lerp(vergeS, targetS, (i + 1) / count);
+            const blend = THREE.MathUtils.smoothstep(station - s, transitionStart, transitionEnd);
+            return at(station, THREE.MathUtils.lerp(gateLane, lane, blend));
+          });
+        };
+        const outward = new Track([...approach, ...verge(outwardLane, 8, 19)]);
+        const inbound = new Track([...approach, ...verge(returnLane, 16, 30)]).reverse();
+        const f = road.frame(targetS), middle = at(targetS, (outwardLane + returnLane) / 2);
+        const radius = (returnLane - outwardLane) / 2;
+        const arc = new Track(Array.from({ length: 33 }, (_, i) => {
+          const t = i * Math.PI / 32, along = radius * Math.sin(t), across = -side * radius * Math.cos(t);
+          return { x: middle.x + f.tx * along + f.rx * across, z: middle.z + f.tz * along + f.rz * across };
+        }));
+        const stop = outward.points[outward.points.length - 1];
+        const turnHeading = (progress: number) => {
+          const t = progress * Math.PI, along = Math.cos(t), across = side * Math.sin(t);
+          return Math.atan2(f.tx * along + f.rx * across, f.tz * along + f.rz * across);
+        };
+        const route = new Routine([
+          move(outward, 0.8, 'Push'), rest(stop, turnHeading(0), 20),
+          move(arc, 0.52, 'Push', turnHeading), move(inbound, 0.8, 'Push'),
+        ]);
+        if (!safe(route)) continue;
+        return {
+          woman: new Actor(this.group, 'woman', 'urmanly-street-barrow-worker', 0, 3),
+          cart: new Actor(this.group, 'barrow', 'urmanly-street-wheelbarrow'),
+          route, cycle: NaN, departure: Infinity,
         };
       }
     }
@@ -640,11 +745,13 @@ export class RuralResidents {
     const seek = !Number.isFinite(this.lastTime) || Math.abs(time - this.lastTime) > Math.max(0.5, dt * 2);
     const phaseStart = phase !== this.lastPhase;
     const newMorning = time < this.lastTime || (phaseStart && phase === 'morning');
+    const streetSeek = seek || phaseStart || time < this.lastTime;
     this.lastTime = time;
     this.lastPhase = phase;
     this.observer.x = px;
     this.observer.z = pz;
     if (nyuraFrame) this.updateNyura(dt, time, phase, newMorning, nyuraFrame);
+    this.updateStreetBarrow(dt, time, phase, streetSeek);
     this.updateCarrier(dt, time, phase, seek);
     this.updateFarm(dt, time, phase, seek, phaseStart);
     const boy = this.boy;
@@ -768,9 +875,57 @@ export class RuralResidents {
     this.speaking = talk;
   }
 
+  private streetDeparture(route: Routine, start: number): number {
+    const carrier = this.carrier?.route;
+    // At fixed daytime, the carrier's own cycle keeps running. Pick a clear departure in each window.
+    for (let delay = 8; delay + route.length + 100 <= STREET_PERIOD; delay += 8) {
+      if (!carrier) return start + delay;
+      const steps = Math.ceil(route.length / 0.25);
+      let clear = true;
+      for (let i = 0; i <= steps && clear; i++) {
+        const t = route.length * i / steps;
+        route.sample(t, false);
+        carrier.sample(start + delay + t);
+        const [rear, front] = streetFootprint(route.at, route.yaw);
+        clear = distanceToSegment(carrier.at, rear, front) >= 0.94;
+      }
+      if (clear) return start + delay;
+    }
+    return Infinity;
+  }
+
+  private updateStreetBarrow(dt: number, time: number, phase: Phase, seek: boolean): void {
+    const team = this.streetBarrow;
+    if (!team) return;
+    team.handGrip?.release();
+    const cycle = Math.floor((time - HORSE_DAY) / STREET_PERIOD);
+    if (phase === 'day' && cycle >= 0 && cycle !== team.cycle) {
+      team.cycle = cycle;
+      team.departure = this.streetDeparture(team.route, HORSE_DAY + cycle * STREET_PERIOD);
+    }
+    const elapsed = time - team.departure;
+    const route = team.route;
+    if (phase === 'day' && cycle >= 0 && elapsed >= 0 && elapsed <= route.length) {
+      route.sample(elapsed, false);
+      const p = offset(route.at, route.yaw, 0, -STREET_AXLE_LEAD);
+      const ground = this.world.ground;
+      const range = distance(p, this.observer);
+      team.woman.draw(p, ground.height(p.x, p.z), route.yaw, route.clip, dt, range, true);
+      team.cart.draw(route.at, ground.height(route.at.x, route.at.z), route.yaw, 'Idle', 0, range, true);
+      if (range <= VIEW && team.woman.group.children.length && team.cart.group.children.length) {
+        this.updateCart(team, route.metres, seek, dt, { mode: 'push', axle: route.at });
+        return;
+      }
+    }
+    team.woman.hide();
+    team.cart.hide();
+    if (team.cartRig) team.cartRig.previousMetres = NaN;
+  }
+
   private updateFarm(dt: number, time: number, phase: Phase, seek: boolean, phaseStart: boolean): void {
     const f = this.farm;
     if (!f) return;
+    f.handGrip?.release();
     const range = distance(f.rest, this.observer);
     if (phase === 'night' || range > WARM_VIEW + 12) {
       f.woman.hide();
@@ -817,12 +972,13 @@ export class RuralResidents {
     const pushing = clip === 'Push';
     const cartAt = pushing ? p : f.rest;
     f.cart.draw(cartAt, ground.height(cartAt.x, cartAt.z), pushing ? yaw : f.parkYaw, 'Idle', 0, range, true);
-    if (range <= VIEW) this.updateCart(f, wheelTravel, pushing, animated, seek, dt);
+    if (range <= VIEW) this.updateCart(f, wheelTravel, seek, dt,
+      pushing ? { mode: 'push' } : { mode: 'parked', at: f.rest, yaw: f.parkYaw });
     else if (f.cartRig) f.cartRig.previousMetres = NaN;
     if (animated && clip === 'Milk') this.milk(f, time);
   }
 
-  private updateCart(f: Farm, metres: number, pushing: boolean, animated: boolean, seek: boolean, dt: number): void {
+  private updateCart(f: BarrowTeam, metres: number, seek: boolean, dt: number, pose: CartPose): void {
     const g = f.cart.group;
     // Recover calibrated contact coordinates before applying the cart's first pose.
     if (!f.cartRig) {
@@ -833,27 +989,36 @@ export class RuralResidents {
     if (!rig) return;
     const left = f.woman.model.bone('LeftHand'), right = f.woman.model.bone('RightHand');
     const person = f.woman.group;
-    const yaw = pushing ? person.rotation.y : f.parkYaw;
+    const pushing = pose.mode === 'push';
+    // The street route follows the axle tangent so the wheel can steer through a tight turn.
+    const pinnedAxle = pushing ? pose.axle : undefined;
+    const yaw = pushing ? person.rotation.y : pose.yaw;
     const ground = this.world.ground;
-    gripMiddle.copy(rig.grips[0]).lerp(rig.grips[1], 0.5).sub(rig.axle);
-    const from = pushing ? person.position : f.rest;
+    const from = pushing ? person.position : pose.at;
     const sn = Math.sin(yaw), co = Math.cos(yaw);
-    let forward = clamp(0.05 - gripMiddle.z, 0.65, 1.45);
+    let forward = 0;
     const reset = seek || !Number.isFinite(rig.previousMetres) || Math.abs(rig.previousMetres - metres) > 0.3;
-    let pitch = 0;
-    if (pushing && left && right) {
-      left.getWorldPosition(leftWrist);
-      right.getWorldPosition(rightWrist);
-      handWorld.copy(leftWrist).lerp(rightWrist, 0.5);
-      const handZ = clamp((handWorld.x - from.x) * sn + (handWorld.z - from.z) * co, -0.16, 0.24);
-      const axleY = ground.height(from.x + sn * forward, from.z + co * forward) + rig.radius;
-      const lift = (handWorld.y - axleY) / Math.hypot(gripMiddle.y, gripMiddle.z);
-      pitch = clamp(Math.asin(clamp(lift, -1, 1)) - Math.atan2(gripMiddle.y, -gripMiddle.z), -0.37, 0.37);
-      forward = clamp(handZ - gripMiddle.y * Math.sin(pitch) - gripMiddle.z * Math.cos(pitch), 0.65, 1.45);
+    let pitch = pinnedAxle ? STREET_CART_PITCH : 0;
+    if (!pinnedAxle) {
+      gripMiddle.copy(barrowHandles[0].center).lerp(barrowHandles[1].center, 0.5).sub(rig.axle);
+      forward = clamp(0.05 - gripMiddle.z, 0.65, 1.45);
+      if (pushing && left && right) {
+        left.getWorldPosition(leftWrist);
+        right.getWorldPosition(rightWrist);
+        handWorld.copy(leftWrist).lerp(rightWrist, 0.5);
+        const handZ = clamp((handWorld.x - from.x) * sn + (handWorld.z - from.z) * co, -0.16, 0.24);
+        const axleY = ground.height(from.x + sn * forward, from.z + co * forward) + rig.radius;
+        const lift = (handWorld.y - axleY) / Math.hypot(gripMiddle.y, gripMiddle.z);
+        pitch = clamp(Math.asin(clamp(lift, -1, 1)) - Math.atan2(gripMiddle.y, -gripMiddle.z), -0.37, 0.37);
+        forward = clamp(handZ - gripMiddle.y * Math.sin(pitch) - gripMiddle.z * Math.cos(pitch), 0.65, 1.45);
+      }
     }
-    const x = from.x + sn * forward, z = from.z + co * forward;
     if (!pushing && !reset) wheelWorld.copy(rig.previousAxle);
-    else wheelWorld.set(x, ground.height(x, z) + rig.radius, z);
+    else {
+      const x = pinnedAxle?.x ?? from.x + sn * forward;
+      const z = pinnedAxle?.z ?? from.z + co * forward;
+      wheelWorld.set(x, ground.height(x, z) + rig.radius, z);
+    }
     rig.pitch = pushing || reset ? pitch : THREE.MathUtils.lerp(rig.pitch, 0, Math.min(1, dt * 7));
     g.rotation.set(rig.pitch, yaw, 0, 'YXZ');
     cartRotation.copy(g.quaternion);
@@ -865,13 +1030,9 @@ export class RuralResidents {
     rig.previousMetres = metres;
     rig.wheel.quaternion.copy(rig.base).multiply(roll.setFromAxisAngle(cartAxis, rig.travelled / rig.radius));
     g.updateWorldMatrix(true, true);
-    if (!pushing || !animated || !left || !right) return;
-    const localLeft = person.worldToLocal(handWorld.copy(leftWrist)).x;
-    const localRight = person.worldToLocal(handWorld.copy(rightWrist)).x;
-    for (const [i, side] of hands.entries()) {
-      target.copy(rig.grips[localLeft < localRight ? i : 1 - i]);
-      g.localToWorld(target);
-      reach(f.woman, side, target);
+    if (pushing) {
+      f.handGrip ??= BarrowGrip.from(f.woman.model);
+      f.handGrip?.hold(g, placeLimb);
     }
   }
 
