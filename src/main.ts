@@ -524,7 +524,7 @@ async function boot(): Promise<void> {
       case 'tape': if (audio.tape) { const on = audio.tape.toggle(); audio.click(0.6, on); if (on) ui.toast(audio.tape.title, 3); } break;
       case 'volUp': case 'volDown': if (audio.tape) { const v = audio.tape.setVolume(audio.tape.volume + (a === 'volUp' ? 0.1 : -0.1)); ui.toast(`Громкость радио · ${Math.round(v * 100)} %`, 1.2); } break;
       case 'tapeNext': if (audio.tape) { audio.click(0.5); ui.toast(audio.tape.next(), 3); } break;
-      case 'weather': ui.toast(riverPass ? 'Погода меняется по ходу участка' : `Погода: ${atmo.cyclePreset()}`); break;
+      case 'weather': ui.toast(`Погода: ${atmo.cyclePreset()}`); break;
       case 'mute': audio.setMuted(!audio.muted); ui.setMuted(audio.muted); syncRiverLevel(); break;
       case 'pause':
         if (ui.helpOpen) { ui.toggleHelp(false); break; }
@@ -615,7 +615,7 @@ async function boot(): Promise<void> {
       vehicle.startEngine(audio.starter());
     }
     vehicle.catchStart();
-    ui.toast('W — газ · A/D — руль · S — тормоз · R — дворники · O — окно · 2 — вид · Backspace — повтор', 6);
+    ui.toast('W — газ · A/D — руль · S — тормоз · R — дворники · O — окно · 2 — вид · K — погода · T — время · Backspace — повтор', 6);
   };
 
   // the day's roadside encounters: riders, favours, a nail in a tyre

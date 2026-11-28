@@ -3787,8 +3787,10 @@ export class World {
     this.waterMat.color.getHSL(hsl);
     this.waterMat.color.setHSL(0.54, Math.max(0.64, hsl.s), clamp(hsl.l, 0.26, 0.4));
     this.waterMat.emissive.setHex(0x0a4458);
-    (this.farRing.material as THREE.MeshBasicMaterial).color.set(0x6a94bc).lerp(fog, 0.32);
-    (this.farRidge.material as THREE.MeshBasicMaterial).color.set(0x4d7598).lerp(fog, 0.4);
+    // The unlit horizon silhouettes still receive the ambient light of the current sky.
+    const skyFill = smoothstep(0.06, 0.35, sky.g);
+    (this.farRing.material as THREE.MeshBasicMaterial).color.set(0x6a94bc).lerp(fog, 1 - 0.68 * skyFill).multiplyScalar(0.66 + 0.34 * skyFill);
+    (this.farRidge.material as THREE.MeshBasicMaterial).color.set(0x4d7598).lerp(fog, 1 - 0.6 * skyFill).multiplyScalar(0.48 + 0.52 * skyFill);
 
   }
 

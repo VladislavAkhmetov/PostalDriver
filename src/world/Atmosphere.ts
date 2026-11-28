@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { clamp, lerp, smoothstep } from '../core/math';
 import type { Grade } from '../core/Renderer';
+import { overcastSkyGLSL } from './OvercastSky';
 
 export interface WeatherKey {
   name: string;
@@ -67,12 +68,34 @@ const PRESETS: WeatherKey[] = [...TIMELINE, ...SUMMER, ...WINTER];
 const RIVER_LIGHT: WeatherKey[] = [
   { name: 'Солнце над опушкой', at: -145, sunElev: 17, sunAz: 18, sunColor: '#ffd2a2', sunInt: 2.35, zenith: '#3f74b4', horizon: '#f2c48a', fog: '#8eb4cc', fogNear: 42, fogFar: 520, hemiSky: '#c5d8ee', hemiGround: '#7a6830', hemiInt: 0.85, cloud: 0.38, rain: 0, snow: 0, wind: 0.18, dark: 0, storm: 0, tint: '#ffffff', sat: 1.04, contrast: 1.05, exposure: 1.03 },
   { name: 'Туча над лугом', at: -92, sunElev: 16, sunAz: 16, sunColor: '#f0d0b0', sunInt: 1.45, zenith: '#5d7ea8', horizon: '#e2c4a0', fog: '#93adbf', fogNear: 34, fogFar: 450, hemiSky: '#b7c8da', hemiGround: '#6a5c32', hemiInt: 0.95, cloud: 0.7, rain: 0.05, snow: 0, wind: 0.32, dark: 0.05, storm: 0, tint: '#ffffff', sat: 1.02, contrast: 1.03, exposure: 1.01 },
-  { name: 'Летний дождь', at: -70, sunElev: 15, sunAz: 15, sunColor: '#d2d6dc', sunInt: 0.7, zenith: '#5a7494', horizon: '#c9b89a', fog: '#8aa3b4', fogNear: 20, fogFar: 340, hemiSky: '#a8b8c6', hemiGround: '#4e4a30', hemiInt: 1.15, cloud: 0.94, rain: 0.62, snow: 0, wind: 0.48, dark: 0.16, storm: 0, tint: '#ffffff', sat: 0.98, contrast: 1.02, exposure: 1.0 },
-  { name: 'Летний дождь', at: -45, sunElev: 15, sunAz: 14, sunColor: '#c8ced4', sunInt: 0.55, zenith: '#546e8c', horizon: '#c4b296', fog: '#86a0b2', fogNear: 18, fogFar: 300, hemiSky: '#a2b2c0', hemiGround: '#484628', hemiInt: 1.2, cloud: 0.97, rain: 0.7, snow: 0, wind: 0.52, dark: 0.18, storm: 0, tint: '#ffffff', sat: 0.96, contrast: 1.02, exposure: 0.99 },
+  { name: 'Летний дождь', at: -70, sunElev: 15, sunAz: 15, sunColor: '#d2d6dc', sunInt: 0.7, zenith: '#646a73', horizon: '#a2a6aa', fog: '#8b989e', fogNear: 20, fogFar: 340, hemiSky: '#a8b8c6', hemiGround: '#4e4a30', hemiInt: 1.15, cloud: 0.94, rain: 0.62, snow: 0, wind: 0.48, dark: 0.16, storm: 0, tint: '#ffffff', sat: 0.98, contrast: 1.02, exposure: 1.0 },
+  { name: 'Летний дождь', at: -45, sunElev: 15, sunAz: 14, sunColor: '#c8ced4', sunInt: 0.55, zenith: '#565b63', horizon: '#969a9e', fog: '#838d94', fogNear: 18, fogFar: 300, hemiSky: '#a2b2c0', hemiGround: '#484628', hemiInt: 1.2, cloud: 0.97, rain: 0.7, snow: 0, wind: 0.52, dark: 0.18, storm: 0, tint: '#ffffff', sat: 0.96, contrast: 1.02, exposure: 0.99 },
   { name: 'Летний дождь', at: -20, sunElev: 16, sunAz: 14, sunColor: '#e4d8c4', sunInt: 0.95, zenith: '#6286aa', horizon: '#e0c4a0', fog: '#90b0c2', fogNear: 24, fogFar: 380, hemiSky: '#b4c8da', hemiGround: '#5a5434', hemiInt: 1.05, cloud: 0.84, rain: 0.48, snow: 0, wind: 0.36, dark: 0.1, storm: 0, tint: '#ffffff', sat: 1.0, contrast: 1.03, exposure: 1.01 },
   { name: 'Лучи над мостом', at: -6, sunElev: 19, sunAz: 12, sunColor: '#ffe0b4', sunInt: 2.15, zenith: '#3e78bc', horizon: '#f3d0a0', fog: '#8eb6ce', fogNear: 34, fogFar: 500, hemiSky: '#c8daf0', hemiGround: '#746430', hemiInt: 0.9, cloud: 0.5, rain: 0.45, snow: 0, wind: 0.22, dark: 0, storm: 0, tint: '#ffffff', sat: 1.06, contrast: 1.05, exposure: 1.04 },
   { name: 'Мокрый луг', at: 40, sunElev: 21, sunAz: 11, sunColor: '#ffe6c0', sunInt: 2.45, zenith: '#3a72b8', horizon: '#f6d4a6', fog: '#8cb4ce', fogNear: 40, fogFar: 530, hemiSky: '#c9def2', hemiGround: '#7a6a32', hemiInt: 0.88, cloud: 0.42, rain: 0, snow: 0, wind: 0.18, dark: 0, storm: 0, tint: '#ffffff', sat: 1.06, contrast: 1.05, exposure: 1.04 },
 ];
+
+const RIVER_RAIN: WeatherKey = {
+  name: 'Затяжной дождь', at: 0, sunElev: 20, sunAz: 18, sunColor: '#d8dee2', sunInt: 0,
+  zenith: '#575c65', horizon: '#9aa0a7', fog: '#89939b', fogNear: 24, fogFar: 270,
+  hemiSky: '#aeb8c0', hemiGround: '#4b4c41', hemiInt: 1.12,
+  cloud: 1, rain: 0.72, snow: 0, wind: 0.4, dark: 0.22, storm: 0,
+  tint: '#ffffff', sat: 0.86, contrast: 1.03, exposure: 1,
+};
+
+const RIVER_DAWN: Partial<WeatherKey> = {
+  zenith: '#536b90', horizon: '#c8abb0', fog: '#9aa4b0', sunColor: '#ffbd95',
+  hemiSky: '#a7b1c5', hemiGround: '#514b3f', hemiInt: 0.83, dark: 0.33,
+};
+const RIVER_DUSK: Partial<WeatherKey> = {
+  zenith: '#3a4764', horizon: '#bc8b72', fog: '#6e7788', sunColor: '#ffad76',
+  hemiSky: '#8c93aa', hemiGround: '#463c37', hemiInt: 0.67, dark: 0.56,
+};
+const RIVER_NIGHT: Partial<WeatherKey> = {
+  zenith: '#080c17', horizon: '#182132', fog: '#141c28',
+  hemiSky: '#344563', hemiGround: '#20232e', hemiInt: 0.34, dark: 0.98, exposure: 0.85,
+};
+const riverRainDeck = (cloud: number): number => smoothstep(0.84, 0.96, cloud);
 
 const SKY_VS = /* glsl */ `
 varying vec3 vDir;
@@ -86,13 +109,20 @@ const SKY_FS = /* glsl */ `
 uniform vec3 zenith; uniform vec3 horizon; uniform vec3 fogC; uniform vec3 sunDir; uniform vec3 sunC;
 uniform float cloud; uniform float time; uniform float flash; uniform float haze;
 uniform float pass; uniform float rays; uniform float daylight;
+uniform float uRainDeck;
 varying vec3 vDir;
 float h(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(h(i), h(i + vec2(1, 0)), f.x), mix(h(i + vec2(0, 1)), h(i + vec2(1, 1)), f.x), f.y); }
 float fbm(vec2 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { v += a * n(p); p = p * 2.03 + 17.0; a *= 0.5; } return v; }
+${overcastSkyGLSL}
 void main() {
   vec3 d = normalize(vDir);
+  vec3 lightning = vec3(0.75, 0.8, 0.95) * flash;
+  if (pass > 0.5 && uRainDeck >= 1.0) {
+    gl_FragColor = vec4(rainDeck(d, zenith, horizon, time) + lightning, 1.0);
+    return;
+  }
   float up = clamp(d.y, -0.2, 1.0);
   vec3 col = mix(horizon, zenith, pow(max(up, 0.0), 0.55));
   float sd = max(dot(d, sunDir), 0.0);
@@ -106,7 +136,7 @@ void main() {
     col = mix(col, cc * (0.85 + 0.25 * fbm(uv * 2.1 + 3.0)), cov * smoothstep(0.0, 0.18, d.y));
   }
   col = mix(col, fogC, smoothstep(0.22, 0.0, up) * haze);
-  col += vec3(0.75, 0.8, 0.95) * flash;
+  col += lightning;
   if (pass > 0.5) {
     // Cabin glass tops out near 20°: blue and gold have to live in that band, not only at the zenith.
     float band = pow(max(up, 0.0), 0.32);
@@ -132,7 +162,8 @@ void main() {
     }
     float shaft = pow(sd, 12.0) * (0.62 + 0.38 * sin(atan(d.x, d.z) * 8.0 + time * 0.12));
     sky += sunC * shaft * rays * (1.0 - cloud * 0.25) * smoothstep(0.0, 0.07, d.y);
-    sky += vec3(0.75, 0.8, 0.95) * flash;
+    if (uRainDeck > 0.001) sky = mix(sky, rainDeck(d, zenith, horizon, time), uRainDeck);
+    sky += lightning;
     col = sky;
   }
   gl_FragColor = vec4(col, 1.0);
@@ -160,6 +191,8 @@ export class Atmosphere {
   onLightning?: (dist: number) => void;
   /** Test drive: routeS in update() is metres from the bridge, starting at −145. Off, the route timeline is unchanged. */
   riverPass = false;
+  private riverRain = false;
+  private readonly riverColors: Partial<Record<keyof WeatherKey, THREE.Color>> = {};
   private cur: WeatherKey = { ...TIMELINE[0] };
 
   constructor(scene: THREE.Scene) {
@@ -169,7 +202,7 @@ export class Atmosphere {
         zenith: { value: new THREE.Color() }, horizon: { value: new THREE.Color() }, fogC: { value: new THREE.Color() },
         sunDir: { value: new THREE.Vector3(0, 1, 0) }, sunC: { value: new THREE.Color() },
         cloud: { value: 0 }, time: { value: 0 }, flash: { value: 0 }, haze: { value: 1 },
-        pass: { value: 0 }, rays: { value: 0 }, daylight: { value: 1 },
+        pass: { value: 0 }, rays: { value: 0 }, daylight: { value: 1 }, uRainDeck: { value: 0 },
       },
     });
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(900, 24, 12), this.skyMat);
@@ -179,8 +212,12 @@ export class Atmosphere {
     scene.fog = this.fog;
   }
 
-  /** Cycle forced weather presets for the debug/weather button; null = follow route. */
+  /** Cycle debug weather presets or toggle the laboratory's steady rain. */
   cyclePreset(): string {
+    if (this.riverPass) {
+      this.riverRain = !this.riverRain;
+      return this.riverRain ? RIVER_RAIN.name : 'По маршруту';
+    }
     this.presetOverride = this.presetOverride === null ? 0 : this.presetOverride + 1;
     if (this.presetOverride >= PRESETS.length) this.presetOverride = null;
     return this.presetOverride === null ? 'По маршруту' : PRESETS[this.presetOverride].name;
@@ -188,6 +225,7 @@ export class Atmosphere {
 
   /** The day's weather from the morning forecast: a fixed preset by name, or null for the route's own (clouding over towards the river). */
   setDayWeather(name: string | null): void {
+    if (this.riverPass && name === null) this.riverRain = false;
     this.floor = name === SUNNY_START ? SUNNY_FROM : 0;
     const i = name ? PRESETS.findIndex((k) => k.name === name) : -1;
     this.presetOverride = i >= 0 ? i : null;
@@ -260,19 +298,42 @@ export class Atmosphere {
     return this.blendKey(a, b, smoothstep(a.at, b.at, at));
   }
 
-  /** Continuous light along the bridge approach. `at` is metres from the bridge. */
-  private riverSample(at: number): WeatherKey {
+  /** The short shower follows distance from the bridge. */
+  private riverRoute(at: number): WeatherKey {
     let i = 0;
     while (i < RIVER_LIGHT.length - 2 && at > RIVER_LIGHT[i + 1].at) i++;
     const a = RIVER_LIGHT[i], b = RIVER_LIGHT[i + 1];
-    const weather = this.blendKey(a, b, smoothstep(a.at, b.at, at));
+    return this.blendKey(a, b, smoothstep(a.at, b.at, at));
+  }
+
+  private riverSample(at: number): WeatherKey {
+    const weather = this.riverRain ? RIVER_RAIN : this.riverRoute(at);
     if (this.clockHour === null) return weather;
-    const light = this.atHour(weather, this.clockHour);
-    const mist = smoothstep(4, 6, this.clockHour) * (1 - smoothstep(6, 9, this.clockHour));
-    const valley = 1 - smoothstep(15, 115, Math.abs(at));
-    light.fogNear = lerp(weather.fogNear, 8, mist);
-    light.fogFar = lerp(weather.fogFar, lerp(170, 100, valley), mist);
-    light.fog = '#' + new THREE.Color(light.fog).lerp(new THREE.Color('#bdc5cb'), mist * 0.72).getHexString();
+    const h = ((this.clockHour % 24) + 24) % 24;
+    const elev = 7 + 46 * Math.cos((h - 12) * Math.PI / 12);
+    const cover = riverRainDeck(weather.cloud);
+    const twilight = { ...weather, ...(h < 12 ? RIVER_DAWN : RIVER_DUSK) };
+    if (cover > 0) {
+      const color = new THREE.Color(), grey = new THREE.Color();
+      for (const key of ['zenith', 'horizon', 'fog', 'hemiSky', 'hemiGround'] as const) {
+        color.set(twilight[key]);
+        const luma = 0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b;
+        color.lerp(grey.setRGB(luma, luma, luma * 1.07), cover * 0.8).multiplyScalar(1 - cover * 0.28);
+        twilight[key] = '#' + color.getHexString();
+      }
+    }
+    const edge = this.blendKey({ ...weather, ...RIVER_NIGHT }, twilight, smoothstep(-9, 1, elev));
+    const noon = this.blendKey(weather, {
+      ...weather, zenith: '#4788c3', horizon: '#bfd4e5', fog: '#9db8cc', sunColor: '#fff3df',
+    }, 1 - cover);
+    const light = this.blendKey(edge, noon, smoothstep(8, 26, elev));
+    light.sunElev = elev;
+    light.sunAz = 18 + (h - 12) * 15;
+    light.sunInt = weather.sunInt * smoothstep(-1, 14, elev);
+    const mist = smoothstep(4, 6, h) * (1 - smoothstep(6, 9, h)) * (1 - cover * 0.35);
+    const valley = this.riverRain ? 1 : 1 - smoothstep(15, 115, Math.abs(at));
+    light.fogNear = lerp(weather.fogNear, 12, mist);
+    light.fogFar = lerp(weather.fogFar, lerp(185, 120, valley), mist);
     return light;
   }
 
@@ -292,13 +353,18 @@ export class Atmosphere {
     for (const key of Object.keys(target) as (keyof WeatherKey)[]) {
       const tv = target[key];
       if (typeof tv === 'number') (this.cur[key] as number) = lerp(this.cur[key] as number, tv, k);
-      else if (typeof tv === 'string' && tv.startsWith('#')) (this.cur[key] as string) = '#' + C.set(this.cur[key] as string).lerp(new THREE.Color(tv), k).getHexString();
+      else if (typeof tv === 'string' && tv.startsWith('#')) {
+        const from = this.cur[key] as string;
+        // Keep the lab's slow blends in linear color so 8-bit rounding cannot stall them.
+        const color = this.riverPass ? (this.riverColors[key] ??= new THREE.Color(from)) : C.set(from);
+        (this.cur[key] as string) = '#' + color.lerp(new THREE.Color(tv), k).getHexString();
+      }
     }
     this.cur.name = target.name;
     const w = this.cur;
     const s = this.state;
     s.name = w.name; s.rain = w.rain; s.snow = w.snow; s.wind = w.wind; s.dark = w.dark; s.storm = w.storm; s.cloud = w.cloud;
-    const wetT = Math.max(0.28, w.rain, this.riverPass ? this.riverWet(routeS) : 0);
+    const wetT = Math.max(0.28, w.rain, this.riverPass ? (this.riverRain ? 0.92 : this.riverWet(routeS)) : 0);
     s.wet += (wetT - s.wet) * (1 - Math.exp(-dt * (wetT > s.wet ? 0.12 : 0.004)));
 
     // lightning
@@ -313,10 +379,12 @@ export class Atmosphere {
 
     const el = (w.sunElev * Math.PI) / 180, az = (w.sunAz * Math.PI) / 180;
     const dir = new THREE.Vector3(Math.cos(el) * Math.sin(az), Math.sin(el), -Math.cos(el) * Math.cos(az));
+    const deck = this.riverPass ? riverRainDeck(w.cloud) : 0;
+    const sunVisible = this.riverPass ? (1 - deck) * smoothstep(-1.5, 2, w.sunElev) : 1;
     this.sun.position.copy(cam).addScaledVector(dir, 200);
     this.sun.target.position.copy(cam);
     this.sun.color.set(w.sunColor);
-    this.sun.intensity = w.sunInt * (1 - w.cloud * 0.5) + flick * 2;
+    this.sun.intensity = w.sunInt * sunVisible * (1 - w.cloud * 0.5) + flick * 2;
     this.hemi.color.set(w.hemiSky);
     this.hemi.groundColor.set(w.hemiGround);
     this.hemi.intensity = w.hemiInt + flick * 1.5;
@@ -332,13 +400,14 @@ export class Atmosphere {
     (u.fogC.value as THREE.Color).set(w.fog);
     (u.sunDir.value as THREE.Vector3).copy(dir);
     (u.sunC.value as THREE.Color).set(w.sunColor);
-    u.daylight.value = this.riverPass ? smoothstep(0, 0.5, w.sunInt) : 1;
-    if (this.riverPass) (u.sunC.value as THREE.Color).multiplyScalar(u.daylight.value);
+    u.daylight.value = this.riverPass ? smoothstep(-4, 16, w.sunElev) : 1;
+    if (this.riverPass) (u.sunC.value as THREE.Color).multiplyScalar(sunVisible * smoothstep(0, 0.5, w.sunInt));
     u.cloud.value = w.cloud;
     u.time.value = this.time;
     u.flash.value = flick * 0.6;
     u.haze.value = clamp(1.4 - w.fogFar / 400, 0.35, 1);
     u.pass.value = this.riverPass ? 1 : 0;
+    u.uRainDeck.value = deck;
     u.rays.value = this.riverPass ? smoothstep(-22, 6, routeS) * (1 - w.rain) * smoothstep(0.2, 0.62, 1 - w.cloud) : 0;
     this.sky.position.copy(cam);
 

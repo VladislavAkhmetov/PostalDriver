@@ -110,7 +110,7 @@ const waterFunctions = /* glsl */ `
     vec2 p = direction.xz * (1.7 / (up + 0.24)) + vec2(0.006, 0.002) * time;
     float shape = waterNoise(p) * 0.73 + waterNoise(p * 2.13 + 5.0) * 0.27;
     float cover = smoothstep(0.69 - cloud * 0.43, 0.86 - cloud * 0.38, shape);
-    vec3 litCloud = mix(zenith * 0.55 + vec3(0.12), sunColor, 0.36 * sunStrength);
+    vec3 litCloud = mix(zenith * 0.55 + min(horizon * 0.32, vec3(0.12)), sunColor, 0.36 * sunStrength);
     litCloud += sunColor * pow(facingSun, 5.0) * sunStrength * 0.29;
     return mix(sky, litCloud, cover * smoothstep(0.0, 0.13, up));
   }
@@ -142,6 +142,8 @@ const riverFragment = /* glsl */ `
     float fresnel = pow(1.0 - clamp(dot(eye, normal), 0.0, 1.0), 3.0);
     float bank = smoothstep(0.58, 0.99, abs(vWaterUv.x * 2.0 - 1.0));
     vec3 bed = mix(color, shallows, bank * 0.65);
+    float skyLight = dot(mix(zenith, horizon, 0.35), vec3(0.2126, 0.7152, 0.0722));
+    bed *= mix(0.025, 1.0, smoothstep(0.004, 0.32, skyLight));
     float distanceFade = 1.0 - smoothstep(115.0, ${REFLECTION_DISTANCE.toFixed(1)}, length(toEye));
     float reflectionWeight = captureWeight * distanceFade;
     vec3 reflected = vec3(0.0);
