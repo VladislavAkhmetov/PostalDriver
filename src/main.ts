@@ -5,6 +5,7 @@ import { clamp, damp } from './core/math';
 import { Input, Action } from './core/Input';
 import { Ground } from './world/Ground';
 import { World } from './world/World';
+import { SeasonYards } from './world/SeasonYards';
 import { TOWN } from './world/TownLayout';
 import { Atmosphere, WINTER } from './world/Atmosphere';
 import { H0, Vehicle } from './vehicle/Vehicle';
@@ -85,8 +86,15 @@ async function boot(): Promise<void> {
   const fx = new Effects(ground);
   // the life round the road by the calendar: benches, the herd, the tractor, the combines, the ice, Sabantuy
   const country = new Countryside(world, ground, fx);
+  const seasonYards = new SeasonYards(world);
+  let sandbox = false;
   /** The world as today's date has it. */
-  const dayWorld = () => { const dp = dateParts(today.day); country.setDay(dp.m, dp.d); world.setDay(dp.m, dp.d); };
+  const dayWorld = () => {
+    const dp = dateParts(today.day);
+    country.setDay(dp.m, dp.d);
+    world.setDay(dp.m, dp.d);
+    seasonYards.setDay(sandbox ? 0 : today.day, profile.cases?.['mityai-seedlings'] === 'done');
+  };
   scene.add(fx.group);
   const rainTint = new THREE.Color();
   const WHITE = new THREE.Color(1, 1, 1);
@@ -430,7 +438,6 @@ async function boot(): Promise<void> {
   let started = false;
   let trainRide: TrainRide | null = null;
   let baseFov = 68;
-  let sandbox = false;
   let sandboxS = 0;
   let lastKeyboard = 0;
   let hornTap = 0;
@@ -1117,7 +1124,7 @@ async function boot(): Promise<void> {
     const quiet = !!at.home || !!at.evening;
     // the morning's drive to the post office, before the route sheet, has no roadside encounters and no Muha yet
     if (!free) { mission = newMission(orders); atmo.setDayWeather(today.weather); dayWorld(); snowNow = today.snow; if (!quiet) newEncounters(at.resume); else endDaySystems(); if (!quiet && muhaHelps()) mission.grantHeadStart(90); }
-    else { atmo.setDayWeather(null); story?.dispose(); story = null; }
+    else { atmo.setDayWeather(null); seasonYards.setDay(0, false); story?.dispose(); story = null; }
     if (at.resume) mission.restore(at.resume);
     horseClock.reset(mission.time, at.resume?.horseTime);
     if (at.evening) horseClock.enterEvening();
@@ -1580,13 +1587,15 @@ async function boot(): Promise<void> {
     const residentDt = villageRunning ? dt : 0;
     residentTime = sandbox && atmo.fixedHour !== null && horseTime === previousHorseTime
       ? residentTime + residentDt : horseTime;
-    world.ruralResidents.update(residentDt, residentTime, villagePhase, vehicle.x, vehicle.z, {
+    const residentFrame = {
+      day: sandbox ? 0 : today.day,
+      badWeather: Math.max(atmo.state.rain, atmo.state.snow) > 0.3,
       camera,
       departure: sandbox ? 'sandbox' : started && morning ? (first ? 'lesson' : 'morning') : null,
       horn: started && horn,
-      badWeather: Math.max(atmo.state.rain, atmo.state.snow) > 0.3,
-    });
-    world.townResidents.update(residentDt, residentTime, villagePhase, vehicle.x, vehicle.z);
+    } as const;
+    world.ruralResidents.update(residentDt, residentTime, villagePhase, vehicle.x, vehicle.z, residentFrame);
+    world.townResidents.update(residentDt, residentTime, villagePhase, vehicle.x, vehicle.z, residentFrame);
     const observer = started ? { x: vehicle.x, z: vehicle.z, yaw: vehicle.yaw, speed: Math.abs(vehicle.vx) } : { x: camWorld.x, z: camWorld.z, speed: 0 };
     world.laundry.update(t, observer, { phase: villagePhase, wind: atmo.state.wind, rain: Math.max(atmo.state.rain, snowNow), dark: atmo.state.dark });
     country.update(narrative.active ? 0 : dt, observer, { phase: villagePhase, rain: atmo.state.rain, dark: atmo.state.dark, snow: snowNow });

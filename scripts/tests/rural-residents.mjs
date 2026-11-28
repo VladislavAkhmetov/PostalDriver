@@ -10,6 +10,7 @@ const { outputFiles: [bundle] } = await build({
   stdin: {
     contents: `
       export { World } from './src/world/World';
+      export { SeasonYards } from './src/world/SeasonYards';
       export { Ground } from './src/world/Ground';
       export { Countryside } from './src/world/Countryside';
       export { Effects } from './src/world/Effects';
@@ -85,13 +86,29 @@ function loadLocalFile(url) {
 }
 
 const {
-  World, Ground, Countryside, Effects, HORSE_DAY, HORSE_EVENING, createTextures,
+  World, SeasonYards, Ground, Countryside, Effects, HORSE_DAY, HORSE_EVENING, createTextures,
   loadPeople, loadAnimals, loadCars, loadSoviet, loadUaz, PerspectiveCamera, Vector3,
 } = await import(`data:text/javascript;base64,${Buffer.from(bundle.text).toString('base64')}`);
 await Promise.all([loadPeople(), loadAnimals(), loadCars(), loadSoviet(), loadUaz()]);
 
 const ground = new Ground();
 const world = new World(ground, createTextures());
+const yards = new SeasonYards(world);
+const tomatoes = yards.group.getObjectByName('season-yards:sosnovka-tomatoes');
+const wedding = yards.group.getObjectByName('season-yards:kainly-wedding');
+for (const [day, decoration] of [[2, null], [10, 'prep'], [11, 'celebration'], [12, 'remnant'], [18, null], [48, null]]) {
+  yards.setDay(day, true);
+  assert.equal(tomatoes.visible, day >= 3 && day <= 18, 'The bed follows the planting and harvest seasons');
+  assert.equal(wedding.visible, decoration !== null);
+  if (decoration) assert.deepEqual(wedding.children.filter(o => o.visible).map(o => o.name), ['kainly-wedding:' + decoration]);
+}
+const foliageCount = delivered => {
+  yards.setDay(11, delivered);
+  let vertices = 0;
+  tomatoes.traverseVisible(o => { if (o.isMesh) vertices += o.geometry.attributes.position.count * (o.isInstancedMesh ? o.count : 1); });
+  return vertices;
+};
+assert.ok(foliageCount(true) > foliageCount(false), 'Delivering the seedlings saves more plants');
 const rural = world.ruralResidents;
 const country = new Countryside(world, ground, new Effects(ground));
 const { carrier, boy, farm, streetBarrow, benches, nyura } = rural;
