@@ -9,19 +9,23 @@ import { buildSoviet, isSovietKind, SovietKind } from './Soviet';
 import { buildKosmich } from './Kosmich';
 import { buildPaz, PAZ_HEAD } from './Paz';
 import { buildSidecar } from './Sidecar';
+import { buildVolga } from './Volga';
+import { buildMtzModel } from './MtzModel';
+import type { MtzRig } from './MtzTraffic';
 
 /**
  * Procedural Soviet traffic: "Zilok" (130), "Gazon" (53, milk tanker), KamAZ,
  * patrol "Shestyorka" in GAI livery, "Pazik" and tractor, plus the modelled traffic.
  * Local forward is +Z; wheels sit on y = 0.
  */
-export type VehicleKind = 'zil' | 'gaz53' | 'milk' | 'kamaz' | 'kosmich404' | 'gai' | 'paz' | 'tractor' | 'uaz' | 'sidecar' | CarKind | SovietKind;
+export type VehicleKind = 'zil' | 'gaz53' | 'milk' | 'kamaz' | 'kosmich404' | 'gai' | 'paz' | 'tractor' | 'uaz' | 'sidecar' | 'volga' | 'mtz80' | CarKind | SovietKind;
 
 export interface VehicleModel {
   group: THREE.Group;
   length: number;
   width: number;
   kind: VehicleKind;
+  articulation?: MtzRig;
   /** Axle pivots, rotated about X to spin the wheels. */
   axles: { pivot: THREE.Object3D; r: number }[];
   /** Per-vehicle tail-lamp material so each car shows its own brake lights. */
@@ -159,6 +163,17 @@ function axleGroup(r: number, w: number, track: number, hub: string, dual = fals
 type Add = (key: string, g: THREE.BufferGeometry, x: number, y: number, z: number, c: string, rx?: number, ry?: number, rz?: number) => void;
 
 export function buildVehicle(kind: VehicleKind, color: string, seed = 0): VehicleModel {
+  if (kind === 'volga') {
+    const model = buildVolga(color === 'white' || color === 'gray' ? color : 'stock');
+    tails.add(model.tail);
+    return model;
+  }
+  if (kind === 'mtz80') {
+    const { model, ...articulation } = buildMtzModel(color);
+    model.articulation = articulation;
+    tails.add(model.tail);
+    return model;
+  }
   if (kind === 'sidecar') {
     const m = buildSidecar(color);
     tails.add(m.tail);

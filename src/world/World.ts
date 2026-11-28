@@ -23,6 +23,7 @@ import { buildFarmyard, farmCowPlaces, farmyardFootprint } from './Farmyard';
 import { Railway, RailSound } from './Railway';
 import { BILLBOARDS, billboard, billboardTex, cafe, chimney, crossingBooth, gaiPost, gasStation, grainElevator, pylon, stela, vendorStall } from './Roadside';
 import { Traffic, TrafficSound } from './Traffic';
+import { buildMtzDriver } from './MtzDriver';
 import { HorseTraffic } from './HorseTraffic';
 import { buildVehicle, setVehicleLamps } from './Vehicles';
 import { buildCar, getParkedSuv } from './Cars';
@@ -330,7 +331,7 @@ export class World {
       gr.addColorStop(0, 'rgba(255,255,255,0.9)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.35)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
       c.fillStyle = gr; c.fillRect(0, 0, 16, 16);
     }, { repeat: false });
-    this.traffic = new Traffic(ground, this.rail, this.colliders.dynamic, spray);
+    this.traffic = new Traffic(ground, this.rail, this.colliders.dynamic, spray, buildMtzDriver);
     this.group.add(this.traffic.group);
     // At road junctions the topmost strip can differ from the wheel model's nearest road.
     this.horseTraffic = new HorseTraffic(ground, this.colliders.dynamic, this.traffic.actors,

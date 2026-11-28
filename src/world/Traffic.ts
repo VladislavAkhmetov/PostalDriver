@@ -7,6 +7,7 @@ import { Officer } from './Officer';
 import { crewFor, isPolice } from './Cars';
 import { buildVehicle, rollWheels, setBeacons, setBrake, VehicleKind, VehicleModel } from './Vehicles';
 import { setHighBeam } from './Headlights';
+import { MtzTraffic } from './MtzTraffic';
 
 /** A drivable polyline: the asphalt run (main road up to the fork, then the stub) or the dirt run beyond. */
 export interface Actor {
@@ -26,14 +27,38 @@ export class Path {
   }
   frame(d: number, out: { x: number; z: number; tx: number; tz: number }): typeof out {
     d = clamp(d, 0, this.length);
-    let lo = 0, hi = this.cum.length - 1;
-    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (this.cum[m] <= d) lo = m; else hi = m; }
+    const lo = this.segmentAt(d), hi = lo + 1;
     const seg = this.cum[hi] - this.cum[lo] || 1;
     const t = (d - this.cum[lo]) / seg;
     const dx = this.xs[hi] - this.xs[lo], dz = this.zs[hi] - this.zs[lo];
     const l = Math.hypot(dx, dz) || 1;
     out.x = this.xs[lo] + dx * t; out.z = this.zs[lo] + dz * t; out.tx = dx / l; out.tz = dz / l;
     return out;
+  }
+
+  /** Cubic interpolation gives the steered rig a continuous tangent between road samples. */
+  smoothFrame(d: number): { x: number; z: number; tx: number; tz: number } {
+    const lo = this.segmentAt(d), hi = lo + 1;
+    const pre = Math.max(0, lo - 1), post = Math.min(this.cum.length - 1, hi + 1);
+    const span = this.cum[hi] - this.cum[lo];
+    const a = span / (this.cum[hi] - this.cum[pre]), b = span / (this.cum[post] - this.cum[lo]);
+    const t = clamp((d - this.cum[lo]) / span, 0, 1);
+    const t2 = t * t, t3 = t2 * t;
+    const coord = (p: number[]) => {
+      const m = (p[hi] - p[pre]) * a, n = (p[post] - p[lo]) * b;
+      const v = p[hi] - p[lo], u = d - (this.cum[lo] + t * span);
+      const tangent = (6 * (t - t2) * v + (3 * t2 - 4 * t + 1) * m + (3 * t2 - 2 * t) * n) / span;
+      return [p[lo] + (3 * t2 - 2 * t3) * v + (t3 - 2 * t2 + t) * m + (t3 - t2) * n + u * tangent, tangent];
+    };
+    const [x, dx] = coord(this.xs), [z, dz] = coord(this.zs);
+    const l = Math.hypot(dx, dz) || 1;
+    return { x, z, tx: dx / l, tz: dz / l };
+  }
+
+  private segmentAt(d: number): number {
+    let lo = 0, hi = this.cum.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (this.cum[m] <= d) lo = m; else hi = m; }
+    return lo;
   }
 }
 
@@ -45,6 +70,8 @@ interface Car {
   v: number;
   vmax: number;
   col: Collider;
+  trailerCol: Collider;
+  mtz?: MtzTraffic;
   held: number;
   honked: boolean;
   live: boolean;
@@ -71,14 +98,14 @@ const KINDS_ASPHALT: TrafficVehicle[] = [
   // passenger cars: modelled foreign bodies in 90s paint and liveries
   ['sedan', '#7a1e24', 20], ['sedan', '#2e4a6a', 20], ['compact', '#3e5a3a', 18],
   ['suv', '#18191b', 23], ['taxi', '#e0b42a', 19], ['militia', '#ecece6', 18], ['militiaSuv', '#ecece6', 17],
-  ['kosmich404', 'stock', 19], ['paz', 'white-blue', 13], ['tractor', '#3a6aa8', 7],
+  ['kosmich404', 'stock', 19], ['paz', 'white-blue', 13], ['mtz80', 'stock', 8],
   // pixel-art Zhiguli, Bobik, LiAZ bus and an ambulance (Soviet.ts; the colour names the paint variant)
   ['vaz2101', 'yellow', 18], ['vaz2101', 'grey', 18], ['vaz2105', 'green', 19], ['vaz2105', 'baklaj', 19], ['vaz2106', 'blue', 20], ['vaz2106', 'red', 20],
   ['bobik', 'khaki', 17], ['liaz', 'yellow', 13], ['liaz', 'red', 13], ['ambulance', 'skoraya', 22],
-  ['uaz', '#4e5e3e', 15], ['zil', '#c8a040', 14], SIDECAR_ASPHALT,
+  ['uaz', '#4e5e3e', 15], ['zil', '#c8a040', 14], ['volga', 'stock', 20], ['volga', 'stock', 20], SIDECAR_ASPHALT,
 ];
 const KINDS_DIRT: TrafficVehicle[] = [
-  ['tractor', '#3a6aa8', 6], ['gaz53', '#4a6a4a', 8], ['bobik', 'khaki', 10], ['bobik', 'yellow', 9], ['vaz2101', 'grey', 8], ['vaz2106', 'blue', 8], ['milk', '#3e6a9a', 7], ['zil', '#6a8a5a', 8], ['uaz', '#4e5e3e', 9],
+  ['mtz80', 'stock', 6], ['gaz53', '#4a6a4a', 8], ['bobik', 'khaki', 10], ['bobik', 'yellow', 9], ['vaz2101', 'grey', 8], ['vaz2106', 'blue', 8], ['milk', '#3e6a9a', 7], ['zil', '#6a8a5a', 8], ['uaz', '#4e5e3e', 9], ['volga', 'stock', 9],
   // the GAI's 4×4 patrols the forest track too; its saloons stay on the asphalt
   ['militiaSuv', '#ecece6', 9], SIDECAR_DIRT,
 ];
@@ -88,6 +115,7 @@ export interface TrafficSound { gain: number; pitch: number; heavy: number; honk
 /** The player's van footprint (half width, half length) for traffic to keep clear of. */
 const VAN_HW = 1.0, VAN_HL = 2.25;
 const TRAFFIC_MASS = 1300, SIDECAR_MASS = 420; // kg, including the rider
+const MTZ_MASS = 5400; // tractor and empty trailer
 /** Comfortable braking (m/s²) traffic plans with, and what it can do in an emergency. */
 const DECEL = 3.2, DECEL_MAX = 8;
 /** Speed that still lets a car stop within `gap` metres (plus whatever the leader is doing). */
@@ -130,6 +158,8 @@ export class Traffic {
   readonly paths: Path[];
   private cars: Car[] = [];
   private pool = new Map<string, VehicleModel[]>();
+  private rigs = new WeakMap<VehicleModel, MtzTraffic>();
+  private readonly height = (x: number, z: number) => this.ground.height(x, z);
   private spawnT = 3;
   private introducedSidecar = false;
   private readonly f = { x: 0, z: 0, tx: 0, tz: 0 };
@@ -154,7 +184,8 @@ export class Traffic {
   /** +1/−1, the way the van was last driving along a traffic path. 0 until it has. */
   private heading = 0;
 
-  constructor(private ground: Ground, private rail: Railway | null, dynamic: Collider[], sprayTex: THREE.Texture) {
+  constructor(private ground: Ground, private rail: Railway | null, dynamic: Collider[], sprayTex: THREE.Texture,
+    private readonly buildMtzDriver?: () => THREE.Group) {
     this.sprayMat = new THREE.SpriteMaterial({ map: sprayTex, transparent: true, depthWrite: false, opacity: 0, color: '#c8ccce' });
     const main = ground.main, stub = ground.stub;
     this.junction = ground.marks.junction;
@@ -168,9 +199,10 @@ export class Traffic {
     this.paths = [a, b];
     for (let i = 0; i < 6; i++) {
       const col: Collider = { x: 1e9, z: 1e9, r: 4, hw: 1, hd: 3, rot: 0, box: true, mass: TRAFFIC_MASS };
-      dynamic.push(col);
+      const trailerCol: Collider = { ...col, mass: MTZ_MASS };
+      dynamic.push(col, trailerCol);
       const spray = [0, 1, 2].map(() => { const sp = new THREE.Sprite(this.sprayMat.clone()); sp.visible = false; this.group.add(sp); return sp; });
-      this.cars.push({ model: null as unknown as VehicleModel, path: a, d: 0, dir: 1, v: 0, vmax: 10, col, held: 0, honked: false, live: false, x: 0, z: 0, vx: 0, vz: 0, spray, sh: { x: 0, z: 0, vx: 0, vz: 0, yaw: 0, w: 0, t: 0 }, yield: 0, warn: 0, warnT: -1, warnN: 1 });
+      this.cars.push({ model: null as unknown as VehicleModel, path: a, d: 0, dir: 1, v: 0, vmax: 10, col, trailerCol, held: 0, honked: false, live: false, x: 0, z: 0, vx: 0, vz: 0, spray, sh: { x: 0, z: 0, vx: 0, vz: 0, yaw: 0, w: 0, t: 0 }, yield: 0, warn: 0, warnT: -1, warnN: 1 });
       const car = this.cars[this.cars.length - 1];
       // a hit shoves the car off its line, spins it a little and leaves it standing for a while
       col.hit = (nx, nz, j, sp) => {
@@ -180,6 +212,7 @@ export class Traffic {
         h.t = 8 + Math.min(10, sp);
         this.crashed = Math.max(this.crashed, sp);
       };
+      trailerCol.hit = col.hit;
     }
   }
 
@@ -188,6 +221,7 @@ export class Traffic {
     const free = this.pool.get(key);
     if (free && free.length) return free.pop()!;
     const m = buildVehicle(kind, color, Math.floor(Math.random() * 8));
+    if (m.kind === 'mtz80' && this.buildMtzDriver) m.group.add(this.buildMtzDriver());
     if (isPolice(kind)) {
       // a crew behind the tinted glass, posed once
       const crew = crewFor(kind);
@@ -201,12 +235,21 @@ export class Traffic {
       }
     }
     this.group.add(m.group);
+    if (m.articulation) {
+      const rig = new MtzTraffic(m, m.articulation);
+      this.rigs.set(m, rig);
+      this.group.add(rig.group);
+    }
     return m;
   }
 
   private release(c: Car): void {
     c.live = false;
     c.col.x = 1e9; c.col.z = 1e9;
+    c.trailerCol.x = c.trailerCol.z = 1e9;
+    c.trailerCol.vx = c.trailerCol.vz = 0;
+    if (c.mtz) c.mtz.group.visible = false;
+    c.mtz = undefined;
     for (const sp of c.spray) sp.visible = false;
     if (!c.model) return;
     setHighBeam(c.model.lights, 0);
@@ -224,12 +267,20 @@ export class Traffic {
    */
   lead(path: Path, d: number, dir: number, lat: number, range: number): { gap: number; v: number; len: number; oncoming: boolean } | null {
     let best: { gap: number; v: number; len: number; oncoming: boolean } | null = null;
+    let bestEdge = Infinity;
     for (const o of this.cars) {
       if (!o.live || o.path !== path) continue;
-      const gap = dir * (o.d - d);
-      if (gap < 0 || gap > range) continue;
+      const front = o.model.length / 2;
+      const rear = o.mtz?.rearExtent ?? front;
+      const len = front + rear;
+      const gap = dir * (o.d - d + o.dir * (front - rear) / 2);
+      if (o.mtz ? gap + len / 2 < 0 || gap - len / 2 > range : gap < 0 || gap > range) continue;
       if (Math.abs(this.laneOf(o) - lat) > 2.3) continue;
-      if (!best || gap < best.gap) best = { gap, v: o.dir === dir ? o.v : -o.v, len: o.model.length, oncoming: o.dir !== dir };
+      const edge = gap - len / 2;
+      if (edge < bestEdge) {
+        bestEdge = edge;
+        best = { gap, v: o.dir === dir ? o.v : -o.v, len, oncoming: o.dir !== dir };
+      }
     }
     return best;
   }
@@ -284,11 +335,31 @@ export class Traffic {
     return dir * Math.min(1.7, w / 4 + 0.15);
   }
 
+  private mtzLane(c: Car): (d: number) => { x: number; z: number } {
+    return d => {
+      const f = c.path.smoothFrame(d);
+      // A fixed track through each road avoids sidestepping at width boundaries.
+      const lat = c.dir * ((c.path.name === 'dirt' ? 1.3 : 1.65) + c.yield * 1.1);
+      return { x: f.x - f.tz * lat, z: f.z + f.tx * lat };
+    };
+  }
+
+  private fleetColor(kind: VehicleKind, path: Path, d: number, defaultColor: string): string {
+    const { sosStart, sosEnd, farm, town } = this.ground.marks;
+    if (path.name === 'asphalt') {
+      return kind === 'volga' ? d < town + 150 ? 'white' : 'gray' : defaultColor;
+    }
+    const s = this.junction + d;
+    const local = (s >= sosStart - 100 && s <= sosEnd + 100) || Math.abs(s - farm) < 225;
+    if (kind === 'mtz80') return local ? 'red' : 'lightblue';
+    return kind === 'volga' && local ? 'gray' : defaultColor;
+  }
+
   private spawn(c: Car, pl: { path: Path; d: number }, pdir: 1 | -1, introduceSidecar: boolean): boolean {
     // The Kosmich represents one car with its own registration.
     const kinds = (pl.path.name === 'asphalt' ? KINDS_ASPHALT : KINDS_DIRT).filter(([kind]) =>
       kind !== 'kosmich404' || !this.cars.some(car => car.live && car.model.kind === kind));
-    const [kind, color, vmax] = introduceSidecar ? SIDECAR_ASPHALT : kinds[Math.floor(Math.random() * kinds.length)];
+    const [kind, defaultColor, vmax] = introduceSidecar ? SIDECAR_ASPHALT : kinds[Math.floor(Math.random() * kinds.length)];
     let dir: 1 | -1 = pdir === 1 ? -1 : 1;
     let d = pl.d + pdir * 230;
     if (!introduceSidecar) {
@@ -305,6 +376,7 @@ export class Traffic {
     if (this.closedAt !== null && pl.path.name === 'dirt' && dir * (this.closedAt - this.junction - d) > 0) return false;
     // keep spacing to other cars on the same path
     if (this.cars.some((o) => o.live && o.path === pl.path && Math.abs(o.d - d) < 40)) return false;
+    const color = this.fleetColor(kind, pl.path, d, defaultColor);
     c.model = this.model(kind, color);
     c.model.group.userData.color = color;
     c.model.group.userData.flash = Math.random() < 0.4;
@@ -314,7 +386,17 @@ export class Traffic {
     c.v = this.zoneSpeed(c) * 0.9; c.held = 0; c.honked = false; c.live = true;
     c.yield = 0; c.warn = 0; c.warnT = -1; c.warnN = 1;
     c.col.hw = c.model.width / 2; c.col.hd = c.model.length / 2; c.col.r = Math.hypot(c.col.hw, c.col.hd);
-    c.col.mass = kind === 'sidecar' ? SIDECAR_MASS : TRAFFIC_MASS;
+    c.col.mass = kind === 'mtz80' ? MTZ_MASS : kind === 'sidecar' ? SIDECAR_MASS : TRAFFIC_MASS;
+    c.mtz = this.rigs.get(c.model);
+    if (c.mtz) {
+      const { trailerWidth, trailerLength } = c.mtz.rig;
+      c.trailerCol.hw = trailerWidth / 2;
+      c.trailerCol.hd = trailerLength / 2;
+      c.trailerCol.r = Math.hypot(c.trailerCol.hw, c.trailerCol.hd);
+      c.mtz.reset(this.mtzLane(c), d, dir, this.height);
+      c.mtz.collider(c.trailerCol, 0);
+      c.mtz.group.visible = true;
+    }
     return true;
   }
 
@@ -355,16 +437,18 @@ export class Traffic {
       // anything big that moves or stands on the road in world space, the van first:
       // its rotated footprint against the corridor this car is about to drive through
       const hf = c.path.frame(c.d, this.f);
-      const hx0 = c.dir * hf.tx, hz0 = c.dir * hf.tz;
-      const cx = hf.x - hf.tz * lane, cz = hf.z + hf.tx * lane;
+      const hx0 = c.mtz ? Math.sin(c.model.group.rotation.y) : c.dir * hf.tx;
+      const hz0 = c.mtz ? Math.cos(c.model.group.rotation.y) : c.dir * hf.tz;
+      const cx = c.mtz ? c.model.group.position.x : hf.x - hf.tz * lane;
+      const cz = c.mtz ? c.model.group.position.z : hf.z + hf.tx * lane;
       const hd = c.model.length / 2, hw = c.model.width / 2;
       let contact = false;
-      const watch = (ax: number, az: number, avx: number, avz: number, afx: number, afz: number, ahw: number, ahl: number) => {
+      const watch = (ax: number, az: number, avx: number, avz: number, afx: number, afz: number, ahw: number, ahl: number, margin = 0.6) => {
         const rx = ax - cx, rz = az - cz;
         const fwd = rx * hx0 + rz * hz0, lat = Math.abs(rz * hx0 - rx * hz0);
         const ca = Math.abs(afx * hx0 + afz * hz0), sa = Math.sqrt(Math.max(0, 1 - ca * ca));
         const pLat = ahw * ca + ahl * sa, pLong = ahl * ca + ahw * sa;
-        if (fwd > 0 && fwd < 80 && lat < hw + pLat + 0.6) {
+        if (fwd > 0 && fwd < 80 && lat < hw + pLat + margin) {
           const gap = fwd - hd - pLong;
           const lead = Math.max(0, avx * hx0 + avz * hz0);
           target = Math.min(target, stopSpeed(gap - 3.5, lead));
@@ -376,12 +460,22 @@ export class Traffic {
       for (const a of this.actors) watch(a.x, a.z, a.vx, a.vz, Math.sin(a.yaw), Math.cos(a.yaw), a.hw, a.hl);
       // an emergency vehicle with its siren on, coming up behind: pull over to the verge and slow right down
       const sirenBehind = this.actors.some((a) => a.siren && a.path === c.path && a.dir === c.dir && c.dir * (c.d - (a.d ?? 0)) > 4 && c.dir * (c.d - (a.d ?? 0)) < 170);
-      c.yield = damp(c.yield, sirenBehind ? 1 : 0, 1.6, dt);
       if (sirenBehind) target = Math.min(target, 5);
       for (const o of this.cars) {
-        if (o === c || !o.live || o.path !== c.path || o.dir !== c.dir) continue;
+        if (o === c || !o.live || o.path !== c.path) continue;
+        if (o.dir !== c.dir || (o.mtz && o.sh.t > 0)) {
+          if (o.mtz) {
+            const b = o.trailerCol;
+            watch(b.x, b.z, b.vx ?? 0, b.vz ?? 0, Math.sin(b.rot), Math.cos(b.rot), b.hw, b.hd, 0);
+          }
+          if (o.dir !== c.dir) continue;
+        }
         const g = c.dir * (o.d - c.d);
-        if (g > 0 && g < 60) target = Math.min(target, stopSpeed(g - (o.model.length + c.model.length) / 2 - 4, o.v));
+        if (g > 0 && g < 60) {
+          const clearance = g - (o.mtz?.rearExtent ?? o.model.length / 2) - hd;
+          target = Math.min(target, stopSpeed(clearance - 4, o.v));
+          if (o.mtz && clearance < 1.2 && o.v < 0.5) contact = true;
+        }
       }
       if (this.rail && this.rail.blocked && c.path.name === 'asphalt') {
         const toX = c.dir * (this.rail.sCross - c.d);
@@ -394,7 +488,8 @@ export class Traffic {
       else if (c.v > target) c.v = Math.max(target, c.v - clamp((c.v - target) * 2, DECEL * 0.6, DECEL_MAX) * dt);
       else c.v = Math.min(target, c.v + dt * (c.vmax > 12 ? 1.6 : 0.9));
       setBrake(c.model, braking || c.v < 0.3);
-      rollWheels(c.model, c.v * dt);
+      if (!c.mtz) rollWheels(c.model, c.v * dt);
+      if (!c.mtz || c.v > 0) c.yield = damp(c.yield, sirenBehind ? 1 : 0, 1.6, dt);
       if (c.model.beacons.length) setBeacons(c.model, t, c.model.group.userData.flash);
       c.held = c.v < 0.5 && target < 0.5 && pl && ahead > 0 && ahead < 30 ? c.held + dt : 0;
       if (c.held > 2.5 && !c.honked) { c.honked = true; this.honkQ = Math.max(this.honkQ, clamp(1 - Math.abs(gapP) / 80, 0.2, 1)); }
@@ -403,12 +498,9 @@ export class Traffic {
 
       const f = c.path.frame(c.d, this.f);
       const laneP = lane + c.dir * c.yield * 1.1;
-      const x = f.x - f.tz * laneP, z = f.z + f.tx * laneP;
-      const hx = c.dir * f.tx, hz = c.dir * f.tz;
-      const L2 = c.model.length * 0.35;
-      const yf = this.ground.height(x + hx * L2, z + hz * L2), yb = this.ground.height(x - hx * L2, z - hz * L2);
+      let x = f.x - f.tz * laneP, z = f.z + f.tx * laneP;
+      let hx = c.dir * f.tx, hz = c.dir * f.tz;
       const g = c.model.group;
-      const yaw = Math.atan2(hx, hz);
       // after a hit the car slides and spins off its line, friction soon stops it
       const sh = c.sh;
       if (sh.t > 0) {
@@ -417,11 +509,21 @@ export class Traffic {
         const k = Math.exp(-2.4 * dt);
         sh.vx *= k; sh.vz *= k; sh.w *= k;
       }
-      const ox2 = x + sh.x, oz2 = z + sh.z, yaw2 = yaw + sh.yaw;
-      g.position.set(ox2, (yf + yb) / 2 + 0.02, oz2);
-      g.rotation.set(-Math.atan2(yf - yb, L2 * 2), yaw2, 0, 'YXZ');
-      c.vx = hx * c.v + sh.vx; c.vz = hz * c.v + sh.vz; c.x = ox2; c.z = oz2;
-      c.col.x = ox2; c.col.z = oz2; c.col.rot = yaw2;
+      if (c.mtz) {
+        c.mtz.move(this.mtzLane(c), c.d, c.dir, this.height, sh.x, sh.z, sh.yaw);
+        c.mtz.collider(c.trailerCol, dt);
+        c.vx = dt > 0 ? (g.position.x - cx) / dt : 0;
+        c.vz = dt > 0 ? (g.position.z - cz) / dt : 0;
+        x = g.position.x; z = g.position.z;
+        hx = Math.sin(g.rotation.y); hz = Math.cos(g.rotation.y);
+      } else {
+        const L2 = c.model.length * 0.35;
+        const yf = this.height(x + hx * L2, z + hz * L2), yb = this.height(x - hx * L2, z - hz * L2);
+        g.position.set(x + sh.x, (yf + yb) / 2 + 0.02, z + sh.z);
+        g.rotation.set(-Math.atan2(yf - yb, L2 * 2), Math.atan2(hx, hz) + sh.yaw, 0, 'YXZ');
+        c.vx = hx * c.v + sh.vx; c.vz = hz * c.v + sh.vz;
+      }
+      c.col.x = c.x = g.position.x; c.col.z = c.z = g.position.z; c.col.rot = g.rotation.y;
       c.col.vx = c.vx; c.col.vz = c.vz;
 
       // road spray kicked up behind the wheels on a wet road
@@ -429,9 +531,13 @@ export class Traffic {
       c.spray.forEach((sp, i) => {
         sp.visible = sprayK > 0.02;
         if (!sp.visible) return;
-        const back = -c.model.rear.z + 0.6 + i * 1.3;
-        const side = (i - 1) * c.model.width * 0.35;
-        sp.position.set(x - hx * back + hz * side, g.position.y + 0.5 + i * 0.25, z - hz * back - hx * side);
+        const trailer = c.mtz && c.trailerCol;
+        const back = (trailer ? trailer.hd : -c.model.rear.z) + 0.6 + i * 1.3;
+        const side = (i - 1) * (trailer ? trailer.hw * 2 : c.model.width) * 0.35;
+        const fx = trailer ? Math.sin(trailer.rot) : hx, fz = trailer ? Math.cos(trailer.rot) : hz;
+        const sprayY = c.mtz ? c.mtz.group.position.y : g.position.y + 0.5;
+        sp.position.set((trailer ? trailer.x : x) - fx * back + fz * side, sprayY + i * 0.25,
+          (trailer ? trailer.z : z) - fz * back - fx * side);
         sp.scale.setScalar(1.6 + i * 1.1 + Math.sin(t * 7 + i) * 0.2);
         (sp.material as THREE.SpriteMaterial).opacity = sprayK * (0.42 - i * 0.1);
       });
@@ -440,8 +546,8 @@ export class Traffic {
       const ox = x - px, oz = z - pz;
       const dist = Math.hypot(ox, oz);
       const k = c.model.kind;
-      const heavy = k === 'sidecar' ? 0.15 : k === 'kosmich404' || k === 'gai' || k === 'sedan' || k === 'compact' || k === 'taxi' || k === 'militia' || k === 'militiaSuv' ? 0.3
-        : k === 'uaz' || k === 'suv' ? 0.5 : k === 'tractor' ? 0.8 : 1;
+      const heavy = k === 'sidecar' ? 0.15 : k === 'volga' || k === 'kosmich404' || k === 'gai' || k === 'sedan' || k === 'compact' || k === 'taxi' || k === 'militia' || k === 'militiaSuv' ? 0.3
+        : k === 'uaz' || k === 'suv' ? 0.5 : k === 'tractor' || k === 'mtz80' ? 0.8 : 1;
       const gain = clamp(1 - dist / 140, 0, 1) ** 2 * (0.5 + heavy * 0.5) * clamp(c.v / 6, 0.3, 1);
       if (gain > best.gain) {
         const closing = -((c.vx - pvx) * ox + (c.vz - pvz) * oz) / Math.max(dist, 1);

@@ -17,6 +17,7 @@ import marsUrl from '../assets/people/mars-mx.glb?url';
 import snickersUrl from '../assets/people/snickers-mx.glb?url';
 import rashitUrl from '../assets/people/rashit-apiary.glb?url';
 import aliaUrl from '../assets/people/alia-mx.glb?url';
+import seryiUrl from '../assets/people/seryi-mx.glb?url';
 import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
 
 /**
@@ -39,13 +40,13 @@ import mixamoClipsUrl from '../assets/people/mixamo-clips.glb?url';
  * `gulnara` is his mother (әсәй), seen inside hospital reception during patient deliveries.
  * `mars` and `snickers` are the twins in the roadside encounter, and `rashit` is the beekeeper.
  */
-export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara' | 'mars' | 'snickers' | 'rashit' | 'alia';
+export type Body = 'man' | 'woman' | 'dress' | 'gai' | 'timur' | 'hero' | 'muha' | 'kartatay' | 'zinaida' | 'olosay' | 'gulnara' | 'mars' | 'snickers' | 'rashit' | 'alia' | 'seryi';
 
-const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl, mars: marsUrl, snickers: snickersUrl, rashit: rashitUrl, alia: aliaUrl };
+const URLS: Record<Body, string> = { man: manUrl, woman: womanUrl, dress: dressUrl, gai: gaiUrl, timur: timurUrl, hero: heroUrl, muha: muhaUrl, kartatay: kartatayUrl, zinaida: zinaidaUrl, olosay: olosayUrl, gulnara: gulnaraUrl, mars: marsUrl, snickers: snickersUrl, rashit: rashitUrl, alia: aliaUrl, seryi: seryiUrl };
 // the officer, Timur and the grandfather are measured to the top of their caps (he is 72 and stoops a little)
-const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64, mars: 1.78, snickers: 1.77, rashit: 1.70, alia: 1.64 };
-/** The bodies on Mixamo's skeleton. Alia's clips are all in her own GLB. */
-const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara', 'mars', 'snickers', 'rashit', 'alia']);
+const HEIGHT: Record<Body, number> = { man: 1.78, woman: 1.64, dress: 1.6, gai: 1.86, timur: 1.8, hero: 1.8, muha: 1.76, kartatay: 1.72, zinaida: 1.64, olosay: 1.56, gulnara: 1.64, mars: 1.78, snickers: 1.77, rashit: 1.70, alia: 1.64, seryi: 1.78 };
+/** The bodies on Mixamo's skeleton. Alia and Seryi have their own fitted clips. */
+const MIXAMO: ReadonlySet<Body> = new Set<Body>(['gai', 'timur', 'hero', 'muha', 'kartatay', 'zinaida', 'olosay', 'gulnara', 'mars', 'snickers', 'rashit', 'alia', 'seryi']);
 /**
  * BaseHuman's bone names (which the procedural layer, the props and the scenes use) on Mixamo's
  * skeleton. Only the driver has the optional mitten bones.
@@ -100,7 +101,7 @@ export function loadPeople(): Promise<void> {
       const mx = MIXAMO.has(b);
       let clips: Record<string, THREE.AnimationClip> = {};
       for (const c of g.animations) clips[c.name.split('|').pop()!.replace(/^(Man|Female)_/, '')] = c;
-      if (mx && b !== 'alia') {
+      if (mx && b !== 'alia' && b !== 'seryi') {
         const sc = await shared;
         let srcHips: Record<string, number> = {};
         sc.scene.traverse((o) => { if (o.userData.clipHips) srcHips = o.userData.clipHips; });
@@ -235,7 +236,7 @@ export class Human {
       for (const s of ['L', 'R']) this.bones[`Fingers${s}`] ??= this.bones[`Palm${s}`];
     }
     this.mixer = new THREE.AnimationMixer(this.model);
-    const driven = body === 'alia' ? ALIA_DRIVEN : body === 'rashit' ? RASHIT_DRIVEN : DRIVEN;
+    const driven = body === 'seryi' ? [] : body === 'alia' ? ALIA_DRIVEN : body === 'rashit' ? RASHIT_DRIVEN : DRIVEN;
     for (const n of driven) if (this.bones[n]) this.driven.push([this.bones[n], this.bones[n].quaternion.clone()]);
     this.group.updateMatrixWorld(true);
     // the rest pose (arms down, head forward) is not the pose the mesh was
@@ -281,6 +282,14 @@ export class Human {
 
   /** A one-shot has reached its held final pose. */
   get clipFinished(): boolean { return this.action?.paused ?? false; }
+
+  /** Release the actor's mixer and skin textures. Template geometry and materials are shared. */
+  disposeAnimation(): void {
+    this.mixer.stopAllAction();
+    this.mixer.uncacheRoot(this.model);
+    this.action = null;
+    for (const [mesh] of this.parts) mesh.skeleton.dispose();
+  }
 
   rewindClip(): void {
     this.mixer.stopAllAction();
