@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { installRiverReflection } from './RiverReflection';
+import { bindRoadPuddleMaterial, installRiverReflection, setRoadPuddleRain, updateWaterLighting } from './RiverReflection';
+import { createRoadReflection, poolWaterline } from './RoadReflection';
 import { Bucket, boxGeo, cellKey, crossQuads, planeGeo } from '../core/geom';
 import { carvedWindowGlow, carvedWindowTexture } from '../core/carvedWindows';
 import { clamp, fbm, lerp, mulberry32, noise2, rand, RNG, smoothstep } from '../core/math';
@@ -94,6 +95,9 @@ type TreeKind = 'birch' | 'spruce' | 'pine' | 'bush' | 'reeds';
 const L = (map?: THREE.Texture | null, extra: THREE.MeshLambertMaterialParameters = {}) =>
   new THREE.MeshLambertMaterial({ map: map ?? null, vertexColors: true, ...extra });
 
+/** One carved bowl's waterline in world space, in metres. */
+type StandingPool = { s: number; lat: number; len: number; r: number; level: number };
+
 export class World {
   readonly group = new THREE.Group();
   readonly colliders = new ColliderIndex();
@@ -121,7 +125,10 @@ export class World {
   /** Where a siren is, for villagers to turn and look (set by the game loop). */
   watch: { x: number; z: number } | null = null;
   /** Rain intensity for the villagers (set by the game loop). */
-  setWeather(rain: number): void { this.rainNow = rain; }
+  setWeather(rain: number): void {
+    this.rainNow = rain;
+    if (this.riverPass) setRoadPuddleRain(rain);
+  }
   readonly cowSpots: THREE.Vector3[] = [];
   /** The summer fisherman on the jetty (off it while the lake is frozen: Countryside). */
   lakeFisher: Person | null = null;
@@ -175,6 +182,9 @@ export class World {
   private litMats: { m: THREE.MeshLambertMaterial; k: number }[] = [];
   private puddleMat: THREE.MeshBasicMaterial;
   private puddles!: THREE.Mesh;
+  /** Experimental road copies: puddle mask in the shader, props keep the plain materials. */
+  private readonly roadMirror?: ReturnType<typeof createRoadReflection>;
+  private readonly roadPuddleMats = new Map<string, THREE.MeshLambertMaterial>();
   private spruceMat: THREE.MeshLambertMaterial | null = null;
   private pineMat: THREE.MeshLambertMaterial | null = null;
   private waterMat: THREE.MeshLambertMaterial;
@@ -273,6 +283,7 @@ export class World {
     this.buildStops(b);
     this.buildHome(b, r);
     ground.urmanlyStreet.bake();
+    if (riverPass) this.roadMirror = createRoadReflection(ground);
     this.buildRoads();
     if (riverPass) installRiverReflection(river, this.puddles, ground);
     this.buildTerrain();
@@ -535,25 +546,100 @@ export class World {
       * smoothstep(-195, -155, perp) * (1 - smoothstep(170, 215, perp));
   }
 
+  /** Waterline of each puddle: the lower part of the bowl, under the undisturbed lip at its own centre. */
+  private standingPools(road: Road, bridge: number, reach: number): StandingPool[] {
+    const pools: StandingPool[] = [];
+    for (const p of road.puddles) {
+      if (Math.abs(p.s - bridge) > reach + p.r * (p.len ?? 1)) continue;
+      const zone = road.zoneAt(p.s);
+      if (zone.surface === 'wood') continue;
+      pools.push({ s: p.s, lat: p.lat, len: p.len ?? 1, r: p.r, level: poolWaterline(road, p) });
+    }
+    return pools;
+  }
+
+  private poolIndex(pools: StandingPool[], minS: number): number {
+    let lo = 0, hi = pools.length;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (pools[m].s < minS) lo = m + 1;
+      else hi = m;
+    }
+    return lo;
+  }
+
+  /**
+   * Physical depression at one road sample. Cover is 1 where the carved bowl
+   * sits under that puddle's own waterline; damp darkens the wet clay above it.
+   */
+  private standingMask(road: Road, pools: StandingPool[], reach: number, s: number, lat: number, groundHeight: number): { cover: number; damp: number; depth: number; level: number } {
+    const none = { cover: 0, damp: 0, depth: 0, level: 0 };
+    if (pools.length === 0) return none;
+    const i0 = this.poolIndex(pools, s - reach);
+    let weight = 0, level = 0;
+    for (let i = i0; i < pools.length && pools[i].s <= s + reach; i++) {
+      const p = pools[i];
+      const d = Math.hypot((s - p.s) / p.len, lat - p.lat);
+      if (d >= p.r) continue;
+      const w = 1 - d / p.r;
+      weight += w;
+      level += w * p.level;
+    }
+    if (weight <= 0) return none;
+    level /= weight;
+    const carved = -road.puddleCut(s, lat);
+    const above = groundHeight - level;
+    if (carved > 0.02 && above < 0.006) return { cover: 1, damp: 1, depth: Math.max(0, -above), level };
+    const proximity = 1 - smoothstep(0, 0.1, Math.max(above, 0));
+    const bowl = 1 - smoothstep(0.012, 0.15, Math.max(above, 0));
+    const damp = clamp((proximity * 0.85 + bowl * 0.45) * smoothstep(0.012, 0.045, carved), 0, 1);
+    return { cover: 0, damp, depth: 0, level };
+  }
+
+  /** Road-only copy of a surface material, so props that share the name stay unchanged. */
+  private experimentalRoadMaterial(surface: string): THREE.Material {
+    const cached = this.roadPuddleMats.get(surface);
+    if (cached) return cached;
+    const src = this.mats[surface];
+    if (!(src instanceof THREE.MeshLambertMaterial)) return src;
+    const mat = src.clone();
+    snowy(mat, 'road');
+    bindRoadPuddleMaterial(mat, this.roadMirror!.uniforms);
+    this.wetMats.push(mat);
+    this.roadPuddleMats.set(surface, mat);
+    return mat;
+  }
+
   private buildRoads(): void {
     const tile: Record<Surface | 'fieldDirt', number> = { asphalt: 8, gravel: 4, dirt: 4, fieldDirt: 24, mud: 4, wood: 2, grass: 4, water: 4 };
     // one fixed column layout for the whole road (no T-junction cracks between zones),
     // fine enough to carve readable wheel ruts
     const LAT = Array.from({ length: 21 }, (_, i) => -1 + i * 0.1);
-    const buf: Record<string, { p: number[]; u: number[]; c: number[]; fz?: number[] }> = {};
+    const buf: Record<string, { p: number[]; u: number[]; c: number[]; fz?: number[]; w?: number[] }> = {};
     const get = (k: string) => (buf[k] ??= { p: [], u: [], c: [] });
     const g = this.ground;
     for (const road of g.roads) {
       const isFieldLink = road === g.fieldRoad;
       const home = road === g.homeRoad;
       const end = home ? g.homeMarks.village : road.length;
-      // rows every 2 m, every metre where the relief is rough enough to need it
+      const labRoad = this.riverPass && road === g.main;
+      const reachOfPass = 245;
+      const pools = labRoad ? this.standingPools(road, g.marks.bridge, reachOfPass) : [];
+      const poolReach = pools.reduce((max, p) => Math.max(max, p.r * p.len), 0) + 1.5;
+      // rows every 2 m, every metre where the relief is rough enough to need it.
+      // Experimental puddles sample the bowl finely enough for a broken shoreline.
       const ss: number[] = [];
       for (let s = 0; s < end; ) {
         ss.push(s);
         const surf = road.zoneAt(s).surface;
         const f = road.frame(s);
-        s += this.rail.dist(f.x, f.z) < 10 ? 0.5 : surf === 'dirt' || surf === 'mud' ? 1 : 2;
+        let step = this.rail.dist(f.x, f.z) < 10 ? 0.5 : surf === 'dirt' || surf === 'mud' ? 1 : 2;
+        if (this.riverPass && poolReach > 1.5) {
+          for (let i = this.poolIndex(pools, s - poolReach); i < pools.length && pools[i].s <= s + poolReach; i++) {
+            if (Math.abs(s - pools[i].s) <= pools[i].r * pools[i].len + 0.75) { step = Math.min(step, 0.22); break; }
+          }
+        }
+        s += step;
       }
       ss.push(end);
       const rows = ss.map((s) => {
@@ -566,13 +652,27 @@ export class World {
         const off = road !== g.main ? -0.015 - 0.008 * tuck : 0;
         const offroad = zone.surface === 'dirt' || zone.surface === 'mud';
         const isFieldDirt = isFieldLink && zone.surface === 'dirt' && zone.tag === 'fields';
-        const pts = LAT.map((u) => {
-          const lat = u * half;
+        const pts: number[][] = [];
+        const water: [number, number, number][] | undefined = labRoad && Math.abs(s - g.marks.bridge) < reachOfPass + 4 ? [] : undefined;
+        for (let j = 0; j < LAT.length; j++) {
+          const lat = LAT[j] * half;
           const x = p.x + rx * lat, z = p.z + rz * lat;
-          let y = this.rail.crossingRoadHeight(x, z, p.y + road.detail(s, lat, zone) + 0.03 + off);
+          const relief = road.detail(s, lat, zone);
+          const raw = p.y + relief + 0.03 + off;
+          let y = this.rail.crossingRoadHeight(x, z, raw);
           if (join > 0) y = lerp(y, g.terrainAt(x, z) - 0.065, join);
-          return [x, y, z];
-        });
+          if (water) {
+            // Keep the road edge on the real lip so the shoulder still meets it.
+            if (zone.surface === 'wood' || j === 0 || j === LAT.length - 1) water.push([0, 0, 0]);
+            else {
+              const mask = this.standingMask(road, pools, poolReach, s, lat, p.y + relief);
+              // Flat sheet at this bowl's level. The deck and the forest join stay put.
+              if (mask.cover > 0 && join === 0 && Math.abs(y - raw) < 1e-3) y = mask.level + 0.03 + off;
+              water.push([mask.cover, mask.damp, mask.depth]);
+            }
+          }
+          pts.push([x, y, z]);
+        }
         // darker, wetter wheel ruts (fieldDirt keeps dry pale tracks with local dark patches)
         const shade = 0.9 + noise2(s * 0.04, 1, 12) * 0.16;
         const cols: [number, number, number][] = LAT.map((u, j) => {
@@ -599,7 +699,7 @@ export class World {
           const x = p.x + rx * lat, z = p.z + rz * lat;
           return [x, g.terrainAt(x, z) - 0.04 - 0.025 * join, z];
         });
-        return { pts, cols, outer, outerLat: outerOff.map((o) => half + o) as [number, number], half, s };
+        return { pts, cols, outer, outerLat: outerOff.map((o) => half + o) as [number, number], half, s, water };
       });
       for (let i = 0; i < rows.length - 1; i++) {
         const A = rows[i], B = rows[i + 1];
@@ -611,13 +711,19 @@ export class World {
         // split by area so the stretches behind the van and past the fog are culled
         const mid = A.pts[LAT.length >> 1];
         const cell = cellKey(mid[0], mid[2], CELL);
-        const dst = get(`${matKey}@${cell}`);
+        const hasWater = A.water && B.water && matKey !== 'wood';
+        const dst = get(`${matKey}@${cell}${hasWater ? '@bank' : ''}`);
+        if (hasWater) dst.w ??= [];
         for (let j = 0; j < LAT.length - 1; j++) {
           const a = A.pts[j], bb = A.pts[j + 1], c = B.pts[j + 1], d = B.pts[j];
           const u0 = (LAT[j] + 1) / 2, u1 = (LAT[j + 1] + 1) / 2;
           dst.p.push(...a, ...bb, ...d, ...bb, ...c, ...d);
           dst.u.push(u0, A.s / tl, u1, A.s / tl, u0, B.s / tl, u1, A.s / tl, u1, B.s / tl, u0, B.s / tl);
           for (const v of [A.cols[j], A.cols[j + 1], B.cols[j], A.cols[j + 1], B.cols[j + 1], B.cols[j]]) dst.c.push(v[0], v[1], v[2]);
+          if (dst.w && A.water && B.water) {
+            const masks = [A.water[j], A.water[j + 1], B.water[j], A.water[j + 1], B.water[j + 1], B.water[j]];
+            for (const m of masks) dst.w.push(m[0], m[1], m[2]);
+          }
         }
         if (zone.surface === 'wood') continue;
         if (isFieldLink && (A.s < 3.5 || B.s > end - 3.5)) continue;
@@ -653,8 +759,14 @@ export class World {
       geo.setAttribute('uv', new THREE.Float32BufferAttribute(v.u, 2));
       geo.setAttribute('color', new THREE.Float32BufferAttribute(v.c, 3));
       if (v.fz) geo.setAttribute('fieldZone', new THREE.Float32BufferAttribute(v.fz, 2));
+      const puddle = Boolean(v.w && v.w.length > 0);
+      if (puddle) geo.setAttribute('puddleMask', new THREE.Float32BufferAttribute(v.w!, 3));
       geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, this.mats[surface]);
+      const mesh = new THREE.Mesh(geo, puddle ? this.experimentalRoadMaterial(surface) : this.mats[surface]);
+      if (puddle) mesh.onBeforeRender = (renderer, scene, camera) => {
+        updateWaterLighting(renderer, scene);
+        this.roadMirror?.update(renderer, scene, camera);
+      };
       mesh.name = `road:${k}`;
       this.group.add(mesh);
       this.addCowPatSurface(cell, pos);
@@ -779,6 +891,18 @@ export class World {
     // Puddles: a water sheet draped over the *undisturbed* road relief (ruts included)
     // and sunk by ~30 % of the hole depth, so the road surface clips it exactly where
     // the carved depression is deep. Works on grades where a flat sheet would spill.
+    // The experimental pass does not use this ellipse: it facets along the ruts and
+    // paints an ochre rim. Standing water is shaded on the road mesh instead.
+    if (this.riverPass) {
+      const pg = new THREE.BufferGeometry();
+      pg.setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+      pg.setAttribute('uv', new THREE.Float32BufferAttribute([], 2));
+      this.puddles = new THREE.Mesh(pg, this.puddleMat);
+      this.puddles.name = 'puddles';
+      this.puddles.visible = false;
+      this.group.add(this.puddles);
+      return;
+    }
     const pp: number[] = [], pu: number[] = [];
     const N = 12, RINGS = [0, 0.35, 0.65, 0.88, 1.02];
     for (const p of main.puddles) {

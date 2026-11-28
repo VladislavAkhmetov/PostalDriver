@@ -1731,7 +1731,7 @@ async function boot(): Promise<void> {
     // falling snow melts on the warm glass: the wipers have work in winter too
     const onGlass = Math.max(atmo.state.rain, atmo.state.snow * 0.5);
     cabin.update(dt, vehicle, onGlass, atmo.state.dark);
-    riverSound?.update(metresFromBridge, atmo.state.rain, Math.abs(vehicle.speedKmh), clamp(cabin.windowOpening, 0, 1));
+    riverSound?.update(metresFromBridge, atmo.state.rain, vehicle.speedKmh, cabin.windowOpening, vehicle.engine === 'off');
     grandpaSeat.update(dt); aliaSeat.update(dt); rashitSeat.update(dt);
     world.honk = horn;
     world.setWeather(atmo.state.rain);

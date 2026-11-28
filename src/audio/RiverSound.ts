@@ -215,6 +215,7 @@ export class RiverSound {
   private disposed = false;
   private stopped = false;
   private windowWasOpen = false;
+  private engineWasOff = false;
   private rainWasHeavy = false;
 
   constructor(private readonly ctx: AudioContext, output: AudioNode = ctx.destination) {
@@ -274,7 +275,7 @@ export class RiverSound {
   }
 
   /** Distance is signed along the route, with negative metres on the forest approach. */
-  update(metresFromBridge: number, rain: number, speedKmh: number, windowOpening: number): void {
+  update(metresFromBridge: number, rain: number, speedKmh: number, windowOpening: number, engineOff: boolean): void {
     if (this.disposed || this.level === 0 || this.ctx.state !== 'running') return;
     const position = Number.isFinite(metresFromBridge) ? metresFromBridge : Infinity;
     const wet = Number.isFinite(rain) ? clamp(rain, 0, 1) : 0;
@@ -297,7 +298,9 @@ export class RiverSound {
     const stopped = speed * 90 <= (this.stopped ? 4 : 2);
     const windowOpen = opening >= .24;
     const heavyRain = wet >= (this.rainWasHeavy ? .46 : .57);
-    const promptBirds = stopped && (!this.stopped || (windowOpen && !this.windowWasOpen) || (!heavyRain && this.rainWasHeavy));
+    const quietCab = windowOpen && (!this.windowWasOpen || (engineOff && !this.engineWasOff));
+    const promptBirds = stopped && (!this.stopped || quietCab || (!heavyRain && this.rainWasHeavy));
+    this.engineWasOff = engineOff;
     this.stopped = stopped;
     this.windowWasOpen = windowOpen;
     this.rainWasHeavy = heavyRain;
