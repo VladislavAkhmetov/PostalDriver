@@ -4,6 +4,8 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { decal, decalMat, font, tex } from './Cars';
 import { headlights } from './Headlights';
 import type { VehicleModel } from './Vehicles';
+import { buildInspectionCard } from '../vehicle/InspectionCard';
+import { loadInspectionCardPrint } from '../vehicle/InspectionCardPrint';
 import uazUrl from '../assets/uaz/uaz-452.glb?url';
 import wheelUrl from '../assets/uaz/urman-wheel.glb?url';
 import postUrl from '../assets/uaz/UazPost.png?url';
@@ -33,6 +35,7 @@ export function loadUrman(): Promise<void> {
     const [classicGltf, wheelGltf] = await Promise.all([
       loader.loadAsync(uazUrl),
       loader.loadAsync(wheelUrl),
+      loadInspectionCardPrint(),
     ]);
     tpl = classicGltf.scene;
     wheelTpl = wheelGltf.scene;
@@ -349,6 +352,15 @@ export function buildUrman(livery: UrmanLivery = 'post', seed = 0): VehicleModel
     original.removeFromParent();
     // The turned-round body reverses the spin in the model's local space.
     axles.push({ pivot, r: -0.376 });
+  }
+
+  if (livery === 'post') {
+    const shell = root.getObjectByName('Uaz');
+    if (!shell) throw new Error('Missing Urman-452 windscreen mount');
+    // The GLB's passenger-side facet, under the translucent part of the postal body map.
+    // In the GLB node's axes, +X is passenger-side and -Z is forward.
+    const glassZ = (x: number, y: number) => .632279 * x + .728904 * y - 2.540117;
+    shell.add(buildInspectionCard(.678, .345, glassZ));
   }
 
   group.updateMatrixWorld(true);
