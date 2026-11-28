@@ -128,6 +128,7 @@ async function boot(): Promise<void> {
   const input = new Input(renderer.canvas);
   const ui = new UI(input);
   const horseClock = new HorseDayClock();
+  let residentTime = 0;
   let blackouts = 0;
   const blackout: UI['blackout'] = (title, text, seconds, mid, done, stamp, skip) => {
     blackouts++;
@@ -1575,6 +1576,17 @@ async function boot(): Promise<void> {
     world.setSnow(snowNow);
     world.update(dt, t, camWorld, started && !narrative.active ? { x: vehicle.x, z: vehicle.z, vx: pvx, vz: pvz } : undefined);
     const villagePhase = horseClock.phase(atmo.fixedHour);
+    // A manually fixed hour holds the daylight phase while residents keep moving.
+    const residentDt = villageRunning ? dt : 0;
+    residentTime = sandbox && atmo.fixedHour !== null && horseTime === previousHorseTime
+      ? residentTime + residentDt : horseTime;
+    world.ruralResidents.update(residentDt, residentTime, villagePhase, vehicle.x, vehicle.z, {
+      camera,
+      departure: sandbox ? 'sandbox' : started && morning ? (first ? 'lesson' : 'morning') : null,
+      horn: started && horn,
+      badWeather: Math.max(atmo.state.rain, atmo.state.snow) > 0.3,
+    });
+    world.townResidents.update(residentDt, residentTime, villagePhase, vehicle.x, vehicle.z);
     const observer = started ? { x: vehicle.x, z: vehicle.z, yaw: vehicle.yaw, speed: Math.abs(vehicle.vx) } : { x: camWorld.x, z: camWorld.z, speed: 0 };
     world.laundry.update(t, observer, { phase: villagePhase, wind: atmo.state.wind, rain: Math.max(atmo.state.rain, snowNow), dark: atmo.state.dark });
     country.update(narrative.active ? 0 : dt, observer, { phase: villagePhase, rain: atmo.state.rain, dark: atmo.state.dark, snow: snowNow });

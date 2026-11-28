@@ -167,11 +167,107 @@ const PLATE_USE: Record<SovietKind, PlateUse> = {
   liaz: 'heavy', ambulance: 'fleet',
 };
 
-export function buildSoviet(kind: SovietKind, variant: string, seed = plateSeq++ % 32): VehicleModel {
-  return assemble(kind, kind, variant, seed);
+export function buildSoviet(kind: SovietKind, variant: string, seed = plateSeq++ % 32, options?: { openHood?: boolean }): VehicleModel {
+  return assemble(kind, kind, variant, seed, options?.openHood === true && kind === 'vaz2101');
 }
 
-function assemble(key: SpecKey, kind: VehicleModel['kind'], variant: string, seed: number): VehicleModel & { height: number } {
+interface HoodVertex {
+  position: THREE.Vector3;
+  uv: THREE.Vector2;
+}
+
+let openVaz: { body: THREE.BufferGeometry; hood: THREE.BufferGeometry } | undefined;
+
+function splitVazHood(source: THREE.BufferGeometry) {
+  const position = source.attributes.position, uv = source.attributes.uv;
+  const body: HoodVertex[] = [], hood: HoodVertex[] = [];
+  const clip = (vertices: HoodVertex[], edge: number, side: number) => {
+    const output: HoodVertex[] = [];
+    vertices.forEach((a, i) => {
+      const b = vertices[(i + 1) % vertices.length];
+      const da = side * (a.position.x - edge), db = side * (b.position.x - edge);
+      if (da >= 0) output.push(a);
+      if ((da < 0 && db > 0) || (da > 0 && db < 0)) {
+        const t = da / (da - db);
+        output.push({ position: a.position.clone().lerp(b.position, t), uv: a.uv.clone().lerp(b.uv, t) });
+      }
+    });
+    return output;
+  };
+  const triangulate = (out: HoodVertex[], polygon: HoodVertex[]) => {
+    for (let i = 1; i + 1 < polygon.length; i++) out.push(polygon[0], polygon[i], polygon[i + 1]);
+  };
+  for (let i = 0; i < position.count; i += 3) {
+    const triangle = [i, i + 1, i + 2].map(j => ({
+      position: new THREE.Vector3().fromBufferAttribute(position, j),
+      uv: new THREE.Vector2(uv.getX(j), uv.getY(j)),
+    }));
+    // The two sloping strips at the top of this OBJ are the hood and fender tops.
+    if (!triangle.every(({ position: p }) => Math.abs(p.x) === 25 && p.y >= 2 && p.z >= 33)) {
+      body.push(...triangle);
+      continue;
+    }
+    triangulate(body, clip(triangle, -21, -1));
+    triangulate(body, clip(triangle, 21, 1));
+    triangulate(hood, clip(clip(triangle, -21, 1), 21, -1));
+  }
+  const geometry = (vertices: HoodVertex[]) => {
+    const result = new THREE.BufferGeometry();
+    result.setAttribute('position', new THREE.Float32BufferAttribute(vertices.flatMap(v => v.position.toArray()), 3));
+    result.setAttribute('uv', new THREE.Float32BufferAttribute(vertices.flatMap(v => v.uv.toArray()), 2));
+    result.computeVertexNormals();
+    return result;
+  };
+  return { body: geometry(body), hood: geometry(hood) };
+}
+
+const BAY_DARK = new THREE.MeshLambertMaterial({ color: '#322d24' });
+const ENGINE = new THREE.MeshLambertMaterial({ color: '#686868' });
+const RUBBER = new THREE.MeshLambertMaterial({ color: '#242523' });
+const BATTERY = new THREE.MeshLambertMaterial({ color: '#485450' });
+const HOOD_BACK = new THREE.MeshLambertMaterial({ color: '#846027', side: THREE.DoubleSide });
+
+function addVazEngineBay(group: THREE.Group, lid: THREE.BufferGeometry, material: THREE.Material, scale: number, minY: number): void {
+  const pivot = new THREE.Group();
+  pivot.name = 'town:garage:raised-hood';
+  // The VAZ-2101 hinges at the nose, so access to the bay is from the sides.
+  pivot.position.set(0, (2 - minY) * scale, 66 * scale);
+  pivot.rotation.x = 1.12;
+  const skin = lid.clone().translate(0, -2, -66).scale(scale, scale, scale);
+  const back = skin.clone().translate(0, -0.025, 0);
+  pivot.add(new THREE.Mesh(skin, material), new THREE.Mesh(back, HOOD_BACK));
+  group.add(pivot);
+
+  const bay = new THREE.Group();
+  bay.name = 'town:garage:engine-bay';
+  group.add(bay);
+  const box = (x: number, y: number, z: number, w: number, h: number, d: number, mat: THREE.Material) => {
+    const part = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    part.position.set(x, y, z);
+    bay.add(part);
+  };
+  box(0, 0.40, 1.48, 1.38, 0.08, 1.04, BAY_DARK);
+  box(0, 0.63, 1.02, 1.36, 0.31, 0.08, BAY_DARK); // firewall
+  for (const side of [-1, 1]) box(side * 0.674, 0.61, 1.49, 0.07, 0.31, 0.96, BAY_DARK);
+  box(-0.05, 0.56, 1.44, 0.44, 0.25, 0.63, ENGINE);
+  box(0, 0.65, 1.88, 0.88, 0.19, 0.11, ENGINE); // radiator
+  box(0.46, 0.65, 1.56, 0.25, 0.22, 0.27, BATTERY);
+  for (const z of [1.49, 1.65]) box(0.49, 0.775, z, 0.045, 0.035, 0.045, ENGINE);
+  box(0.53, 0.69, 1.24, 0.19, 0.23, 0.18, ENGINE);
+  box(0.55, 0.82, 1.23, 0.10, 0.035, 0.10, RUBBER);
+  const filter = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.065, 12), RUBBER);
+  filter.position.set(-0.08, 0.715, 1.45);
+  bay.add(filter);
+
+  const supportTop = new THREE.Vector3(-0.58, 0.10, -0.78).applyEuler(pivot.rotation).add(pivot.position);
+  const supportBottom = new THREE.Vector3(-0.61, 0.70, 1.82);
+  const support = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, supportTop.distanceTo(supportBottom), 6), ENGINE);
+  support.position.copy(supportTop).lerp(supportBottom, 0.5);
+  support.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), supportTop.sub(supportBottom).normalize());
+  bay.add(support);
+}
+
+function assemble(key: SpecKey, kind: VehicleModel['kind'], variant: string, seed: number, openHood: boolean): VehicleModel & { height: number } {
   const spec = SPEC[key];
   const tpl = templates.get(spec.obj);
   if (!tpl) throw new Error('loadSoviet() must finish before building these cars');
@@ -179,10 +275,11 @@ function assemble(key: SpecKey, kind: VehicleModel['kind'], variant: string, see
   const material = mat(url);
   const size = tpl.box.getSize(new THREE.Vector3()), c = tpl.box.getCenter(new THREE.Vector3());
   const k = spec.length / size.z;
+  const hood = openHood ? (openVaz ??= splitVazHood(tpl.body)) : undefined;
   // normalise: wheels on y = 0, centred, scaled to the real length
   const root = new THREE.Group();
   root.position.set(-c.x, -tpl.box.min.y, -c.z);
-  root.add(new THREE.Mesh(tpl.body, material));
+  root.add(new THREE.Mesh(hood?.body ?? tpl.body, material));
   const axles: VehicleModel['axles'] = [];
   for (const w of tpl.wheels) {
     const pivot = new THREE.Group();
@@ -197,6 +294,7 @@ function assemble(key: SpecKey, kind: VehicleModel['kind'], variant: string, see
   if (spec.front < 0) inner.rotation.y = Math.PI;
   const group = new THREE.Group();
   group.add(inner);
+  if (hood) addVazEngineBay(group, hood.hood, material, k, tpl.box.min.y);
   const w = size.x * k, h = size.y * k, L = spec.length;
   const tail = new THREE.MeshLambertMaterial({ color: '#a01810', emissive: '#ff2a18', emissiveIntensity: 0 });
   // brake lights: two small glowing lenses over the painted tail lamps

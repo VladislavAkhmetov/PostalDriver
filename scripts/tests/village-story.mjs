@@ -162,6 +162,14 @@ for(const seed of [1,42,1998,9001]) {
   assert.equal(birds.length,8);
   assert(birds.every(b=>b.kind==='goose' && Number.isFinite(b.x) && Number.isFinite(b.z)));
   assert.deepEqual(world.villageHomes.map(h=>h.id).sort(),['alia','mityai','rafail','rinat']);
+  const bike = colliders.find(c => c.box && c.hw === 1.3 && c.hd === .95);
+  assert(bike, 'Mityai’s motorcycle is missing');
+  for (const other of colliders.filter(c => c !== bike && c.box && Math.hypot(c.x-bike.x,c.z-bike.z) < 12)) {
+    const radius = (box, axis) => Math.abs(Math.cos(box.rot-axis))*box.hw + Math.abs(Math.sin(box.rot-axis))*box.hd;
+    const gaps = [bike.rot, other.rot].flatMap(rot => [rot, rot + Math.PI/2]).map(axis =>
+      Math.abs((bike.x-other.x)*Math.cos(axis) - (bike.z-other.z)*Math.sin(axis)) - radius(bike, axis) - radius(other, axis));
+    assert(Math.max(...gaps) >= .25, `motorcycle overlaps a yard fixture at seed ${seed}`);
+  }
   for(const speed of [15,20,25]) {
     let distance=0;const heard=[],hints=[];const cab={lights:false,wipers:false,map:false,horn:false,lookYaw:0,lookBack:false};
     const van={speedKmh:speed,engine:'running',handbrake:false,x:world.homePose.x,z:world.homePose.z,fourWD:false,low:false,throttle:0};
@@ -215,7 +223,7 @@ const select = option => {
   prompt = null;
   pick(index);
 };
-const police = { checkOdds: 0.3 };
+const police = { checkOdds: 0.3, state: 'idle' };
 const story = new MuhaStory(storyWorld, storyMission, police, storyHooks, 2, { step: 'ask', day: 1, bond: 0 });
 story.update(1, { ...town.muha.group.position, speedKmh: 0 });
 assert.equal(prompt.speaker, 'Женька Малой');
@@ -225,25 +233,19 @@ select('Ладно, давай');
 assert.equal(orders[0].id, 'muha-box');
 assert.equal(orders[0].dest, dest.id);
 assert.equal(police.checkOdds, 0.75);
-story.update(1, { ...dest.pos, speedKmh: 0 });
-assert.equal(people.length, 1);
-const recipient = people[0];
-assert.equal(recipient.human.body, 'man');
-assert(recipient.human.bone('Head').children.some(child => child.geometry?.type === 'SphereGeometry'), 'Серый needs a hood bound to his head');
-assert.equal(recipient.group.parent, storyWorld.group);
+const atRecipient = { ...dest.pos, speedKmh: 0 };
+story.update(1, atRecipient);
+const recipient = storyWorld.group.getObjectByName('story:seryi');
+assert.equal(recipient.parent, storyWorld.group);
+assert(recipient.getObjectByName('mixamorigHead')?.isBone);
 handed = true;
-const setTimeoutOriginal = globalThis.setTimeout;
-try {
-  globalThis.setTimeout = callback => callback();
-  story.delivered(dest);
-} finally {
-  globalThis.setTimeout = setTimeoutOriginal;
-}
+story.delivered(dest);
+story.update(3.3, atRecipient);
 assert.deepEqual(lines.at(-1), ['Серый', 'От Женьки? Сюда давай. Не открывал? Правильно. Я в Уфу уезжаю — считай, не виделись.']);
 assert.equal(story.state.outcome, 'delivered');
 assert.equal(police.checkOdds, 0.3);
 story.dispose();
-assert.equal(recipient.group.parent, null);
+assert.equal(recipient.parent, null);
 assert.equal(people.length, 0);
 
 const blocked = new MuhaStory(storyWorld, storyMission, police, storyHooks, 5, { step: 'saw', day: 2, bond: 0 });
@@ -259,4 +261,4 @@ select('Мужики, а что случилось-то?');
 assert.equal(blocked.state.saw, 'asked');
 blocked.dispose();
 assert.deepEqual([people.length, traffic.actors.length, dynamic.length, traffic.closedAt], [0, 0, 0, null]);
-console.log('PASS: Timur’s nickname, the twins’ explanation, the hooded recipient, and the green VAZ-2109 roadblock.');
+console.log('PASS: Timur’s nickname, the twins’ explanation, Seryi and the green VAZ-2109 roadblock.');

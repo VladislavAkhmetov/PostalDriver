@@ -3,6 +3,7 @@ import { Bucket, boxGeo, gableRoof, mat, planeGeo } from '../core/geom';
 import { pick, rand, RNG } from '../core/math';
 import { boxCollider, Collider, fence, Place, T } from './Props';
 import { carvedShell, entranceCanopy, houseBuilder, verandaWalls, verandaWindow, type CarvedStyle } from './CarvedHouse';
+import { ResidentProp } from './ResidentModel';
 
 /**
  * Urmanly («лесная»), the family's village: a Bashkir aul at the end of a forest road, in a valley
@@ -399,21 +400,69 @@ export function folkGate(b: Bucket, p: Place, m: FolkMats, cols: Collider[], ope
   b.add('flat', boxGeo(5.6, 0.08, 0.08), T(p, 0, 3.25, 0), m.trim);
 }
 
+/** Faded sheet-metal double gate with a distinct narrow wicket on a 4.84 m frontage. */
+export function metalGate(b: Bucket, p: Place, cols: Collider[], roll = 0.5): void {
+  const sheet = ['#5f6f73', '#566858', '#75534e', '#6f7368'][Math.floor(roll * 4) % 4];
+  const ribTint = new THREE.Color(sheet).multiplyScalar(0.84);
+  const frame = '#3b3e3c';
+  const h = 1.82 + ((roll * 7.3) % 1) * 0.24;
+  const postH = h + 0.14;
+  for (const x of [-2.35, 1.27, 2.35]) {
+    b.add('flat', boxGeo(0.14, postH + 0.12, 0.14), T(p, x, (postH - 0.12) / 2, 0), frame);
+    b.add('flat', boxGeo(0.18, 0.04, 0.18), T(p, x, postH, 0), frame);
+  }
+  const leaf = (lo: number, hi: number, hinge: -1 | 1, lh: number, wicket = false) => {
+    const w = hi - lo, cx = (lo + hi) / 2, ribs = wicket ? 3 : 5;
+    b.add('flat', boxGeo(w, lh - 0.04, 0.022), T(p, cx, 0.06 + lh / 2, 0.014), sheet);
+    b.add('flat', boxGeo(w + 0.01, 0.04, 0.05), T(p, cx, 0.06 + lh, 0), frame);
+    for (let i = 0; i < ribs; i++) {
+      const rx = lo + (i + 0.5) * w / ribs;
+      b.add('flat', boxGeo(0.036, lh - 0.08, 0.01), T(p, rx, 0.06 + lh / 2, 0.028), ribTint);
+    }
+    const low = 0.34, up = lh - 0.20, dy = up - low, dx = w - 0.10;
+    for (const y of [low, up]) {
+      b.add('flat', boxGeo(w, 0.045, 0.03), T(p, cx, y, -0.014), frame);
+      b.add('flat', boxGeo(0.16, 0.05, 0.02), T(p, hinge < 0 ? lo + 0.04 : hi - 0.04, y, -0.028), '#262826');
+    }
+    b.add('flat', boxGeo(Math.hypot(dx, dy), 0.04, 0.025), T(p, cx, (low + up) / 2, -0.016, 0, 0, -hinge * Math.atan2(dy, dx)), frame);
+    const lx = hinge < 0 ? hi - 0.11 : lo + 0.11;
+    b.add('flat', boxGeo(0.08, wicket ? 0.20 : 0.15, 0.016), T(p, lx, 1.02, 0.032), '#262826');
+    b.add('flat', boxGeo(0.025, 0.12, 0.03), T(p, lx, 1.02, 0.044), '#9b988e');
+  };
+  leaf(-2.25, -0.56, -1, h);
+  leaf(-0.52, 1.17, 1, h);
+  leaf(1.37, 2.25, 1, h - 0.14, true);
+  cols.push(boxCollider(p, 0, 0, 4.84, 0.4));
+}
+
 /** Mityai's sidecar bike: exposed wheels, tank and bars read from a passing cab. */
 export function neighbourMotorcycle(b: Bucket, p: Place, cols: Collider[]): void {
-  for (const x of [-.85, .85]) {
-    b.add('flat', new THREE.TorusGeometry(.34, .09, 6, 14), T(p, x, .43, 0), '#242522');
-    b.add('flat', new THREE.CylinderGeometry(.22, .22, .06, 10), T(p, x, .43, 0, Math.PI / 2), '#8b8980');
-  }
-  b.add('flat', boxGeo(1.65, .12, .16), T(p, 0, .53, 0), '#44463b');
-  b.add('flat', boxGeo(.55, .38, .42), T(p, .15, .98, 0), '#883c2e');
-  b.add('flat', boxGeo(.65, .15, .4), T(p, -.42, 1.05, 0), '#292822');
-  b.add('flat', boxGeo(.4, .35, .35), T(p, -.05, .64, 0), '#777970');
-  b.add('flat', boxGeo(.08, .85, .1), T(p, .78, .8, 0, 0, 0, .15), '#676b61');
-  b.add('flat', boxGeo(.08, .08, .72), T(p, .65, 1.24, 0), '#777970');
-  b.add('flat', boxGeo(1.2, .45, .65), T(p, -.15, .65, .75), '#4f624b');
-  b.add('flat', boxGeo(.48, .12, .46), T(p, -.4, .89, .75), '#302f28');
-  b.add('flat', new THREE.TorusGeometry(.3, .09, 6, 14), T(p, -.3, .39, 1.1), '#242522');
+  const addFallback = (bucket: Bucket, at: Place) => {
+    for (const x of [-.85, .85]) {
+      bucket.add('flat', new THREE.TorusGeometry(.34, .09, 6, 14), T(at, x, .43, 0), '#242522');
+      bucket.add('flat', new THREE.CylinderGeometry(.22, .22, .06, 10), T(at, x, .43, 0, Math.PI / 2), '#8b8980');
+    }
+    bucket.add('flat', boxGeo(1.65, .12, .16), T(at, 0, .53, 0), '#44463b');
+    bucket.add('flat', boxGeo(.55, .38, .42), T(at, .15, .98, 0), '#883c2e');
+    bucket.add('flat', boxGeo(.65, .15, .4), T(at, -.42, 1.05, 0), '#292822');
+    bucket.add('flat', boxGeo(.4, .35, .35), T(at, -.05, .64, 0), '#777970');
+    bucket.add('flat', boxGeo(.08, .85, .1), T(at, .78, .8, 0, 0, 0, .15), '#676b61');
+    bucket.add('flat', boxGeo(.08, .08, .72), T(at, .65, 1.24, 0), '#777970');
+    bucket.add('flat', boxGeo(1.2, .45, .65), T(at, -.15, .65, .75), '#4f624b');
+    bucket.add('flat', boxGeo(.48, .12, .46), T(at, -.4, .89, .75), '#302f28');
+    bucket.add('flat', new THREE.TorusGeometry(.3, .09, 6, 14), T(at, -.3, .39, 1.1), '#242522');
+  };
+  if (typeof window !== 'undefined' && b.addModel) {
+    b.addModel(materials => {
+      const fallback = new Bucket();
+      addFallback(fallback, { x: 0, y: 0, z: 0, rot: 0 });
+      const prop = new ResidentProp('sidecar', fallback.build(materials, 'ProceduralMotorcycle'), 72,
+        { width: 1.9, length: 2.6, yaw: Math.PI / 2, z: .45 });
+      prop.position.set(p.x, p.y, p.z);
+      prop.rotation.y = p.rot;
+      return prop;
+    });
+  } else addFallback(b, p);
   cols.push(boxCollider(p, 0, .45, 2.6, 1.9));
 }
 

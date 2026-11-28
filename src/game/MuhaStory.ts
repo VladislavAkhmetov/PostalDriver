@@ -1,7 +1,6 @@
-import { DoubleSide, Mesh, MeshLambertMaterial, SphereGeometry } from 'three';
 import { clamp } from '../core/math';
-import { headOf, makeMan, type Person } from '../world/People';
 import type { Police } from '../world/Police';
+import { Seryi } from '../world/Seryi';
 import type { Stop, World } from '../world/World';
 import type { Vehicle } from '../vehicle/Vehicle';
 import { dateParts, destTo, type Order } from './Career';
@@ -89,6 +88,12 @@ export interface StoryHooks {
   slam(level: number): void;
 }
 
+interface BoxInspection {
+  phase: 'question' | 'reply' | 'search' | 'seized';
+  done: () => void;
+  pending?: { delay: number; open: () => void };
+}
+
 const MUHA = 'Женька Малой';
 /** Notes under the wiper when a scene by the shop has waited two days. */
 const NOTES: Partial<Record<MuhaStep, string>> = {
@@ -131,6 +136,7 @@ const NEAR = 13;
 
 export class MuhaStory {
   private s: MuhaState;
+  private disposed = false;
   private still = 0;
   private busy = false;
   /** Chapter three: has said the seat is taken. */
@@ -139,9 +145,9 @@ export class MuhaStory {
   /** The box is in the back today. */
   private carrying = false;
   private dest: Stop | null = null;
-  private recipient: { person: Person; hood: Mesh<SphereGeometry, MeshLambertMaterial> } | null = null;
-  /** The sergeant's question about the box is on screen. */
-  private inspecting = false;
+  private recipient: Seryi | null = null;
+  private receiptDelay: number | null = null;
+  private boxCheck: BoxInspection | null = null;
   // ---- chapter two, the day at the sawmill
   /** Today the track is shut at the sawmill. */
   private readonly sawToday: boolean;
@@ -168,6 +174,7 @@ export class MuhaStory {
   private rideT = 8;
   private rideI = 0;
   private arriveT = 0;
+  private farewell: ReturnType<typeof setTimeout> | undefined;
   /** «Сказали, сел»: told by the shop when the van comes by. */
   private shopNews: string | null = null;
 
@@ -274,18 +281,10 @@ export class MuhaStory {
   }
 
   update(dt: number, v: Vehicle): void {
+    if (this.disposed) return;
+    this.updateBox(dt, v);
     const muha = this.world.muha;
     if (!muha) return;
-    // a box in the back and a patrol that caught the van: it goes with the rest at the station
-    if (this.carrying && this.police.state === 'arrest') {
-      this.seize();
-      this.hooks.toast('При задержании коробку Малого изъяли');
-    }
-    if (this.carrying && this.dest && !this.recipient && Math.hypot(this.dest.pos.x - v.x, this.dest.pos.z - v.z) < 120) {
-      this.placeRecipient(this.dest);
-    }
-    // drove off with the question still open: that is a chase now, the box still in the back
-    if (this.inspecting && this.police.state !== 'talk') { this.inspecting = false; this.hooks.closeChoice(); }
     if (this.sawToday) this.atSawmill(dt, v);
     if (this.riding) this.ride(dt, v);
     if (this.shopNews) {
@@ -375,6 +374,7 @@ export class MuhaStory {
     if (!dest) { this.hooks.say(MUHA, 'О, ты уже всё развёз? Ладно, в другой раз — дело есть.'); return; }
     const to = destTo(dest.id, 'acc');
     const take = () => {
+      if (this.disposed || this.s.step !== 'ask') return;
       this.dest = dest;
       this.carrying = true;
       // a box with no line in the waybill: the post looks closer at vans that carry such things
@@ -387,12 +387,14 @@ export class MuhaStory {
       this.done('after');
     };
     const refuse = () => {
+      if (this.disposed || this.s.step !== 'ask') return;
       this.s.outcome = 'refused';
       h.say(MUHA, 'Ну смотри. Я-то думал, свой пацан… Ладно, бывай, почтальон.');
       this.done('after', -1);
     };
     h.choice(MUHA, `Тимур, выручи по старой дружбе. Надо коробку ${to} закинуть — Серому, приезжему из Уфы. Я сейчас на Марса со Сникерсом работаю, сам сегодня никак, а человек ждёт.`,
       ['Что внутри?', 'Давай, отвезу', 'Не, Малой. Почта — не такси для коробок', 'Что за Марс со Сникерсом?'], (i) => {
+        if (this.disposed || this.s.step !== 'ask') return;
         if (i === 1) take();
         else if (i === 2) refuse();
         else h.choice(MUHA, i === 3
@@ -402,16 +404,40 @@ export class MuhaStory {
       });
   }
 
+  private updateBox(dt: number, v: Vehicle): void {
+    if (this.carrying && this.police.state === 'arrest') {
+      this.cancelBoxInspection();
+      this.seize();
+      this.hooks.toast('При задержании коробку Малого изъяли');
+    }
+    // If the van drives off before the search, the box stays aboard until a handover or arrest.
+    const check = this.boxCheck;
+    if (check && check.phase !== 'seized' && this.police.state !== 'talk') this.cancelBoxInspection();
+    else if (check?.pending && (check.pending.delay -= dt) <= 0) {
+      const { open } = check.pending;
+      check.pending = undefined;
+      check.phase = 'search';
+      open();
+    }
+    if (!this.dest) return;
+    const { x, z } = this.dest.pos;
+    const range = Math.hypot(x - v.x, z - v.z);
+    if (this.carrying && !this.recipient && range < 120) this.placeRecipient(this.dest);
+    const recipient = this.recipient;
+    if (!recipient) return;
+    if (this.receiptDelay !== null && (this.receiptDelay -= dt) <= 0) {
+      this.receiptDelay = null;
+      recipient.receiveBox();
+      this.hooks.say(SERYI, 'От Женьки? Сюда давай. Не открывал? Правильно. Я в Уфу уезжаю — считай, не виделись.');
+    }
+    recipient.group.visible = range < 420;
+    if (range < 120) recipient.update(dt, this.carrying && range < 45);
+    // Keep the actor in place while in view on departure.
+    if (!this.carrying && this.receiptDelay === null && !recipient.group.visible) this.removeRecipient();
+  }
+
   private placeRecipient(stop: Stop): void {
-    const person = makeMan('#34363c', '#292a30', '#312c29');
-    const { c, rx, rz, top } = headOf(person.human);
-    // Open the front of the hood downwards, with the projecting rim above the eyes.
-    const opening = 0.75;
-    const geometry = new SphereGeometry(1, 20, 12, 0, 2 * Math.PI, opening, Math.PI - opening)
-      .rotateX(Math.PI / 2 + 0.3).scale(rx + 0.04, top - c.y + 0.08, rz + 0.12);
-    const hood = new Mesh(geometry, new MeshLambertMaterial({ color: '#34363c', side: DoubleSide }));
-    hood.position.copy(c);
-    person.human.attach('Head', hood);
+    const person = new Seryi();
     const yaw = stop.person.group.rotation.y;
     // Stand beside the regular addressee, along the frontage and facing the road.
     const x = stop.pos.x + 1.8 * Math.cos(yaw) + 0.4 * Math.sin(yaw);
@@ -419,32 +445,24 @@ export class MuhaStory {
     person.group.position.set(x, this.world.ground.height(x, z), z);
     person.group.rotation.y = yaw;
     this.world.group.add(person.group);
-    this.world.people.push(person);
-    this.recipient = { person, hood };
+    this.recipient = person;
   }
 
   private removeRecipient(): void {
-    if (!this.recipient) return;
-    const { person, hood } = this.recipient;
-    person.group.removeFromParent();
-    const index = this.world.people.indexOf(person);
-    if (index >= 0) this.world.people.splice(index, 1);
-    hood.geometry.dispose();
-    hood.material.dispose();
+    this.recipient?.dispose();
     this.recipient = null;
+    this.receiptDelay = null;
   }
 
   /** The van has handed over at `stop`: Seryi is there for the box. */
   delivered(stop: Stop): void {
-    if (!this.carrying || stop !== this.dest || !this.mission.handedOver(BOX)) return;
+    if (this.disposed || !this.carrying || stop !== this.dest || !this.mission.handedOver(BOX)) return;
     this.carrying = false;
     this.police.checkOdds = 0.3;
     this.s.outcome = 'delivered';
-    const recipient = this.recipient;
-    setTimeout(() => {
-      if (recipient !== this.recipient) return;
-      this.hooks.say(SERYI, 'От Женьки? Сюда давай. Не открывал? Правильно. Я в Уфу уезжаю — считай, не виделись.');
-    }, 3200);
+    this.cancelBoxInspection()?.();
+    if (!this.recipient) this.placeRecipient(stop);
+    this.receiptDelay = 3.2;
   }
 
   private seize(): void {
@@ -455,34 +473,53 @@ export class MuhaStory {
     this.removeRecipient();
   }
 
+  private cancelBoxInspection(): (() => void) | undefined {
+    const check = this.boxCheck;
+    this.boxCheck = null;
+    if (check?.phase === 'question') this.hooks.closeChoice();
+    return check?.done;
+  }
+
   /** The sergeant at the window, the papers done: the box. Returns false when there is nothing to find. */
   inspect(reason: 'speed' | 'check' | 'flee', done: () => void): boolean {
-    if (!this.carrying) return false;
+    if (this.disposed || !this.carrying) return false;
+    if (this.boxCheck) return true;
     // stopped for speed the sergeant only glances in the back now and then; for papers, always
     if (reason === 'speed' && Math.random() < 0.5) return false;
     const h = this.hooks;
+    const check: BoxInspection = { phase: 'question', done };
+    this.boxCheck = check;
     const open = (line: string, fine: number, note: string, trust: number) => {
       h.blackout('Досмотр', 'Скотч, картон, газета «Труд»… Внутри — блоки сигарет. Двадцать штук, и ни на одном акцизной марки.', 2.6, () => {
+        if (this.boxCheck !== check || check.phase !== 'search' || this.police.state !== 'talk') return;
+        check.phase = 'seized';
         this.seize();
       }, () => {
-        h.say(KUZMIN, line);
-        h.fine(fine, note);
-        if (trust) this.mission.extra('Начальнице сообщили о досмотре', 0, trust);
+        if (this.boxCheck !== check) return;
+        this.boxCheck = null;
+        if (check.phase === 'seized') {
+          h.say(KUZMIN, line);
+          h.fine(fine, note);
+          if (trust) this.mission.extra('Начальнице сообщили о досмотре', 0, trust);
+        }
         done();
       }, 'Изъято');
     };
-    this.inspecting = true;
+    const search = (line: string, fine: number, note: string, trust: number) => {
+      check.phase = 'reply';
+      check.pending = { delay: 1.6, open: () => open(line, fine, note, trust) };
+    };
     h.choice(KUZMIN, 'А это что за коробка у вас в кузове? В путевом листе такой нет.', ['Знакомый попросил передать', 'Посылка, по ведомости', 'Не знаю, подкинули'], (i) => {
-      this.inspecting = false;
+      if (this.boxCheck !== check || check.phase !== 'question') return;
       if (i === 0) {
         h.say(KUZMIN, 'Знакомый, значит. Ну, открываем.');
-        setTimeout(() => open('Коробку изымаю, оформлю протокол. А знакомому своему передай: Кузьмин его знает. И тачку его тоже.', 100000, 'груз без документов', 0), 1600);
+        search('Коробку изымаю, оформлю протокол. А знакомому своему передай: Кузьмин его знает. И тачку его тоже.', 100000, 'груз без документов', 0);
       } else if (i === 1) {
         h.say(KUZMIN, 'По ведомости, говоришь? Ведомость — вот она. Открывай.');
-        setTimeout(() => open('Ещё и врёт в глаза. Коробку изымаю. И начальнице твоей позвоню — пусть знает, что у неё по району возят.', 200000, 'груз без документов, ложные показания', -5), 1600);
+        search('Ещё и врёт в глаза. Коробку изымаю. И начальнице твоей позвоню — пусть знает, что у неё по району возят.', 200000, 'груз без документов, ложные показания', -5);
       } else {
         h.say(KUZMIN, 'Подкинули ему… Сам и открывай.');
-        setTimeout(() => open('Оформлю протокол, коробка — в отдел. В следующий раз, почта, смотри, что тебе «подкидывают».', 100000, 'груз без документов', 0), 1600);
+        search('Оформлю протокол, коробка — в отдел. В следующий раз, почта, смотри, что тебе «подкидывают».', 100000, 'груз без документов', 0);
       }
     });
     return true;
@@ -658,7 +695,7 @@ export class MuhaStory {
     this.arriveT = d < 26 && kmh < 2.5 ? this.arriveT + dt : 0;
     if (this.arriveT > 0.6) {
       if (r.out !== 'hospital' || !h.hospitalScene?.(r.speaker, r.line)) h.say(r.speaker, r.line);
-      if (r.out === 'police') setTimeout(() => h.say(MUHA, 'Сдал, значит… Ладно. Может, так и правильно. Бывай, Тимур.'), 5200);
+      if (r.out === 'police') this.farewell = setTimeout(() => h.say(MUHA, 'Сдал, значит… Ладно. Может, так и правильно. Бывай, Тимур.'), 5200);
       this.pressOut = r.out;
       this.s.bond = Math.max(-3, Math.min(3, this.s.bond + r.bond));
       this.riding = null;
@@ -681,6 +718,10 @@ export class MuhaStory {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    clearTimeout(this.farewell);
+    this.boxCheck = null;
     this.removeRecipient();
     this.world.placeMuha(null);
     this.world.setMuhaCar(true);
